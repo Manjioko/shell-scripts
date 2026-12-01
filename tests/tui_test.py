@@ -2094,6 +2094,31 @@ async def _git_review_check():
             await pilot.pause()
             ck("26 普通 n/p 打字不受 ctrl 绑定影响", _inp.text == "np", repr(_inp.text))
 
+            # 边改边看(自动刷新):改/加文件后 _git_poll_tick 应收集到并在预览刷新
+            _a_path = os.path.join(tmp, "a.py")
+            with open(os.path.join(tmp, "c.py"), "w") as f:
+                f.write("brand_new\n")
+            _before_map = dict(app._git_changed)
+            app._git_poll_tick()
+            await pilot.pause()
+            ck("26 自动刷新:新增文件被轮询收集到",
+               "c.py" in app._git_changed and "c.py" not in _before_map, repr(app._git_changed))
+            # preserve:先跳到「非首块」,改文件触发刷新后仍应停在同一块
+            if len(app._diff_change_widgets) >= 2:
+                app._diff_cur = 1
+            _sig_before = app._current_preview_sig
+            _cur_before = app._diff_cur
+            with open(_a_path, "a") as f:
+                f.write("extra_change_line\n")
+            app._git_poll_tick()
+            await pilot.pause()
+            ck("26 自动刷新:当前预览 diff 检测到变化并更新",
+               app._current_preview_sig != _sig_before, "sig changed")
+            if app._diff_change_widgets and _cur_before >= 1:
+                ck("26 自动刷新保留所在改动块(preserve,停在非首块)",
+                   app._diff_cur == min(_cur_before, len(app._diff_change_widgets) - 1),
+                   "cur %r→%r" % (_cur_before, app._diff_cur))
+
             # 目录聚合标色:构造伪节点调 render_label,验证「其下有改动的目录」会被着色并带 M
             from rich.text import Text as _T2
             from rich.style import Style as _St

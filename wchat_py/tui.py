@@ -1165,12 +1165,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def __init__(self, path, *, git_map=None, **kw):
             super().__init__(path, **kw)
             self.git_map = git_map or {}
-            # 预计算:每个「目录」的聚合状态(其下任意文件有改动 → 目录也标色)。
-            # dir_map[目录相对路径] = 该目录下最严重的状态码。
+            self._rebuild_dir_map()
+
+        def _rebuild_dir_map(self):
+            """按 git_map 重算每个目录的聚合状态(其下任意文件有改动 → 目录也标色)。
+            dir_map[目录相对路径] = 该目录下最严重的状态码。git_map key 用 '/' 分隔(取自 git 输出)。"""
             self.dir_map = {}
             for relpath, st in self.git_map.items():
-                parts = relpath.split(os.sep) if os.sep in relpath else relpath.split("/")
-                # 逐级父目录都记一份
+                parts = relpath.replace("\\", "/").split("/")
                 for i in range(1, len(parts)):
                     d = "/".join(parts[:i])
                     prev = self.dir_map.get(d)
@@ -1425,6 +1427,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._diff_cur = -1              # 当前所在改动块索引
             # git 改动集合(相对路径→状态码),用于目录树标色 + 预览 diff。非 git 仓库为空。
             self._git_changed = _collect_git_changes(self._workdir_full)
+            # 自动刷新:记录当前预览的文件 + 其 diff 指纹;定时器轮询 git,有变化才重渲染。
+            self._current_preview_path = None
+            self._current_preview_sig = None
+            self._git_poll_timer = None
             # 切换工作目录成功后的回调(cli 侧用它按新根重建会话 system;可为 None)。
             self._on_workdir_change = on_workdir_change
 
@@ -1498,6 +1504,50 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
+        def _git_poll_tick(self):
+            """每 2 秒轮询:重新收集 git 状态;有变化则刷新目录树标色 + 当前预览 diff。
+            只在「目录已展开 或 预览可见」时做实际工作(否则省资源)。"""
+            try:
+                if self._dir_collapsed and not self._has_filepreview:
+                    return
+                new_map = _collect_git_changes(self._workdir_full)
+                if new_map != self._git_changed:
+                    self._git_changed = new_map
+                    # 更新目录树标色(重建聚合 + 刷新)
+                    try:
+                        tree = self.query_one("#dirtree")
+                        tree.git_map = new_map
+                        tree._rebuild_dir_map()
+                        tree.refresh()
+                    except Exception:
+                        pass
+                # 预览可见:比对当前文件的指纹,变了才重渲染(保留滚动位置/改动块)
+                if (self._has_filepreview and not self._dir_collapsed
+                        and self._current_preview_path):
+                    _p = self._current_preview_path
+                    _rel = None
+                    try:
+                        _rel = os.path.relpath(str(_p), self._workdir_full)
+                    except Exception:
+                        pass
+                    _st = new_map.get(_rel) if _rel else None
+                    # 算新指纹:有改动→(状态, diff文本);无改动→(状态, mtime, size)
+                    _new_sig = None
+                    if _st:
+                        _dt, _ok = _git_diff(self._workdir_full, _rel)
+                        if _ok and _dt.strip():
+                            _new_sig = (_st, _dt)
+                    if _new_sig is None:
+                        try:
+                            _s = os.stat(str(_p))
+                            _new_sig = (_st, _s.st_mtime_ns, _s.st_size)
+                        except Exception:
+                            _new_sig = (_st,)
+                    if _new_sig != self._current_preview_sig:
+                        self._show_file_preview(_p, preserve=True)
+            except Exception:
+                pass
+
         def action_toggle_dir(self):
             """收起/展开目录栏(点标题条 ▾ 或 窄条 ▸ 触发)。"""
             self._dir_collapsed = not self._dir_collapsed
@@ -1555,9 +1605,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
-        def _show_file_preview(self, path):
+        def _show_file_preview(self, path, *, preserve=False):
             """预览栏显示文件:若该文件有 git 改动 → 显示 diff(新增绿/删除红);
-            否则显示语法高亮的静态内容。超大内容截断,避免整块渲染卡死。"""
+            否则显示语法高亮的静态内容。超大内容截断,避免整块渲染卡死。
+
+            preserve=True(自动刷新用):重渲染后跳回**当前所在改动块**(而非首个),
+            避免定时刷新把用户正在看的位置抖掉。"""
             try:
                 from rich.syntax import Syntax
                 MAX_LINES = 2000
@@ -1567,6 +1620,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     rel = None
                 st = self._git_changed.get(rel) if rel else None
+                _prev_cur = self._diff_cur   # 记住刷新前的改动块索引(供 preserve 跳回)
 
                 body = self.query_one("#fpbody", VerticalScroll)
                 body.remove_children()
@@ -1577,6 +1631,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 if st:
                     diff_text, ok = _git_diff(self._workdir_full, rel)
                     if ok and diff_text.strip():
+                        self._current_preview_path = str(path)
+                        self._current_preview_sig = (st, diff_text)   # 指纹:状态+diff 文本,变了才需重渲染
                         mark, color = _git_mark(st)
                         header.append(f"   [{mark or '改动'}] diff vs HEAD", style=color or "yellow")
                         body.mount(Static(header))
@@ -1591,29 +1647,33 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                             if _is_change:
                                 _change_widgets.append(_w)
                         self._diff_change_widgets = _change_widgets
-                        self._diff_cur = 0 if _change_widgets else -1
+                        # preserve 时跳回旧索引(若仍有效),否则回首个
+                        if preserve and 0 <= _prev_cur < len(_change_widgets):
+                            self._diff_cur = _prev_cur
+                        else:
+                            self._diff_cur = 0 if _change_widgets else -1
                         if _change_widgets:
                             self.query_one("#fptitle", Static).update(
-                                f"[文件预览]  改动 1/{len(_change_widgets)} · ctrl+n / ctrl+p 跳转")
+                                f"[文件预览]  改动 {self._diff_cur + 1}/{len(_change_widgets)} · ctrl+n / ctrl+p 跳转")
                         else:
                             self.query_one("#fptitle", Static).update("[文件预览]")
                         self._reset_preview_scroll(body)
-                        # D:打开自动定位到第一处改动(用 widget 定位,精确;不受软换行影响)。
-                        # 用 call_after_refresh 让挂载+布局先完成,再 scroll_to_widget(原生按 widget 定位)。
+                        # 自动定位:preserve 跳回原改动块,否则首处。用 widget 定位,精确。
                         if _change_widgets:
-                            _first = _change_widgets[0]
-                            def _scroll_first():
+                            _target_idx = self._diff_cur if preserve else 0
+                            _tw = _change_widgets[_target_idx]
+                            def _scroll_to():
                                 try:
-                                    body.scroll_to_widget(_first, top=True, animate=False)
+                                    body.scroll_to_widget(_tw, top=True, animate=False)
                                 except Exception:
                                     try:
-                                        _first.scroll_visible(animate=False, top=True, immediate=True)
+                                        _tw.scroll_visible(animate=False, top=True, immediate=True)
                                     except Exception:
                                         pass
                             try:
-                                self.call_after_refresh(_scroll_first)
+                                self.call_after_refresh(_scroll_to)
                             except Exception:
-                                _scroll_first()
+                                _scroll_to()
                         self._has_filepreview = True
                         self._sync_panes()
                         return
@@ -1621,6 +1681,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     header.append(f"   [{_git_mark(st)[0] or '改动'}] (无 diff,显示当前内容)", style="yellow")
 
                 # —— 无改动 / 回退:显示静态内容 ——
+                self._current_preview_path = str(path)
+                try:
+                    _stt = os.stat(str(path))
+                    self._current_preview_sig = (st, _stt.st_mtime_ns, _stt.st_size)
+                except Exception:
+                    self._current_preview_sig = (st,)
                 try:
                     with open(path, "r", errors="replace") as f:
                         lines = f.readlines()
@@ -2251,6 +2317,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._refresh_workdir()   # 初始化输入框上方的工作目录栏(挂载后按真实宽度渲染)
             self._sync_panes()        # 初始化三栏布局(目录默认收起 → 显示窄条;预览默认隐藏)
             self.set_interval(0.04, self._drain)
+            # 边改边看:每 2 秒轮询 git,有改动才刷新(目录树标色 + 当前预览 diff)。
+            # 节流避免频繁起 git 子进程;git 非仓库/无变化时开销极小。
+            try:
+                self._git_poll_timer = self.set_interval(2.0, self._git_poll_tick)
+            except Exception:
+                self._git_poll_timer = None
             # TUI 把一轮 turn 放 worker 线程跑,而 signal handler 只能在**主线程**装
             # (pty_run/install_signal_cleanup 在 worker 里装会被跳过)。这里(on_mount 是主线程)
             # 先把"被 kill/SIGHUP 时收掉前台 shell 进程组 + MCP daemon"的清理装上,否则 shell 工具
