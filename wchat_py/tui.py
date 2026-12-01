@@ -271,7 +271,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
     # 幂等、失败静默退回原行为,不影响 TUI 启动。
     _install_response_filter()
     from textual.app import App, ComposeResult
-    from textual.widgets import Static, Button, Label, TextArea, Input, OptionList
+    from textual.widgets import Static, Button, Label, TextArea, Input, OptionList, DirectoryTree as FilteredDirectoryTree
     from textual.widgets.option_list import Option
     from textual.containers import Vertical, Horizontal, Container, VerticalScroll
     from textual.screen import ModalScreen
@@ -848,10 +848,410 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
+    # ---- 三栏布局:目录树 / 文件预览 / 分隔线 ----
+    # 设计要点(与 .scratch/proto_v5.py 一致,已在原型里逐条验证):
+    #  · 分隔线是独立 1 格宽 SplitLine:线、拖拽热区、<-> 指针三者合一;
+    #    拖动改「它左边那一栏」的宽度。
+    #  · 目录默认收起:dirbar width:0 消失,由 DirRail 2 格窄条(三角垂直居中、整条可点)替代。
+    #  · 文件预览:未选文件时 display:none 不占宽;选中后出现;× 或 Esc 关闭。
+    #  · 相邻两栏之间恒有且仅有一条线(栏本身不画 border)。
+    class SplitLine(Static):
+        """1 格宽竖向分隔线;拖动改变左边一栏的宽度。"""
+
+        def __init__(self, left_id, *, min_w=8, max_w=80, right_min=0, max_frac=None, **kw):
+            super().__init__("", **kw)
+            self.left_id = left_id
+            self.min_w = min_w
+            self.max_w = max_w
+            self.max_frac = max_frac         # 若设置:max_w 取"屏宽 × 这个比例"(随窗口自适应)
+            self.right_min = right_min   # 给「右边所有栏」预留的最小宽度,防止拖宽左邻把右邻压没
+            self._drag = False
+            self._x0 = 0
+            self._w0 = 0
+
+        def on_mouse_down(self, event):
+            try:
+                t = self.app.query_one(f"#{self.left_id}")
+                self._drag = True
+                self._x0 = event.screen_x
+                self._w0 = t.size.width
+                self.capture_mouse()
+                self._pin()
+                event.stop()
+            except Exception:
+                self._drag = False
+
+        def _pin(self):
+            # 拖拽/捕获期间钉住 ew-resize:Screen.update_pointer_shape 依赖 mouse_over,
+            # 被 capture_mouse 抓走后会回落 default(实测:按下指针弹回)。直接写 reactive 绕开。
+            try:
+                self.screen._pointer_shape = "ew-resize"
+            except Exception:
+                pass
+
+        def on_mouse_move(self, event):
+            if not self._drag:
+                return
+            try:
+                t = self.app.query_one(f"#{self.left_id}")
+                # max_w 可能是"屏宽 × max_frac"的动态上限(随窗口变化),否则用固定 max_w。
+                cap = self.max_w
+                if self.max_frac is not None:
+                    try:
+                        cap = max(self.min_w, int(self.screen.size.width * self.max_frac))
+                    except Exception:
+                        pass
+                new_w = max(self.min_w, min(cap, self._w0 + (event.screen_x - self._x0)))
+                # 再按「不能把右边压没」钳一次:左边栏起点到右邻右边界的可用宽度里,右侧至少留 right_min。
+                if self.right_min > 0:
+                    try:
+                        parent_w = self.parent.size.width
+                        # 左边栏从 x=0 起(目录/预览都在最左连续排列),右邻占 parent_w - new_w - 分隔线
+                        avail = parent_w - new_w
+                        # 右侧还剩多少?粗略:内容区宽度 = parent_w - 已用左栏宽 - 分隔线等
+                        # 用实际:内容区最小 = right_min,则 new_w 最大 = parent_w - right_min - 分隔占位
+                        new_w = min(new_w, max(self.min_w, parent_w - self.right_min - 2))
+                    except Exception:
+                        pass
+                t.styles.width = new_w
+                # 用户手动拖过 split2(改预览宽)→ 记下,之后不再自动套 50% 默认宽
+                try:
+                    if self.left_id == "filepreview":
+                        self.app._fp_user_resized = True
+                except Exception:
+                    pass
+                self._pin()
+                event.stop()
+            except Exception:
+                pass
+
+        def on_mouse_up(self, event):
+            if self._drag:
+                self._drag = False
+                try:
+                    self.release_mouse()
+                except Exception:
+                    pass
+                try:
+                    event.stop()
+                except Exception:
+                    pass
+
+    class DirToggle(Static):
+        """展开态的目录标题按钮:点击收起目录。独立控件自己接点击最可靠。"""
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                self.app.action_toggle_dir()
+            except Exception:
+                pass
+
+    class DirRail(Static):
+        """收起态窄条:整条可点,点它展开目录。它占原分隔线位置。"""
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                self.app.action_toggle_dir()
+            except Exception:
+                pass
+
+    def _git_mark(status):
+        """git status 状态码 → (标记字符, rich 颜色)。空标记表示无需特别标注。"""
+        s = (status or "").strip()
+        if s.startswith("??"):
+            return "?", "green"
+        # porcelain 前两位: 索引态 + 工作区态;取有意义的那个
+        c = s[1] if len(s) > 1 else (s[0] if s else "")
+        if c == "M" or s[:1] == "M":
+            return "M", "yellow"
+        if c == "A" or s[:1] == "A":
+            return "A", "green"
+        if c == "D" or s[:1] == "D":
+            return "D", "red"
+        if c in ("R", "C") or s[:1] in ("R", "C"):
+            return "R", "cyan"
+        return "", ""
+
+    def _worse_status(a, b):
+        """目录聚合:两个状态取"更严重"的(D>M>A/R>? 之类)。用于目录节点标色。"""
+        order = {"D": 5, "M": 4, "A": 3, "R": 2, "?": 1}
+        def rank(st):
+            m, _ = _git_mark(st)
+            return order.get(m, 0)
+        if a is None:
+            return b
+        if b is None:
+            return a
+        return a if rank(a) >= rank(b) else b
+
+    def _collect_git_changes(root):
+        """跑 git status --porcelain 收集 {相对路径: 状态码}。非 git 仓库 / git 缺失 → {}。"""
+        import subprocess as _sp
+        try:
+            out = _sp.run(["git", "-C", str(root), "status", "--porcelain"],
+                          capture_output=True, text=True, timeout=5)
+            if out.returncode != 0:
+                return {}
+        except Exception:
+            return {}
+        amap = {}
+        for line in (out.stdout or "").splitlines():
+            if len(line) < 4:
+                continue
+            status = line[:2]
+            path = line[3:].strip()
+            # 重命名 "old -> new":取新路径
+            if "->" in path:
+                path = path.split("->")[-1].strip()
+            path = path.strip('"')
+            if path:
+                amap[path] = status
+        return amap
+
+    def _git_diff(root, relpath, *, staged=False, max_lines=3000):
+        """取单个文件的「全文 + 改动嵌入」视图。用 -U999999 让上下文覆盖整个文件:
+        未改行作普通上下文、改动处 `-` 删 / `+` 增,**同一位置**呈现,而非只给 ±3 行片段。
+        返回 (text, ok)。"""
+        import subprocess as _sp
+        try:
+            args = ["git", "-C", str(root), "diff", "HEAD", "-U999999", "--", relpath]
+            out = _sp.run(args, capture_output=True, text=True, timeout=10)
+            if out.returncode != 0:
+                return "", False
+            txt = out.stdout or ""
+            # 丢掉 diff 头(diff --git / index / --- / +++)——全文视图里它们是噪音
+            kept = []
+            for line in txt.splitlines():
+                if line.startswith("diff --git") or line.startswith("index "):
+                    continue
+                if line.startswith("--- ") or line.startswith("+++ "):
+                    continue
+                kept.append(line)
+            txt = "\n".join(kept)
+            lines = txt.splitlines()
+            if len(lines) > max_lines:
+                txt = "\n".join(lines[:max_lines]) + f"\n... (已截断,共 {len(lines)} 行)"
+            return txt, True
+        except Exception:
+            return "", False
+
+    def _diff_to_text(diff_text, lang="text"):
+        """把统一 diff 文本渲染成 rich Text,兼顾「语法高亮 + 改动强调」:
+        - 每行先剥掉 diff 前缀(1 个 + / - / 空格),对正文用语言 lexer 上 token 色;
+        - 新增行整行套深绿背景、删除行整行套深红背景(前景仍保留语法色);
+        - @@ 行青色、文件头/其它行原样。
+        这样既能看到代码语法着色,又能一眼看出哪里增删(用户实报:纯文本丢了语法色)。"""
+        from rich.text import Text as _T
+        try:
+            from pygments.lexers import get_lexer_by_name
+            from pygments.token import Token as _Tok
+            try:
+                lexer = get_lexer_by_name(lang or "text")
+            except Exception:
+                lexer = get_lexer_by_name("text")
+            have_pyg = True
+        except Exception:
+            lexer = None
+            have_pyg = False
+
+        # pygments token → rich 样式
+        def _rich_style(ttype):
+            if ttype in _Tok.Keyword:
+                return "bold #c678dd"
+            if ttype in _Tok.Name.Function or ttype in _Tok.Name.Class:
+                return "#61afef"
+            if ttype in _Tok.Name.Builtin:
+                return "#e5c07b"
+            if ttype in _Tok.Literal.String or ttype in _Tok.String:
+                return "#98c379"
+            if ttype in _Tok.Literal.Number or ttype in _Tok.Number:
+                return "#d19a66"
+            if ttype in _Tok.Comment:
+                return "italic #5c6370"
+            if ttype in _Tok.Operator or ttype in _Tok.Punctuation:
+                return "#abb2bf"
+            return ""
+
+        def _hl_line(code):
+            """对一行代码正文上语法色,返回 rich Text。"""
+            out = _T()
+            if not have_pyg or not code:
+                out.append(code or "")
+                return out
+            try:
+                for ttype, val in lexer.get_tokens(code):
+                    out.append(val, style=_rich_style(ttype))
+            except Exception:
+                out.append(code)
+            return out
+
+        blocks = []          # 分块:[(Text, is_change)] —— 连续同类行归一块,便于渲染成独立 widget 精确定位
+        cur = None           # 当前块 Text
+        cur_change = False   # 当前块是否改动块
+
+        def _flush():
+            nonlocal cur
+            if cur is not None:
+                blocks.append((cur, cur_change))
+                cur = None
+
+        for raw in diff_text.splitlines():
+            # 去掉 git diff 的噪音提示行
+            if raw.startswith("\\ No newline"):
+                continue
+            if raw.startswith("@@"):
+                _flush()
+                _blk = _T()
+                _blk.append(raw + "\n", style="cyan")
+                blocks.append((_blk, False))   # hunk 头单独成块(非改动块)
+                continue
+            if raw.startswith("+"):
+                if cur is None or not cur_change:
+                    _flush()
+                    cur = _T()
+                    cur_change = True
+                body = raw[1:]
+                cur.append("+", style="bold green")
+                cur.append_text(_hl_line(body))
+                cur.stylize("on #10331a")
+                cur.append("\n")
+                continue
+            if raw.startswith("-"):
+                if cur is None or not cur_change:
+                    _flush()
+                    cur = _T()
+                    cur_change = True
+                body = raw[1:]
+                cur.append("-", style="bold red")
+                cur.append_text(_hl_line(body))
+                cur.stylize("on #3a1414")
+                cur.append("\n")
+                continue
+            if raw.startswith(" "):
+                if cur is None or cur_change:
+                    _flush()
+                    cur = _T()
+                    cur_change = False
+                cur.append_text(_hl_line(raw[1:]))
+                cur.append("\n")
+                continue
+            # 其它(空行等)原样,归上下文块
+            if cur is None or cur_change:
+                _flush()
+                cur = _T()
+                cur_change = False
+            cur.append(raw + "\n")
+        _flush()
+        return blocks
+
+    class DirTree(FilteredDirectoryTree):
+        """只读展示工作目录结构。过滤隐藏文件/常见噪声目录;逐层惰性加载(Textual 自带)。
+
+        若有 git 改动集合(git_map = {相对路径: 状态码}),在文件名前加状态标记着色:
+        修改=M 黄、新增/未跟踪=A/? 绿、删除=D 红。git_map 由 App 启动时用 git status 收集。
+        """
+
+        SKIP = {".git", "__pycache__", "node_modules", ".venv", "venv", ".scratch",
+                "dist", ".mypy_cache", ".pytest_cache"}
+
+        def __init__(self, path, *, git_map=None, **kw):
+            super().__init__(path, **kw)
+            self.git_map = git_map or {}
+            # 预计算:每个「目录」的聚合状态(其下任意文件有改动 → 目录也标色)。
+            # dir_map[目录相对路径] = 该目录下最严重的状态码。
+            self.dir_map = {}
+            for relpath, st in self.git_map.items():
+                parts = relpath.split(os.sep) if os.sep in relpath else relpath.split("/")
+                # 逐级父目录都记一份
+                for i in range(1, len(parts)):
+                    d = "/".join(parts[:i])
+                    prev = self.dir_map.get(d)
+                    self.dir_map[d] = _worse_status(prev, st)
+
+        def filter_paths(self, paths):
+            for p in paths:
+                try:
+                    name = p.name
+                except Exception:
+                    continue
+                if name.startswith(".") or name in self.SKIP:
+                    continue
+                yield p
+
+        def render_label(self, node, base_style, style):
+            """给文件/目录加 git 状态标记并整体着色。
+            文件:按自身 relpath 查 git_map;目录:按其下任意改动聚合(dir_map)。"""
+            from rich.text import Text as _T
+            try:
+                label = super().render_label(node, base_style, style)
+            except Exception:
+                label = _T(str(getattr(node, "label", "")))
+            try:
+                path = node.data.path if node.data is not None else None
+                if path is None:
+                    return label
+                root = getattr(self.app, "_workdir_full", None) or str(self.path)
+                rel = os.path.relpath(str(path), str(root)).replace(os.sep, "/")
+                if node.allow_expand:
+                    st = self.dir_map.get(rel)
+                else:
+                    st = self.git_map.get(rel)
+                if st:
+                    mark, color = _git_mark(st)
+                    base = color or "white"
+                    # 整名着色(不只加前缀),让人一眼看出这个文件/目录有改动
+                    label.stylize(base)
+                    if mark:
+                        return _T.assemble((mark + " ", base), label)
+            except Exception:
+                pass
+            return label
+
     class WchatApp(App):
         CSS = """
         Screen { layout: vertical; padding: 0; }
-        #contentbox { height: 1fr; border: none; padding: 0; margin: 0; }
+        /* 三栏并置:目录 | 分隔 | 预览 | 分隔 | 内容。输入区仍在其下方(Screen 纵向)。 */
+        #mainrow { height: 1fr; }
+        /* 目录栏:展开 24 格;收起 width:0 彻底消失,由 #dirrail 窄条替代 */
+        #dirbar { width: 24; }
+        #dirbar.collapsed { width: 0; }
+        #dirbar.collapsed #dirtitle { display: none; }
+        #dirbar.collapsed #dirtree { display: none; }
+        #dirtitle { height: 1; width: 1fr; color: $text; pointer: pointer; }
+        /* 收起态窄条:2 格宽,三角垂直居中,整条可点 */
+        #dirrail { width: 2; height: 1fr; display: none; color: #8a8a8a;
+                   content-align: center middle; pointer: pointer; }
+        #dirrail.shown { display: block; }
+        #dirrail:hover { color: #bd93f9; }
+        /* 分隔线:1 格宽,调暗贴近背景,hover 提亮(兼作不支持 Kitty 指针协议时的降级提示) */
+        .split { width: 1; height: 1fr; background: #3a3a3a; pointer: ew-resize; }
+        .split:hover { background: #8a8a8a; }
+        .split.hidden { display: none; }
+        /* 目录树本体 */
+        #dirtree { height: 1fr; padding: 0; background: transparent;
+                   scrollbar-size-vertical: 1; scrollbar-color: #444444;
+                   scrollbar-background: transparent; }
+        /* 文件预览栏:未选文件时 display:none 不占宽。
+           上限靠 SplitLine 的 max_w 控;同时给内容区 min-width 兜底,预览拖再宽也压不没内容区。 */
+        #filepreview { width: 40; min-width: 20; display: none; }
+        #filepreview.shown { display: block; }
+        #fphead { height: 1; width: 100%; }
+        #fptitle { width: 1fr; color: $text; }
+        #fpclose { width: 3; color: #6a6a6a; text-align: right; pointer: pointer; }
+        #fpclose:hover { color: #bd93f9; }
+        #fpbody { height: 1fr; padding: 0 1;
+                  scrollbar-size-vertical: 1; scrollbar-color: #444444;
+                  scrollbar-background: transparent; }
+        /* 内容区兜底最小宽度:预览再怎么拖宽,也不让它被压没(免得对话读不了)。 */
+        #contentbox { height: 1fr; border: none; padding: 0; margin: 0; min-width: 40; }
         /* 空态欢迎提示:首次进入(或清屏 -cl/-n 后)内容区为空时,在正中显示一段用法提示,
            免得一进来大片空白、也让新用户第一眼知道怎么用。
            独立成一个 #welcome widget 挂在 #contentbox 里(**不进 #content 消息列表**),避免污染
@@ -982,6 +1382,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             Binding("super+c", "copy_selection", "复制", priority=True, show=False),
             # Ctrl+D 不再退出(唯一退出是 /q);保留按键只为在跑着时也能打断,且不显示在底栏。
             Binding("ctrl+d", "maybe_quit", "打断", show=False),
+            # 改动块跳转(Mac 上没有可靠的 Alt 组合键,改用 ctrl+n/p)。
+            # TextArea 不吞 ctrl+键,App 级绑定即可;priority=True 作保险。
+            # 预览没开时 action 内部不消费,不影响正常使用;普通 n/p 打字不受影响。
+            Binding("ctrl+n", "jump_change_next", "下一处改动", priority=True, show=False),
+            Binding("ctrl+p", "jump_change_prev", "上一处改动", priority=True, show=False),
         ]
         # 加载历史时最多原生渲染这么多条(其余折叠;见 _mount_history)。避免整份几百条塞进
         # 内容区导致布局/渲染爆掉(那是 TUI 下"切换提示有了、正文空白"的真因)。
@@ -1011,13 +1416,43 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             # 输入框上方的工作目录栏:全路径 + 是否展开(点「显示完整路径」后展开看全)。
             self._workdir_full = os.path.realpath(os.environ.get("WORK_ROOT") or os.getcwd())
             self._workdir_expanded = False
+            # 三栏布局状态:目录默认收起(用户需求);文件预览未选文件时不可见。
+            self._dir_collapsed = True
+            self._has_filepreview = False
+            self._fp_user_resized = False    # 用户是否手动拖过预览宽度(拖过就不再自动套 50%)
+            self._fp_width_applied = False   # 是否已套过默认 50% 宽(避免每次 _sync 都覆盖)
+            self._diff_change_widgets = []   # 当前 diff 预览里各改动块的 widget(供 ctrl+n/p 用 scroll_visible 定位)
+            self._diff_cur = -1              # 当前所在改动块索引
+            # git 改动集合(相对路径→状态码),用于目录树标色 + 预览 diff。非 git 仓库为空。
+            self._git_changed = _collect_git_changes(self._workdir_full)
             # 切换工作目录成功后的回调(cli 侧用它按新根重建会话 system;可为 None)。
             self._on_workdir_change = on_workdir_change
 
         def compose(self) -> ComposeResult:
-            with Vertical(id="contentbox"):
-                yield VerticalScroll(id="content")
-                yield Static(self._welcome_text(), id="welcome")
+            # 三栏并置(左:目录 / 中:文件预览 / 右:#contentbox 内容区)。
+            # 关键:#contentbox 的 id、父子关系、以及它的子件(#content/#welcome)**原样不动**,
+            # 只是外面多包一层 #mainrow —— 大量现有测试按"恰好 1 个 #content / #contentbox"断言,
+            # 多包一层不改变"唯一性"与层级,故不会撞破。输入区(#inputrow 等)仍在 mainrow 之外。
+            with Horizontal(id="mainrow"):
+                # 目录栏:默认收起(用户需求"目录区默认收起")。收起态由 #dirrail 窄条替代。
+                with Vertical(id="dirbar", classes="collapsed"):
+                    yield DirToggle("▾ 目录", id="dirtitle")
+                    yield DirTree(self._workdir_full, git_map=self._git_changed, id="dirtree")
+                # 目录右侧分隔线(展开态才显示,拖拽改目录宽)
+                yield SplitLine("dirbar", min_w=10, max_w=48, id="split1", classes="split hidden")
+                # 收起态窄条:整条可点展开(占原分隔线位置)
+                yield DirRail("▸", id="dirrail")
+                # 文件预览栏:未选文件时不可见(display:none),选中后出现
+                with Vertical(id="filepreview"):
+                    with Horizontal(id="fphead"):
+                        yield Static("[文件预览]", id="fptitle")
+                        yield Static("×", id="fpclose")
+                    yield VerticalScroll(id="fpbody")
+                # 预览右侧分隔线(有预览才显示,拖拽改预览宽)
+                yield SplitLine("filepreview", min_w=20, right_min=40, max_frac=0.7, id="split2", classes="split hidden")
+                with Vertical(id="contentbox"):
+                    yield VerticalScroll(id="content")
+                    yield Static(self._welcome_text(), id="welcome")
             yield Static("", id="status")
             # 输入框**上方常驻**的工作目录栏(可点 → 在文件管理器打开 / 更换工作目录)。
             # 放 #status 与 #slashpanel 之间:既在输入框上方,又不打乱「/ 面板贴输入框正上方」的排布。
@@ -1033,6 +1468,210 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 yield PlusButton("＋", id="plusbtn")
                 yield Static("❯", id="prompt")
                 yield ChatInput(id="input", placeholder="请输入问题,回车发送")
+
+        # ---- 三栏布局:目录收起 / 文件预览 的动作与状态同步 ----
+        def _sync_panes(self):
+            """按 _dir_collapsed / _has_filepreview 统一决定三条分隔线与两侧栏的显隐。
+            (集中一处算,避免散落各处改 display 导致状态打架 —— 原型期踩过。)"""
+            try:
+                collapsed = self._dir_collapsed
+                # 目录栏:收起态 width:0 消失,窄条 dirrail 顶上
+                self.query_one("#dirbar").set_class(collapsed, "collapsed")
+                self.query_one("#dirrail").set_class(collapsed, "shown")
+                s1 = self.query_one("#split1")
+                s1.set_class(collapsed, "hidden")
+                fp = self.query_one("#filepreview")
+                # 预览可见 = 有文件 且 目录未收起(目录收起时预览一并收)
+                fp_visible = self._has_filepreview and not collapsed
+                fp.set_class(fp_visible, "shown")
+                # 首次打开预览且用户还没手动调过宽度 → 默认占屏 50%,省得每次都要拖。
+                if fp_visible and not getattr(self, "_fp_user_resized", False):
+                    try:
+                        if getattr(self, "_fp_width_applied", False) is False:
+                            _half = max(20, int(self.screen.size.width * 0.5))
+                            fp.styles.width = _half
+                            self._fp_width_applied = True
+                    except Exception:
+                        pass
+                s2 = self.query_one("#split2")
+                s2.set_class(not fp_visible, "hidden")
+            except Exception:
+                pass
+
+        def action_toggle_dir(self):
+            """收起/展开目录栏(点标题条 ▾ 或 窄条 ▸ 触发)。"""
+            self._dir_collapsed = not self._dir_collapsed
+            # 关键:拖拽改的是内联 width,优先级高于 CSS .collapsed{width:0}。
+            # 每次收/展都清内联宽度,否则"拖过之后收不起"(原型期实测的真 bug)。
+            try:
+                self.query_one("#dirbar").styles.width = None
+            except Exception:
+                pass
+            self._sync_panes()
+
+        def action_close_filepreview(self):
+            self._has_filepreview = False
+            self._diff_change_widgets = []
+            self._diff_cur = -1
+            self._sync_panes()
+
+        def on_key(self, event):
+            """预览可见时的快捷操作:
+            - Esc:关预览(仅预览可见且目录展开时消费,不干扰输入框/菜单/弹窗)
+            - ctrl+n / ctrl+p:跳到下一个/上一个改动块(Mac 无可靠 Alt,故用 ctrl 组合,priority 抢占)
+            仅当预览可见且有 diff 改动块时消费。"""
+            try:
+                if not (self._has_filepreview and not self._dir_collapsed):
+                    return
+                if event.key == "escape":
+                    self.action_close_filepreview()
+                    event.stop()
+                    event.prevent_default()
+                    return
+            except Exception:
+                pass
+
+        def action_jump_change_next(self):
+            """跳到下一处改动(ctrl+n)。预览没开或无改动块时不消费。"""
+            if self._has_filepreview and not self._dir_collapsed and self._diff_change_widgets:
+                self._jump_change(1)
+
+        def action_jump_change_prev(self):
+            """跳到上一处改动(ctrl+p)。"""
+            if self._has_filepreview and not self._dir_collapsed and self._diff_change_widgets:
+                self._jump_change(-1)
+
+        def _jump_change(self, step):
+            """在 diff 的改动块之间跳转(按 widget 的 scroll_visible 精确定位,不受软换行影响)。"""
+            try:
+                wl = self._diff_change_widgets or []
+                if not wl:
+                    return
+                n = len(wl)
+                self._diff_cur = (self._diff_cur + step) % n
+                wl[self._diff_cur].scroll_visible(animate=False, top=True, immediate=True)
+                self.query_one("#fptitle", Static).update(
+                    f"[文件预览]  改动 {self._diff_cur + 1}/{n} · ctrl+n / ctrl+p 跳转")
+            except Exception:
+                pass
+
+        def _show_file_preview(self, path):
+            """预览栏显示文件:若该文件有 git 改动 → 显示 diff(新增绿/删除红);
+            否则显示语法高亮的静态内容。超大内容截断,避免整块渲染卡死。"""
+            try:
+                from rich.syntax import Syntax
+                MAX_LINES = 2000
+                rel = None
+                try:
+                    rel = os.path.relpath(str(path), self._workdir_full)
+                except Exception:
+                    rel = None
+                st = self._git_changed.get(rel) if rel else None
+
+                body = self.query_one("#fpbody", VerticalScroll)
+                body.remove_children()
+                header = Text()
+                header.append(rel if rel else str(path), style="bold")
+
+                # —— 有改动:显示 diff ——
+                if st:
+                    diff_text, ok = _git_diff(self._workdir_full, rel)
+                    if ok and diff_text.strip():
+                        mark, color = _git_mark(st)
+                        header.append(f"   [{mark or '改动'}] diff vs HEAD", style=color or "yellow")
+                        body.mount(Static(header))
+                        _lex = os.path.splitext(str(path))[1].lstrip(".") or "text"
+                        _blocks = _diff_to_text(diff_text, _lex)   # [(Text, is_change)]
+                        # 每块一个 Static;改动块的 widget 单独收起来,供 ctrl+n/p 用 scroll_visible 精确定位
+                        # (用 widget 定位而非行号:diff 文本会软换行,逻辑行号≠物理行,scroll_to 会歪)。
+                        _change_widgets = []
+                        for _btxt, _is_change in _blocks:
+                            _w = Static(_btxt)
+                            body.mount(_w)
+                            if _is_change:
+                                _change_widgets.append(_w)
+                        self._diff_change_widgets = _change_widgets
+                        self._diff_cur = 0 if _change_widgets else -1
+                        if _change_widgets:
+                            self.query_one("#fptitle", Static).update(
+                                f"[文件预览]  改动 1/{len(_change_widgets)} · ctrl+n / ctrl+p 跳转")
+                        else:
+                            self.query_one("#fptitle", Static).update("[文件预览]")
+                        self._reset_preview_scroll(body)
+                        # D:打开自动定位到第一处改动(用 widget 定位,精确;不受软换行影响)。
+                        # 用 call_after_refresh 让挂载+布局先完成,再 scroll_to_widget(原生按 widget 定位)。
+                        if _change_widgets:
+                            _first = _change_widgets[0]
+                            def _scroll_first():
+                                try:
+                                    body.scroll_to_widget(_first, top=True, animate=False)
+                                except Exception:
+                                    try:
+                                        _first.scroll_visible(animate=False, top=True, immediate=True)
+                                    except Exception:
+                                        pass
+                            try:
+                                self.call_after_refresh(_scroll_first)
+                            except Exception:
+                                _scroll_first()
+                        self._has_filepreview = True
+                        self._sync_panes()
+                        return
+                    # diff 拿不到(如未跟踪文件无 HEAD 版本)→ 落到静态内容,但标注状态
+                    header.append(f"   [{_git_mark(st)[0] or '改动'}] (无 diff,显示当前内容)", style="yellow")
+
+                # —— 无改动 / 回退:显示静态内容 ——
+                try:
+                    with open(path, "r", errors="replace") as f:
+                        lines = f.readlines()
+                except Exception as e:
+                    header.append(f"  无法读取:{e}", style="red")
+                    body.mount(Static(header))
+                    self._has_filepreview = True
+                    self._sync_panes()
+                    return
+                truncated = len(lines) > MAX_LINES
+                code = "".join(lines[:MAX_LINES])
+                lexer = os.path.splitext(str(path))[1].lstrip(".") or "text"
+                syn = Syntax(code, lexer, theme="ansi_dark", line_numbers=True,
+                             word_wrap=False, background_color="default")
+                if truncated:
+                    header.append(f"  (已截断,仅前 {MAX_LINES} 行,共 {len(lines)} 行)", style="yellow")
+                body.mount(Static(header))
+                body.mount(Static(syn))
+                self._reset_preview_scroll(body)
+                self._has_filepreview = True
+                self._sync_panes()
+            except Exception:
+                pass
+
+        def _reset_preview_scroll(self, body):
+            """换文件后滚动位置归零(否则新文件沿用上一个文件的 scroll_y)。"""
+            try:
+                body.scroll_home(animate=False)
+            except Exception:
+                try:
+                    body.scroll_to(y=0, animate=False)
+                except Exception:
+                    pass
+
+        def on_click(self, event):
+            wid = getattr(getattr(event, "widget", None), "id", None)
+            if wid == "fpclose":
+                try:
+                    event.stop()
+                except Exception:
+                    pass
+                self.action_close_filepreview()
+
+        def on_directory_tree_file_selected(self, event):
+            """点目录树里的文件 → 在预览栏显示。目录收起时不响应(预览也收着)。"""
+            if self._dir_collapsed:
+                return
+            try:
+                self._show_file_preview(getattr(event, "path", None))
+            except Exception:
+                pass
 
         async def on_event(self, event):
             """应用级接管终端**粘贴/拖拽**:无论焦点在不在输入框,都把 Paste 内容送进 #input。
@@ -1610,6 +2249,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
             self.query_one("#input", ChatInput).focus()
             self._refresh_workdir()   # 初始化输入框上方的工作目录栏(挂载后按真实宽度渲染)
+            self._sync_panes()        # 初始化三栏布局(目录默认收起 → 显示窄条;预览默认隐藏)
             self.set_interval(0.04, self._drain)
             # TUI 把一轮 turn 放 worker 线程跑,而 signal handler 只能在**主线程**装
             # (pty_run/install_signal_cleanup 在 worker 里装会被跳过)。这里(on_mount 是主线程)
@@ -1906,6 +2546,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 bar = self.query_one("#workdirbar", Static)
                 bar.update(self._workdir_bar_text())
                 bar.set_class(self._workdir_expanded, "full")
+                # 目录树跟随工作目录:重指根路径(Textual 的 watch_path 会自动重填)。
+                try:
+                    tree = self.query_one("#dirtree")
+                    if str(tree.path) != self._workdir_full:
+                        tree.path = self._workdir_full
+                except Exception:
+                    pass
             except Exception:
                 pass
 

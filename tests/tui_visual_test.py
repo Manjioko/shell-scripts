@@ -306,7 +306,11 @@ async def run_welcome_checks():
            repr(content.styles.display))
 
         wr = wel.region
-        ck("空态:welcome 占满内容区宽(region.x==0 且 width==屏宽)", wr.x == 0 and wr.width == W, repr(wr))
+        # 三栏布局后 #contentbox 左边可能有目录窄条,内容区不再是整屏宽;
+        # 判据改为"welcome 占满内容区(#contentbox)的宽",与三栏解耦。
+        cbr = cbox.region
+        ck("空态:welcome 占满内容区宽(x==contentbox.x 且 width==contentbox.width)",
+           wr.x == cbr.x and wr.width == cbr.width, repr((wr, cbr)))
         ck("空态:welcome 从顶部起且占满内容区高(region.y==0, height>0)",
            wr.y == 0 and wr.height > 0, repr(wr))
 

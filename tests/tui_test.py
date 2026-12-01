@@ -1822,5 +1822,332 @@ except Exception as _e:
     traceback.print_exc()
     ck("24 斜杠二级菜单检查无异常", False, repr(_e))
 
+# ---- 25) 三栏布局:目录默认收起/窄条展开/文件预览显隐/拖拽改宽 ----
+async def _three_pane_check():
+    import os as _os
+    from pathlib import Path as _Path
+
+    def handle_line(text, emit, stream, reason):
+        stream("ok")
+
+    app = tui.make_app(handle_line)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause()
+        bar = app.query_one("#dirbar")
+        rail = app.query_one("#dirrail")
+        fp = app.query_one("#filepreview")
+        s1 = app.query_one("#split1")
+        s2 = app.query_one("#split2")
+        tree = app.query_one("#dirtree")
+
+        # 默认收起:目录宽 0、窄条显示、预览隐藏
+        ck("25 目录默认收起(dirbar宽=0)", bar.size.width == 0, repr(bar.size.width))
+        ck("25 收起态窄条 dirrail 显示", str(rail.styles.display) == "block", repr(rail.styles.display))
+        ck("25 预览默认不可见", str(fp.styles.display) == "none", repr(fp.styles.display))
+        ck("25 收起态分隔线 split1 隐藏", s1.has_class("hidden"))
+
+        # 点窄条 → 展开目录
+        await pilot.click("#dirrail")
+        await pilot.pause()
+        ck("25 点窄条展开目录(宽>0)", bar.size.width > 0, repr(bar.size.width))
+        ck("25 展开态窄条隐藏", str(rail.styles.display) == "none", repr(rail.styles.display))
+        ck("25 展开态分隔线 split1 显示", not s1.has_class("hidden"))
+        ck("25 目录树已填充根节点", len(tree.root.children) > 0, repr(len(tree.root.children)))
+
+        # 选文件 → 预览出现
+        app.on_directory_tree_file_selected(
+            type("E", (), {"path": _Path(__file__)})())
+        await pilot.pause()
+        ck("25 选文件后预览可见", str(fp.styles.display) == "block", repr(fp.styles.display))
+        ck("25 选文件后分隔线 split2 显示", not s2.has_class("hidden"))
+        ck("25 预览体有内容", len(fp.query_one("#fpbody").children) > 0,
+           repr(len(fp.query_one("#fpbody").children)))
+        # 首次打开预览默认占屏 50%(省得每次手动拖宽)
+        _sw25 = app.screen.size.width
+        ck("25 预览首次打开默认≈屏宽50%", abs(fp.size.width - int(_sw25 * 0.5)) <= 3,
+           "%d vs %d" % (fp.size.width, int(_sw25 * 0.5)))
+
+        # 拖 split1 改目录宽
+        w0 = bar.size.width
+        from textual import events as _ev
+        await pilot.mouse_down("#split1", offset=(0, 2))
+        await pilot._post_mouse_events([_ev.MouseMove], widget="#split1", offset=(10, 2))
+        await pilot.mouse_up("#split1", offset=(10, 2))
+        await pilot.pause()
+        ck("25 拖 split1 改变目录宽", bar.size.width != w0, "%d→%d" % (w0, bar.size.width))
+
+        # Esc 关预览
+        await pilot.press("escape")
+        await pilot.pause()
+        ck("25 Esc 关预览", str(fp.styles.display) == "none", repr(fp.styles.display))
+        ck("25 关预览后 split2 隐藏", s2.has_class("hidden"))
+
+        # 老 bug 回归:拖过目录宽后仍能正常收起
+        await pilot.click("#dirtitle")
+        await pilot.pause()
+        ck("25 拖过宽度后仍能收起(dirbar宽=0)", bar.size.width == 0, repr(bar.size.width))
+
+        # 换文件滚动归零(否则 B 文件一打开停在 A 的中间位置)
+        # 换文件滚动归零:用「确定未改动」的 git 文件,避免本仓库当前状态干扰(改动文件会显示 diff)
+        await pilot.click("#dirrail")   # 再展开目录
+        await pilot.pause()
+        app.on_directory_tree_file_selected(
+            type("E", (), {"path": _Path(tui.__file__).parent / "cli.py"})())
+        await pilot.pause()
+        body = app.query_one("#fpbody")
+        try:
+            body.scroll_to(y=100, animate=False)
+            await pilot.pause()
+        except Exception:
+            pass
+        app.on_directory_tree_file_selected(
+            type("E", (), {"path": _Path(tui.__file__).parent / "version.py"})())
+        await pilot.pause()
+        ck("25 换文件后滚动位置归零", body.scroll_y == 0, repr(body.scroll_y))
+
+        # 预览拖到极限时内容区不被压没(min-width:40 兜底)
+        cbox = app.query_one("#contentbox")
+        sp2 = app.query_one("#split2")
+
+        class _F:
+            def __init__(self, x):
+                self.screen_x = x
+            def stop(self):
+                pass
+
+        sp2.on_mouse_down(_F(sp2.region.x))
+        sp2.on_mouse_move(_F(9999))   # 拼命往右拖
+        await pilot.pause()
+        sp2._drag = False
+        ck("25 预览拖到极限时内容区仍 >=40(min宽度兜底)",
+           cbox.size.width >= 40, repr(cbox.size.width))
+        # 预览上限 = 屏宽 70%:在足够宽的屏上(right_min 不会先兜底),70% 应严格生效。
+        # 直接按 70% 公式核对:预览宽应 <= 屏宽*0.7(允许 1 格布局误差)。
+        fw = app.query_one("#filepreview").size.width
+        _sw = app.screen.size.width
+        _cap70 = int(_sw * 0.7)
+        # 若 right_min 约束比 70% 更紧(窄屏),预览会小于 cap70,也算通过;只要不超过 70%。
+        ck("25 预览宽不超过屏宽70%", fw <= _cap70 + 1,
+           "预览=%d cap70=%d" % (fw, _cap70))
+
+
+try:
+    asyncio.run(_three_pane_check())
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("25 三栏布局检查无异常", False, repr(_e))
+
+
+# ---- 25b) 预览宽度上限 = 屏宽 70%(需足够宽的屏,让 right_min 不先兜底)----
+async def _preview_cap_check():
+    from pathlib import Path as _Path
+
+    class _FF:
+        def __init__(self, x):
+            self.screen_x = x
+        def stop(self):
+            pass
+
+    app = tui.make_app(lambda *a: None)
+    async with app.run_test(size=(200, 30)) as pilot:
+        await pilot.pause()
+        await pilot.click("#dirrail")
+        await pilot.pause()
+        fp = app.query_one("#filepreview")
+        s2 = app.query_one("#split2")
+        app.on_directory_tree_file_selected(
+            type("E", (), {"path": _Path(__file__)})())
+        await pilot.pause()
+        s2.on_mouse_down(_FF(s2.region.x))
+        s2.on_mouse_move(_FF(9999))
+        await pilot.pause()
+        s2._drag = False
+        # 屏宽 200:70%=140,right_min 约束=200-40-2=158 → 70% 先生效,预览应≈140。
+        ck("25b 屏宽200时预览上限≈140(70%)", 130 <= fp.size.width <= 141, repr(fp.size.width))
+
+
+try:
+    asyncio.run(_preview_cap_check())
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("25b 预览70%上限检查无异常", False, repr(_e))
+
+
+# ---- 26) git diff review:目录树改动标记 + 预览显示 diff ----
+async def _git_review_check():
+    import tempfile
+    import subprocess as _sp
+    from pathlib import Path as _Pth
+
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix="wchat_git_"))
+    # 建一个临时 git 仓库:一个已提交文件(后改成改动态)+ 一个未跟踪文件
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+    def _g(*a):
+        return _sp.run(["git", "-C", tmp, *a], capture_output=True, text=True, env=env)
+    try:
+        _g("init", "-q")
+        with open(os.path.join(tmp, "a.py"), "w") as f:
+            # 造 200 行、改动放在深处(150/170 行):
+            # ① 首行 line1 远离改动点 → 只有 -U999999(全文)才拿得到(测全文视图);
+            # ② 首改动在深处 → 不自动定位就看不到(测"打开定位精确")。
+            lines = ["line%d" % i for i in range(1, 201)]
+            f.write("\n".join(lines) + "\n")
+        _g("add", "a.py")
+        _g("commit", "-q", "-m", "init")
+        # 改动 a.py 两处(深处,形成两个独立 hunk)+ 新建未跟踪 b.py
+        with open(os.path.join(tmp, "a.py"), "w") as f:
+            lines[149] = "CHANGED"    # 第 150 行
+            lines[169] = "CHANGED2"   # 第 170 行
+            f.write("\n".join(lines) + "\n")
+        with open(os.path.join(tmp, "b.py"), "w") as f:
+            f.write("new\n")
+
+        os.environ["WORK_ROOT"] = tmp
+        app = tui.make_app(lambda *a: None)
+        # make_app 构造时读 WORK_ROOT 并已收集 git 改动;保险起见再同步一次工作根
+        app._workdir_full = tmp
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+            gm = app._git_changed
+            ck("26 git 收集到改动文件 a.py", "a.py" in gm, repr(gm))
+            ck("26 git 收集到未跟踪 b.py", "b.py" in gm, repr(gm))
+            ck("26 未跟踪文件状态为 ??", (gm.get("b.py", "").strip() == "??"), repr(gm.get("b.py")))
+
+            await pilot.click("#dirrail")
+            await pilot.pause()
+            # 预览已改动文件 → 应出现 diff(含 +/- 行)
+            app.on_directory_tree_file_selected(type("E", (), {"path": _Pth(os.path.join(tmp, "a.py"))})())
+            await pilot.pause()
+            import io as _io
+            from rich.console import Console as _C
+            from rich.text import Text as _Tx
+            kids = list(app.query_one("#fpbody").children)
+            ck("26 改动文件预览出 2 块(标题+diff)", len(kids) >= 2, repr(len(kids)))
+            # 找 diff 那一块的纯文本(Content 有 .plain)与样式 spans
+            diff_plain = ""
+            diff_spans = []
+            for k in kids:
+                r = None
+                try:
+                    r = k.render()
+                except Exception:
+                    pass
+                plain = getattr(r, "plain", None)
+                if plain:
+                    diff_plain += plain + "\n"
+                    for sp in getattr(r, "spans", []) or []:
+                        diff_spans.append(sp)
+            ck("26 diff 含改动内容(CHANGED)", "CHANGED" in diff_plain, repr(diff_plain[:200]))
+            # 加减号必须保留在改动行行首(用户实报剥掉后看不出增删)
+            ck("26 新增行保留 + 号", any(l.startswith("+") for l in diff_plain.splitlines()),
+               repr([l for l in diff_plain.splitlines() if "CHANGED" in l][:2]))
+            # 新增行整行带深绿背景(on #10331a)。rich 会把它转成 bgcolor=Color(16,51,26)。
+            _has_green_bg = any("rgb(16,51,26)" in str(getattr(sp, "style", "")) for sp in diff_spans)
+            ck("26 新增行带绿色背景(语法高亮+背景兼得)", _has_green_bg,
+               repr([str(getattr(sp, "style", ""))[:40] for sp in diff_spans[:6]]))
+            ck("26 标题标注 [M] diff vs HEAD", "[M] diff vs HEAD" in diff_plain, repr(diff_plain[:80]))
+            # 全文视图:未改动的上下文行也应出现(不只是 ±3 行片段)。
+            # 用 "line1\n" 精确匹配首行,避免 "line10".."line19" 的子串误命中。
+            ck("26 全文视图含未改动的上下文行(line1)", "line1\n" in (diff_plain + "\n"),
+               repr(diff_plain[:200]))
+
+            # 改动定位(A+D):改动块 widget 被收集,打开后首个改动落在可视区内(定位精确)
+            ck("26 收集到改动块 widget(供 ctrl+n/p 跳转)", len(app._diff_change_widgets) >= 2,
+               repr(len(app._diff_change_widgets)))
+            _body = app.query_one("#fpbody")
+            await asyncio.sleep(0.1)   # 等打开定位的 set_timer(0.02) 触发
+            await pilot.pause()
+
+            def _vis(w):
+                vr = _body.region
+                rr = w.region
+                return vr.y <= rr.y < vr.bottom
+
+            ck("26 打开自动定位:首个改动在可视区内(不歪)",
+               bool(app._diff_change_widgets) and _vis(app._diff_change_widgets[0]),
+               "y=%r vis_top=%r" % (app._diff_change_widgets[0].region.y if app._diff_change_widgets else None, _body.region.y))
+            # ctrl+n 跳转到下一个改动块,且目标 widget 落在可视区(cur 必须前进)
+            _cur0 = app._diff_cur
+            await pilot.press("ctrl+n")
+            await pilot.pause()
+            _c = app._diff_cur
+            ck("26 ctrl+n 跳到下一个改动块(目标在可视区)",
+               _c != _cur0 and _vis(app._diff_change_widgets[_c]),
+               "cur %r→%r y=%r" % (_cur0, _c, app._diff_change_widgets[_c].region.y if app._diff_change_widgets else None))
+
+            # 核心:焦点在输入框时 ctrl+n 仍能跳(TextArea 不吞 ctrl+键,App 级绑定即可;
+            # priority=True 作保险,防某些 Textual 版本把 ctrl+n 当编辑键)。普通 n/p 打字不受影响。
+            _inp = app.query_one("#input")
+            _inp.focus()
+            await pilot.pause()
+            _curA = app._diff_cur
+            await pilot.press("ctrl+n")
+            await pilot.pause()
+            ck("26 输入框聚焦时 ctrl+n 仍跳转", app._diff_cur != _curA,
+               "cur %r→%r" % (_curA, app._diff_cur))
+            _inp.text = ""
+            await pilot.press("n")
+            await pilot.press("p")
+            await pilot.pause()
+            ck("26 普通 n/p 打字不受 ctrl 绑定影响", _inp.text == "np", repr(_inp.text))
+
+            # 目录聚合标色:构造伪节点调 render_label,验证「其下有改动的目录」会被着色并带 M
+            from rich.text import Text as _T2
+            from rich.style import Style as _St
+
+            class _DN:
+                def __init__(s, p, exp):
+                    s.path = p
+                    s.allow_expand = exp
+
+            class _Node:
+                def __init__(s, p, exp, name):
+                    s.data = _DN(p, exp)
+                    s.allow_expand = exp
+                    s._n = name
+                @property
+                def label(s):
+                    return _T2(s._n)
+
+            _st = _St()
+            # 临时仓库的根就是 tmp,a.py 已改动 → 根目录 tmp 自身不应被测;测一个含改动文件的目录
+            # 这里用一个确定含改动的路径前缀:直接在 tmp 下建 pkg/c.py(未跟踪)后重算
+            pkg = os.path.join(tmp, "pkg")
+            os.makedirs(pkg, exist_ok=True)
+            with open(os.path.join(pkg, "c.py"), "w") as f:
+                f.write("new\n")
+            gm2 = dict(app._git_changed)
+            gm2["pkg/c.py"] = "??"
+            tree = app.query_one("#dirtree")
+            tree.git_map = gm2
+            tree.dir_map = {}
+            for rp, stt in gm2.items():
+                parts = rp.split("/")
+                for _i in range(1, len(parts)):
+                    d = "/".join(parts[:_i])
+                    tree.dir_map[d] = tree.dir_map.get(d) or stt
+            out_dir = tree.render_label(_Node(pkg, True, "pkg"), _st, _st)
+            ck("26 含改动的目录被着色并带 M", "M" in out_dir.plain or "?" in out_dir.plain,
+               repr(out_dir.plain))
+    finally:
+        os.environ.pop("WORK_ROOT", None)
+        try:
+            import shutil as _sh
+            _sh.rmtree(tmp, ignore_errors=True)
+        except Exception:
+            pass
+
+
+try:
+    asyncio.run(_git_review_check())
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("26 git review 检查无异常", False, repr(_e))
+
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)
