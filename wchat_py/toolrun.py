@@ -738,6 +738,151 @@ def _run_tool(name, args_json):
             return "错误:写入音频文件失败: %s" % _e
         # 回给模型的文案里**绝不能带样本 data-uri**(那是几 MB 的声纹 base64,会进对话/日志)。
         return _tts.fmt_result(_op, len(_audio), _voice_disp, _model)
+    if name == "audio_to_subtitle":
+        # 音频 → 字幕。与 text_to_speech 零耦合;纯逻辑在 subtitle.py,重依赖 ASR 走子进程。
+        import json as _json
+        import subprocess as _sp
+        import importlib.util as _ilu
+        from wchat_py import subtitle as _sub
+        if (os.environ.get("SUBTITLE_ENABLE") or "on").lower() in ("off", "0", "false", "no"):
+            return ("错误:字幕功能已停用(SUBTITLE_ENABLE=off)。请不要重试,"
+                    "提示用户在 ~/.ct/config 改回 on(或删掉该项)后重来。")
+        _audio = os.path.expanduser(str(a.get("audio_path") or "").strip())
+        if not _audio:
+            return "错误:audio_path 为空,没有可转字幕的音频"
+        if not os.path.isabs(_audio):
+            _audio = os.path.join(os.environ.get("WORK_ROOT") or os.getcwd(), _audio)
+        _deny = _path_guard(_audio, "r")
+        if _deny:
+            return _deny
+        if not os.path.isfile(_audio):
+            return "错误:音频文件不存在: %s" % _audio
+        _ext = os.path.splitext(_audio)[1].lower()
+        if _ext != ".wav":
+            return ("错误:v1 只支持 wav 音频(收到 %r)。TTS 产物即 wav,请提供 wav 文件。"
+                    % (_ext or "无扩展名"))
+        _fmt = str(a.get("out_format") or "srt").lower()
+        try:
+            _sub.serialize([], _fmt)          # 提前校验格式串
+        except ValueError as _e:
+            return "错误:%s" % _e
+        _sp_mode = str(a.get("split") or "punctuation").lower()
+        if _sp_mode not in ("punctuation", "sentence", "none"):
+            return "错误:split 只支持 punctuation/sentence/none(收到 %r)" % _sp_mode
+        _keep = a.get("keep_punct")
+        _keep = _keep is True or str(_keep).lower() in ("1", "true", "yes", "on")
+        try:
+            _mc = int(a.get("max_chars") or 18)
+        except (TypeError, ValueError):
+            _mc = 18
+        try:
+            _gap = float(a.get("gap") or 0)
+        except (TypeError, ValueError):
+            _gap = 0.0
+        _text = a.get("text") or ""
+        _model = str(a.get("asr_model") or os.environ.get("SUBTITLE_ASR_MODEL") or "small")
+        _lang = str(a.get("lang") or os.environ.get("SUBTITLE_LANG") or "zh")
+        _model_dir = os.environ.get("SUBTITLE_MODEL_DIR") or os.path.join(
+            os.environ.get("CT_HOME") or os.path.join(os.environ.get("HOME") or "", ".ct"),
+            "asr", "models")
+        _model_dir = os.path.expanduser(_model_dir)
+        # ① 依赖探测:只探测不导入(主进程绝不 import ctranslate2)
+        if _ilu.find_spec("faster_whisper") is None:
+            return ("错误:字幕能力未启用(缺 faster-whisper)。请不要重试,把这条告诉用户:"
+                    "执行 `python3 wchat_py/installdeps.py --subtitle` 启用(可交由你代为执行)。")
+        # ② 模型探测:缺就提示预下载,工具内绝不静默下载
+        if not _sub.model_present(_model_dir, _model):
+            return ("错误:字幕模型未就绪(档位=%s)。请不要重试,把这条告诉用户:"
+                    "执行 `python3 wchat_py/installdeps.py --subtitle --model %s` 下载模型"
+                    "(约几百 MB),或改用已有档位;可交由你代为执行。" % (_model, _model))
+        # ③ 起子进程跑 ASR(主进程不加载模型)
+        _runner = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               "wchat_py", "_run.py")
+        _env = dict(os.environ)
+        _env["SUBTITLE_MODEL_DIR"] = _model_dir
+        try:
+            _pr = _sp.run([sys.executable, _runner, "subtitle_asr", _audio, _model, _lang, _model_dir],
+                          capture_output=True, text=True,
+                          timeout=int(os.environ.get("SUBTITLE_TIMEOUT", "600")), env=_env)
+        except Exception as _e:               # noqa: BLE001
+            return "错误:启动语音识别失败: %s。不要重试,把这条告诉用户,由用户决定。" % _e
+        if _pr.returncode != 0:
+            _err = (_pr.stderr or "").strip()[-400:]
+            return ("错误:语音识别失败(rc=%s): %s。不要重试,把这条告诉用户,由用户决定。"
+                    % (_pr.returncode, _err))
+        try:
+            _asr = _json.loads(_pr.stdout or "{}")
+        except Exception:                     # noqa: BLE001
+            return "错误:语音识别返回格式异常。不要重试,把这条告诉用户,由用户决定。"
+        _dur = float(_asr.get("duration") or 0.0)
+        try:
+            _maxs = int(os.environ.get("SUBTITLE_MAX_SECONDS", "3600"))
+        except ValueError:
+            _maxs = 3600
+        if _maxs > 0 and _dur > _maxs:
+            return "错误:音频时长 %.0fs 超过上限 %ds(SUBTITLE_MAX_SECONDS)。请分割后再试。" % (_dur, _maxs)
+        _words = _asr.get("words") or []
+        _segs = _asr.get("segments") or []
+        # ④ 组条目:有原稿=对齐(文字=原稿逐字);无原稿=转写(按识别句段)
+        if str(_text).strip():
+            _phrases = _sub.split_phrases(_text, _sp_mode, _keep, _mc)
+            _ct = _sub.char_times_from_words(_words)
+            _times = _sub.align_phrases(_phrases, _ct)
+            if not _times:
+                return "错误:无法对齐(识别不到语音或原稿为空)。请检查音频是否含人声、原稿是否为空。"
+            _items = [(st, en, ph) for (st, en), ph in zip(_times, _phrases)]
+            _mode = "对齐"
+        else:
+            if not _segs:
+                return "错误:未检测到语音(音频可能为空或全静音)。"
+            _items = []
+            _trim = "，。、；：！？,.!?;:～~…— "
+            for _s in _segs:
+                _st = float(_s.get("start") or 0)
+                _en = float(_s.get("end") or 0)
+                _tx = (_s.get("text") or "").strip()
+                if not _tx:
+                    continue
+                _parts = _sub.split_phrases(_tx, _sp_mode, _keep, _mc)
+                if len(_parts) <= 1:
+                    _items.append((_st, _en, _tx if _keep else _tx.rstrip(_trim)))
+                else:
+                    _tot = sum(max(1, _sub.spoken_count(p)) for p in _parts) or 1
+                    _acc = 0
+                    for p in _parts:
+                        _w = max(1, _sub.spoken_count(p))
+                        _a = _st + (_en - _st) * (_acc / _tot)
+                        _b = _st + (_en - _st) * ((_acc + _w) / _tot)
+                        _items.append((_a, _b, p))
+                        _acc += _w
+            _mode = "转写"
+            if not _items:
+                return "错误:未检测到语音。"
+        # ⑤ 无缝衔接 + 条间空档
+        _times2 = _sub.continuous([(x[0], x[1]) for x in _items])
+        _times2 = _sub.apply_gap(_times2, _gap)
+        _items = [(st, en, x[2]) for (st, en), x in zip(_times2, _items)]
+        # ⑥ 落盘(与 write_file 同一道越界写闸)
+        _op = a.get("out_path") or ""
+        if _op:
+            _op = os.path.expanduser(_op)
+            if not os.path.isabs(_op):
+                _op = os.path.join(os.environ.get("WORK_ROOT") or os.getcwd(), _op)
+        else:
+            _op = _sub.default_out_path(os.environ.get("WORK_ROOT") or os.getcwd(), _audio, _fmt)
+        _deny = _path_guard(_op, "rw")
+        if _deny:
+            return _deny
+        try:
+            _dir = os.path.dirname(_op)
+            if _dir:
+                os.makedirs(_dir, exist_ok=True)
+            with open(_op, "w", encoding="utf-8", newline="\n") as _f:
+                _f.write(_sub.serialize(_items, _fmt))
+        except Exception as _e:               # noqa: BLE001
+            return "错误:写入字幕文件失败: %s" % _e
+        _span = (_items[-1][1] if _items else 0.0)
+        return _sub.fmt_result(_op, len(_items), _span, _mode, _model)
     if name == "run_shell_command":
         from wchat_py import audit as _audit
         cmd = a.get("command") or ""

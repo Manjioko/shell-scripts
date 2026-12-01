@@ -210,6 +210,14 @@ GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('-simplest:隐藏思考/工具/输出箱,只留正文流式 + 状态行(跑马灯点1→2→3+渐变,逐段循环:正文出现→处理完成,工具轮边界→新等待行);默认不受影响')
 
+# 字幕工具(音频转字幕):分句/字符级对齐/SRT·VTT·TXT 序列化 + e2e。全离线
+# (桩 subprocess / find_spec / model_present),不装重依赖、不下模型、不联网。
+GATE_NAMES+=('音频字幕')
+GATE_CMDS+=('python3 tests/subtitle_test.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('字幕工具:分句三模式/keep_punct/max_chars 二次切/字数守恒/字符级时间轴(标点不计)/对齐(1:1 精确与字数不齐退化)/continuous·gap/fmt_ts/SRT·VTT·TXT 序列化/默认路径/模型探测(HF hub 结构)/e2e 经 toolrun 落 srt(桩 subprocess·find_spec·model_present)、缺依赖·缺模型给指引、非 wav 报错')
+
 # ⚠ 新闸门一律**追加在末尾**,别插在 主套件 之前:上面两处 `i == 9` 是按索引认主套件的
 #   (LIST_ONLY 与执行循环各一处),插中间会让"跳过慢闸门"的特例指到别的闸门上 ——
 #   这种"索引当身份证"的写法本就脆,但一次改动只治一个病,这里先不顺手重构。

@@ -1,0 +1,15 @@
+# 字幕(音频转字幕)的**可选**依赖 —— 见 docs/subtitle-tool.md。
+#
+# **为什么不并进 requirements.txt**:它是重依赖(ctranslate2 / onnxruntime / tokenizers / av,
+# 合计数百 MB),并进基础依赖会让每次首启建 venv 变重、多下几百 MB,拖慢安装 ——
+# 用户明确要求字幕依赖不参与首次安装。所以单列,只有显式
+#   python3 wchat_py/installdeps.py --subtitle
+# 时才装。
+#
+# 模型权重**不在这里**:另行 `--model small` 下载(约 465MB),不随依赖走。
+#
+# 注意:faster-whisper 依赖 av,但本项目的 ASR 层( subtitle_asr.py )用 stdlib wave + numpy
+# 读 wav、把数组直接喂 transcribe,**不走 av 解码**(绕开新版 av 的 metadata_errors 兼容问题),
+# 也不需要 ffmpeg。
+faster-whisper>=1.0,<2
+

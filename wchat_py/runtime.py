@@ -158,6 +158,17 @@ def _apply_runtime_defaults():
     os.environ.setdefault("TTS_FORMAT", "wav")
     os.environ.setdefault("TTS_BASE_URL", "https://api.xiaomimimo.com/v1/chat/completions")
     os.environ.setdefault("TTS_TIMEOUT", "120")
+    # ── 字幕(音频转字幕)默认值(见 docs/subtitle-tool.md)──────────────────────
+    # 字幕依赖是**可选**的:不进 requirements.txt、首启**不装**(用户明确要求,避免
+    # 几 MB~几百 MB 的重依赖拖慢首次安装)。缺依赖/模型时工具返回安装/下载指引。
+    # 模型档位默认 small(用户定调);模型缓存放 ~/.ct/asr/models(不污染工作目录)。
+    _ct_home = os.environ.get("CT_HOME") or os.path.join(os.environ.get("HOME") or "", ".ct")
+    os.environ.setdefault("SUBTITLE_ASR_MODEL", "small")
+    os.environ.setdefault("SUBTITLE_MODEL_DIR", os.path.join(_ct_home, "asr", "models"))
+    os.environ.setdefault("SUBTITLE_LANG", "zh")
+    os.environ.setdefault("SUBTITLE_TIMEOUT", "600")
+    os.environ.setdefault("SUBTITLE_MAX_SECONDS", "3600")
+    os.environ.setdefault("SUBTITLE_ENABLE", "on")
 
 
 def _runtime_fallback():

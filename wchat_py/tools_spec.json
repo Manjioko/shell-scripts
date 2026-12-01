@@ -201,5 +201,28 @@
                     "required": ["text"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "audio_to_subtitle",
+                "description": "把音频文件转成字幕文件(SRT/VTT/TXT)。给了 text 原稿则走「对齐」(文字=原稿逐字、时间来自语音);没给则用本地语音识别「转写」。用于用户要求「给这段音频配字幕 / 转出 srt」等场景。v1 只支持 wav 音频,不支持则明确报错。缺依赖或模型时返回安装/下载指引,不会自动下载。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "audio_path": {"type": "string", "description": "待转字幕的 wav 文件路径,相对路径基于工作目录"},
+                        "text": {"type": "string", "description": "原始文稿(可选)。给了则按原稿对齐(文字=原稿逐字);省略则用语音识别转写。要配字幕时强烈建议提供"},
+                        "split": {"type": "string", "enum": ["punctuation", "sentence", "none"], "description": "断条规则:punctuation(默认,遇任一标点就断)/sentence(只按句末断)/none(整段一条)"},
+                        "keep_punct": {"type": "boolean", "description": "字幕文本是否保留标点,默认 false(去掉)"},
+                        "max_chars": {"type": "integer", "description": "单条字数上限,超长会二次切,默认 18"},
+                        "gap": {"type": "number", "description": "条与条之间留的空档秒数,0=无缝衔接(默认 0)"},
+                        "out_format": {"type": "string", "enum": ["srt", "vtt", "txt"], "description": "输出格式,默认 srt;要纯文本用 txt"},
+                        "out_path": {"type": "string", "description": "输出路径,省略则默认 <WORK_ROOT>/subtitle_out/<音频名>.<ext>;相对路径基于工作目录"},
+                        "asr_model": {"type": "string", "description": "语音识别档位 tiny/base/small/medium,省略则用配置 SUBTITLE_ASR_MODEL(默认 small)"},
+                        "lang": {"type": "string", "description": "语言 zh(默认)/en/auto"}
+                    },
+                    "required": ["audio_path"]
+                }
+            }
         }
     ]
