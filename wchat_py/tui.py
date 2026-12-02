@@ -270,6 +270,15 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
     # 终端应答过滤(见 _install_response_filter):在 driver 输入线程起来前装好。
     # 幂等、失败静默退回原行为,不影响 TUI 启动。
     _install_response_filter()
+    # 预热 textual_image:它 import 时 probe 终端能力(发查询序列等应答),某些终端(如 Ghostty)
+    # 应答慢 → import 会阻塞 10~20s。若等用户首次点图片/视频时才 import,就会"点一下卡死 10-20s,
+    # 之后不再卡"(用户实报,import 有缓存)。这里在 Textual run() 之前(main thread,未接管 stdin)
+    # 同步预热一次,把这笔一次性开销挪到启动期。失败静默(缺失时图片/视频预览降级)。
+    try:
+        if sys.__stdout__ is not None and sys.__stdout__.isatty():
+            import textual_image.widget  # noqa: F401
+    except Exception:
+        pass
     from textual.app import App, ComposeResult
     from textual.widgets import Static, Button, Label, TextArea, Input, OptionList, DirectoryTree as FilteredDirectoryTree
     from textual.widgets.option_list import Option
@@ -974,6 +983,23 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
+    class PreviewAction(Static):
+        """预览区底部的可点动作条(如图片/视频的「打开所在目录」)。自带 path。"""
+
+        def __init__(self, label, path, *a, **kw):
+            super().__init__(label, *a, **kw)
+            self._target_path = path
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                self.app._open_preview_path_dir(self._target_path)
+            except Exception:
+                pass
+
     def _git_mark(status):
         """git status 状态码 → (标记字符, rich 颜色)。空标记表示无需特别标注。"""
         s = (status or "").strip()
@@ -1026,6 +1052,52 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if path:
                 amap[path] = status
         return amap
+
+    # ---- 图片/视频预览辅助 ----
+    IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tiff", ".tif"}
+    VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".flv", ".wmv"}
+
+    def _file_kind(path):
+        """按扩展名判断预览类型:'image' / 'video' / 'text'。"""
+        ext = os.path.splitext(str(path))[1].lower()
+        if ext in IMAGE_EXTS:
+            return "image"
+        if ext in VIDEO_EXTS:
+            return "video"
+        return "text"
+
+    def _ffmpeg_available():
+        import shutil as _sh
+        return _sh.which("ffmpeg") is not None
+
+    def _video_first_frame(path, outdir):
+        """用 ffmpeg 抽视频首帧到 outdir,返回图片路径;失败返回 None。
+
+        关键:用 Popen + 重定向到 DEVNULL(而不是 subprocess.run(capture_output=True))。
+        后者会强制走 os.fork —— 在多线程 GUI 进程里 fork 要复制大页表,实测会卡 10~20s。
+        Popen 不 capture 时走 posix_spawn(不复制页表),秒回。"""
+        import subprocess as _sp
+        try:
+            os.makedirs(outdir, exist_ok=True)
+            out = os.path.join(outdir, "video_frame_%s.png"
+                               % (abs(hash(str(path))) % (10 ** 8)))
+            # -ss 0 取首帧;-frames:v 1 只出一帧;输出全部丢弃
+            p = _sp.Popen(["ffmpeg", "-y", "-loglevel", "error", "-i", str(path),
+                           "-frames:v", "1", out],
+                          stdin=_sp.DEVNULL, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+            try:
+                p.wait(timeout=20)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+                return None
+            if os.path.exists(out) and os.path.getsize(out) > 0:
+                return out
+            return None
+        except Exception:
+            return None
 
     def _git_diff(root, relpath, *, staged=False, max_lines=6000):
         """取单个文件的「全文 + 改动嵌入」视图。用 -U999999 让上下文覆盖整个文件:
@@ -1267,8 +1339,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #fptitle { width: 1fr; color: $text; }
         #fpclose { width: 3; color: #6a6a6a; text-align: right; pointer: pointer; }
         #fpclose:hover { color: #bd93f9; }
+        /* 预览区底部动作条(图片/视频的「打开所在目录」):可点,hover 变紫 */
+        .pvact { height: auto; padding: 0 1; margin-top: 1; color: #61afef;
+                 pointer: pointer; }
+        .pvact:hover { color: #bd93f9; text-style: underline; }
         /* fpbody 去掉左右 padding(否则滚动条与右边界之间留 1 格 gap);
-           文字内缩改由子 Static 的 padding 或都不加,保证滚动条贴边。 */
+           文字内缩改由子 Static 的 padding 或都不加,保证滚动条贴边。
+           图片水平居中靠每张图的 margin-left(见 _preview_image 的 _center_img)。 */
         #fpbody { height: 1fr; padding: 0;
                   scrollbar-size-vertical: 1; scrollbar-color: #444444;
                   scrollbar-color-hover: #555555;
@@ -1549,6 +1626,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 if (self._has_filepreview and not self._dir_collapsed
                         and self._current_preview_path):
                     _p = self._current_preview_path
+                    # 图片/视频(以及渲染出提示的媒体文件)是静态媒体,不做 diff 自动刷新
+                    # (重渲染极重,且指纹永远对不上 → 会闪)。按文件类型判断,不依赖 sig。
+                    if _file_kind(_p) in ("image", "video"):
+                        return
                     _rel = None
                     try:
                         _rel = os.path.relpath(str(_p), self._workdir_full)
@@ -1641,9 +1722,209 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
+        def _open_preview_path_dir(self, path):
+            """打开某文件所在的目录(图片/视频预览底部的「打开所在目录」按钮)。"""
+            try:
+                _open_path_in_file_manager(os.path.dirname(os.path.abspath(str(path))))
+            except Exception:
+                pass
+
+        def _fit_image_cells(self, im, avail_w, avail_h):
+            """按原图像素与可用区像素,算一个等比、且不放大超原图的显示格数 (w,h)。
+            avail_w/avail_h 是预览区可用格数;终端每格约 10x20 像素(非等比)。"""
+            try:
+                from textual_image.widget import get_cell_size
+                cs = get_cell_size()
+                cw, ch = cs.width or 10, cs.height or 20
+            except Exception:
+                cw, ch = 10, 20
+            iw, ih = im.size  # 原像素
+            # 可用区像素
+            max_px_w = max(1, avail_w) * cw
+            max_px_h = max(1, avail_h) * ch
+            # 目标像素:不超过原图,也不超过可用区
+            tw = min(iw, max_px_w)
+            th = tw * ih / iw if iw else ih
+            if th > max_px_h:
+                th = max_px_h
+                tw = th * iw / ih if ih else iw
+            # 转格数(向下取整,至少 1)
+            w_cells = max(1, int(tw / cw))
+            h_cells = max(1, int(th / ch))
+            return w_cells, h_cells
+
+        def _preview_image(self, path, body):
+            """图片预览:AutoImage 自动选后端(支持 Kitty 显真图,否则降级半格字符画)。
+            底部放「打开所在目录」按钮(降级成字符画时也能用)。返回 True 表示已处理。"""
+            try:
+                from PIL import Image as _PILImage
+                from textual_image.widget import AutoImage
+            except Exception:
+                return False
+            try:
+                im = _PILImage.open(str(path))
+                im.load()
+            except Exception:
+                return False
+            try:
+                self._current_preview_path = str(path)
+                try:
+                    _s = os.stat(str(path))
+                    self._current_preview_sig = ("img", _s.st_mtime_ns, _s.st_size)
+                except Exception:
+                    self._current_preview_sig = ("img",)
+                self.query_one("#fptitle", Static).update("[文件预览]  图片")
+                img = AutoImage(im)
+                # 按原图与可用区算等比格数(不放大超原图 → 不糊),并水平居中。
+                _wc = _hc = None
+                try:
+                    _aw = max(10, body.size.width - 2)
+                    _ah = max(6, body.size.height - 4)   # 留出按钮/边距
+                    _wc, _hc = self._fit_image_cells(im, _aw, _ah)
+                    img.styles.width = _wc
+                    img.styles.height = _hc
+                except Exception:
+                    img.styles.width = "auto"
+                    img.styles.height = "auto"
+                # margin: 上1;水平居中用左 margin。若此刻容器宽度已知(切换图片场景),
+                # 直接算好再挂 → 避免"先贴左再弹中间"的抖动;首次未知才用布局后回调兜底。
+                _aw_now = body.size.width
+                if _aw_now > (_wc or 0) > 0:
+                    img.styles.margin = (1, 0, 0, max(0, (_aw_now - _wc) // 2))
+                    _need_center = False
+                else:
+                    img.styles.margin = (1, 0, 0, 0)
+                    _need_center = True
+                img.add_class("pvimg")
+                # 打开目录按钮放最上方(与视频预览统一:顶部按钮,下方图)。
+                body.mount(PreviewAction("📂 打开所在目录", str(path), classes="pvact"))
+                body.mount(img)
+
+                def _center_img():
+                    try:
+                        _aw = body.size.width
+                        _iw = img.size.width
+                        if _aw > _iw > 0:
+                            img.styles.margin = (1, 0, 0, max(0, (_aw - _iw) // 2))
+                    except Exception:
+                        pass
+                if _need_center:
+                    try:
+                        self.call_after_refresh(_center_img)
+                    except Exception:
+                        _center_img()
+                self._reset_preview_scroll(body)
+                self._has_filepreview = True
+                self._sync_panes()
+                return True
+            except Exception:
+                return False
+
+        def _preview_video(self, path, body):
+            """视频预览:有 ffmpeg → 后台抽首帧当图片显示(不阻塞 UI);无 ffmpeg → 提示不支持。
+            都带打开目录按钮。"""
+            try:
+                self._current_preview_path = str(path)
+                try:
+                    _s = os.stat(str(path))
+                    self._current_preview_sig = ("video", _s.st_mtime_ns, _s.st_size)
+                except Exception:
+                    self._current_preview_sig = ("video",)
+                self.query_one("#fptitle", Static).update("[文件预览]  视频")
+                if _ffmpeg_available():
+                    # 先占位,抽帧放后台线程(否则 ffmpeg 同步阻塞会把整个 UI 卡住,最多 20 秒)。
+                    _placeholder = Static(Text("（正在抽取首帧…）", style="#6a6a6a"))
+                    body.mount(_placeholder)
+                    _p = str(path)
+                    _frame_dir = os.path.join(os.path.expanduser("~"), ".ct", "cache", "video_frame")
+
+                    def _worker():
+                        frame = _video_first_frame(_p, _frame_dir)
+                        try:
+                            self.call_from_thread(self._finish_video_frame, _p, frame, _placeholder)
+                        except Exception:
+                            pass
+
+                    try:
+                        import threading as _th
+                        _th.Thread(target=_worker, daemon=True).start()
+                    except Exception:
+                        # 起不了线程就退回同步(至少能出图,只是会卡一下)
+                        self._finish_video_frame(_p, _video_first_frame(_p, _frame_dir), _placeholder)
+                else:
+                    body.mount(Static(Text(
+                        "此环境无 ffmpeg，无法预览视频画面。\n"
+                        "安装 ffmpeg 后可显示首帧：macOS `brew install ffmpeg` / Linux `apt install ffmpeg`",
+                        style="#8a8a8a")))
+                body.mount(PreviewAction("📂 打开所在目录", str(path), classes="pvact"))
+                self._reset_preview_scroll(body)
+                self._has_filepreview = True
+                self._sync_panes()
+                return True
+            except Exception:
+                return False
+
+        def _finish_video_frame(self, path, frame, placeholder):
+            """后台抽帧完成后回主线程挂图(替换占位 Static)。"""
+            try:
+                body = self.query_one("#fpbody", VerticalScroll)
+                # 若用户已切到别的文件,丢弃本次结果
+                if self._current_preview_path != path:
+                    return
+                try:
+                    placeholder.remove()
+                except Exception:
+                    pass
+                if not frame:
+                    body.mount(Static(Text("（ffmpeg 抽帧失败，无法预览画面）", style="#6a6a6a")))
+                    return
+                try:
+                    from PIL import Image as _PILImage
+                    from textual_image.widget import AutoImage
+                    im = _PILImage.open(frame)
+                    im.load()
+                    img = AutoImage(im)
+                    try:
+                        _aw = max(10, body.size.width - 2)
+                        _ah = max(6, body.size.height - 6)
+                        _wc, _hc = self._fit_image_cells(im, _aw, _ah)
+                        img.styles.width = _wc
+                        img.styles.height = _hc
+                    except Exception:
+                        img.styles.width = "auto"
+                        img.styles.height = "auto"
+                    # 水平居中:容器宽度已知时直接算好再挂(避免抖动),否则布局后回调兜底。
+                    _aw_now = body.size.width
+                    _wc_now = _wc if isinstance(_wc, int) else 0
+                    if _aw_now > _wc_now > 0:
+                        img.styles.margin = (1, 0, 0, max(0, (_aw_now - _wc_now) // 2))
+                    else:
+                        img.styles.margin = (1, 0, 0, 0)
+                    img.add_class("pvimg")
+                    body.mount(img)
+
+                    def _center_vimg():
+                        try:
+                            _aw = body.size.width
+                            _iw = img.size.width
+                            if _aw > _iw > 0:
+                                img.styles.margin = (1, 0, 0, max(0, (_aw - _iw) // 2))
+                        except Exception:
+                            pass
+                    # 总是再兜一次(抽帧回来的时机/尺寸可能有偏差)
+                    try:
+                        self.call_after_refresh(_center_vimg)
+                    except Exception:
+                        _center_vimg()
+                    body.mount(Static(Text("（视频首帧预览）", style="#6a6a6a")))
+                except Exception:
+                    body.mount(Static(Text("（首帧已抽取但显示失败）", style="#6a6a6a")))
+            except Exception:
+                pass
+
         def _show_file_preview(self, path, *, preserve=False):
-            """预览栏显示文件:若该文件有 git 改动 → 显示 diff(新增绿/删除红);
-            否则显示语法高亮的静态内容。超大内容截断,避免整块渲染卡死。
+            """预览栏显示文件:图片/视频走专用渲染,其余按改动/静态文本显示。
+            超大文本截断,避免整块渲染卡死。
 
             preserve=True(自动刷新用):重渲染后跳回**当前所在改动块**(而非首个),
             避免定时刷新把用户正在看的位置抖掉。"""
@@ -1662,6 +1943,26 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 body.remove_children()
                 header = Text()
                 header.append(rel if rel else str(path), style="bold")
+
+                # —— 图片/视频:专用渲染(不按文本读) ——
+                _kind = _file_kind(path)
+                if _kind == "image":
+                    if self._preview_image(path, body):
+                        return
+                    # 图片渲染失败(缺 textual-image / PIL 打不开):明确提示 + 打开目录,
+                    # 绝不按文本读到二进制乱码。
+                    self._current_preview_path = str(path)
+                    self.query_one("#fptitle", Static).update("[文件预览]  图片")
+                    body.mount(PreviewAction("📂 打开所在目录", str(path), classes="pvact"))
+                    body.mount(Static(Text("无法预览此图片(文件损坏或当前终端/组件不支持)。",
+                                           style="#8a8a8a")))
+                    self._reset_preview_scroll(body)
+                    self._has_filepreview = True
+                    self._sync_panes()
+                    return
+                elif _kind == "video":
+                    if self._preview_video(path, body):
+                        return
 
                 # —— 有改动:显示 diff ——
                 if st:

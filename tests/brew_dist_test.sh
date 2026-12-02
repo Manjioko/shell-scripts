@@ -231,7 +231,9 @@ for line in open(os.path.join(sys.argv[1], "requirements.txt")):
     # textual(全屏 TUI)**是交互唯一依赖**(无降级回退),
     # 必须由 brew 装进 venv;但本机 3.9 测试解释器通常没装、又受 H5 限制不能装,故此处的
     # import 检查仍跳过 textual(不代表它可选)。两者都写进 requirements 让 brew 装进 venv。
-    if pkg.lower() in ("pillow", "textual"):
+    # textual-image(图片预览)同理:声明在 requirements 让 brew 装进 venv;且它 import 时
+    # 会 probe 终端(非 tty 下除零崩),测试解释器里更不能 import,这里必须跳过。
+    if pkg.lower() in ("pillow", "textual", "textual-image"):
         continue
     names.append(pkg.replace("-", "_"))
 missing = []
@@ -246,7 +248,8 @@ PY
 ck "httpx 缺失时不崩(退化为默认超时)" "$(cut -d' ' -f1 <<<"$deps")" True
 ck "requirements 必需包都能 import" "$(cut -d' ' -f2 <<<"$deps")" "-"
 ck "pillow 仍声明在 requirements(可选但随包装)" "$(grep -c '^pillow' "$PFX/libexec/requirements.txt")" 1
-ck "textual 仍声明在 requirements(TUI 随包装,缺则自动回退)" "$(grep -c '^textual' "$PFX/libexec/requirements.txt")" 1
+ck "textual 仍声明在 requirements(TUI 随包装,缺则自动回退)" "$(grep -c '^textual>=' "$PFX/libexec/requirements.txt")" 1
+ck "textual-image 已声明在 requirements(图片预览随包装)" "$(grep -c '^textual-image' "$PFX/libexec/requirements.txt")" 1
 
 echo "=== 8. bootstrap 语义(不联网) ==="
 b=$("$PY" - <<EOF

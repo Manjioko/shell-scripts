@@ -1908,6 +1908,76 @@ async def _three_pane_check():
         ck("25 拖分隔线不触发选中(拖动中)", _sel_drag is False, repr(_sel_drag))
         ck("25 拖分隔线无选中文本", not _seltext, repr(_seltext))
 
+        # 图片/视频预览(headless 下 textual-image 非 tty 会崩→走"无法预览"提示+打开目录按钮)
+        # 造临时图片/视频文件
+        import tempfile as _tf
+        _d = _tf.mkdtemp(prefix="wchat_media_")
+        _img = os.path.join(_d, "pic.png")
+        try:
+            from PIL import Image as _PIm
+            _PIm.new("RGB", (8, 8)).save(_img)
+        except Exception:
+            with open(_img, "wb") as _f:
+                _f.write(b"\x89PNG\r\n\x1a\n")
+        _vid = os.path.join(_d, "clip.mp4")
+        with open(_vid, "wb") as _f:
+            _f.write(b"\x00\x00\x00\x18ftypmp42")
+        # 图片:应出提示 + 📂 打开目录按钮(不是文本乱码)
+        app.on_directory_tree_file_selected(type("E", (), {"path": _Path(_img)})())
+        await pilot.pause()
+        _body = app.query_one("#fpbody")
+        _txt = "".join(
+            (getattr(_k.render(), "plain", "") or "") for _k in _body.children
+        )
+        ck("25 图片预览出「打开所在目录」按钮", "打开所在目录" in _txt, repr(_txt[:80]))
+        ck("25 图片预览不显示二进制乱码", "PNG" not in _txt.replace("打开所在目录", ""),
+           repr(_txt[:80]))
+        # 点击按钮 → 调用打开图片所在目录(_d)。直接触发按钮的 on_click 处理器,
+        # 不依赖坐标点击(坐标点击在 headless 下可能被其它 widget 遮挡而点错)。
+        _opened = []
+        import wchat_py.repl as _repl
+        _orig_open = _repl.open_in_file_manager
+        _repl.open_in_file_manager = lambda path: (_opened.append(path), (True, "mock"))[1]
+        try:
+            _act = app.query_one(".pvact")
+            _act.on_click(type("Ev", (), {"stop": lambda s: None})())
+            await pilot.pause()
+        finally:
+            _repl.open_in_file_manager = _orig_open
+        ck("25 图片「打开所在目录」传入图片目录", _opened == [_d], repr(_opened))
+        # 图片预览时轮询不应重渲染(否则每 2 秒闪一次——用户实报)。
+        # 回到图片,记录轮询期间 _show_file_preview 的调用次数。
+        app.on_directory_tree_file_selected(type("E", (), {"path": _Path(_img)})())
+        await pilot.pause()
+        _rerender = [0]
+        _orig_show = app._show_file_preview
+        app._show_file_preview = lambda *a, **k: (_rerender.__setitem__(0, _rerender[0] + 1), _orig_show(*a, **k))[1]
+        try:
+            for _ in range(3):
+                app._git_poll_tick()
+                await pilot.pause()
+        finally:
+            app._show_file_preview = _orig_show
+        ck("25 图片预览时轮询不重渲染(不闪)", _rerender[0] == 0, repr(_rerender[0]))
+        # 视频:无 ffmpeg 时提示不支持 + 按钮(用真实环境判断)
+        import shutil as _sh
+        _hasff = _sh.which("ffmpeg") is not None
+        app.on_directory_tree_file_selected(type("E", (), {"path": _Path(_vid)})())
+        await pilot.pause()
+        _vtxt = "".join((getattr(_k.render(), "plain", "") or "") for _k in app.query_one("#fpbody").children)
+        if not _hasff:
+            ck("25 视频无 ffmpeg 时提示不支持", "无 ffmpeg" in _vtxt or "无法预览视频" in _vtxt, repr(_vtxt[:80]))
+        ck("25 视频预览出「打开所在目录」按钮", "打开所在目录" in _vtxt, repr(_vtxt[:80]))
+        # 点视频不应阻塞主线程(ffmpeg 抽帧在后台线程,旧版同步阻塞会卡 UI 最多 20s)
+        _t0 = __import__("time").time()
+        app.on_directory_tree_file_selected(type("E", (), {"path": _Path(_vid)})())
+        _dt = (__import__("time").time() - _t0) * 1000
+        ck("25 点视频不阻塞主线程(<500ms)", _dt < 500, "%.0fms" % _dt)
+        await pilot.pause()
+        # 恢复预览到文本文件,Esc 后续断言仍有效
+        app.on_directory_tree_file_selected(type("E", (), {"path": _Path(__file__)})())
+        await pilot.pause()
+
         # Esc 关预览
         await pilot.press("escape")
         await pilot.pause()
