@@ -871,6 +871,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
         def on_mouse_down(self, event):
             try:
+                # 清掉 Screen 已建立的文本选择状态:Screen 先于 widget 收到 mouse_down 会初始化
+                # _select_state(于是拖分隔线时内容被选中)。这里按下即清,阻止拖拽过程中扩展选区。
+                try:
+                    self.screen.clear_selection()
+                except Exception:
+                    pass
                 t = self.app.query_one(f"#{self.left_id}")
                 self._drag = True
                 self._x0 = event.screen_x
@@ -893,6 +899,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if not self._drag:
                 return
             try:
+                # 拖拽过程中持续清选择状态:防 Screen 在 _selecting 残留时继续扩展选区(拖分隔线误选内容)。
+                try:
+                    self.screen.clear_selection()
+                except Exception:
+                    pass
                 t = self.app.query_one(f"#{self.left_id}")
                 # max_w 可能是"屏宽 × max_frac"的动态上限(随窗口变化),否则用固定 max_w。
                 cap = self.max_w
@@ -1016,7 +1027,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 amap[path] = status
         return amap
 
-    def _git_diff(root, relpath, *, staged=False, max_lines=3000):
+    def _git_diff(root, relpath, *, staged=False, max_lines=6000):
         """取单个文件的「全文 + 改动嵌入」视图。用 -U999999 让上下文覆盖整个文件:
         未改行作普通上下文、改动处 `-` 删 / `+` 增,**同一位置**呈现,而非只给 ±3 行片段。
         返回 (text, ok)。"""
@@ -1228,19 +1239,26 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #dirbar.collapsed #dirtitle { display: none; }
         #dirbar.collapsed #dirtree { display: none; }
         #dirtitle { height: 1; width: 1fr; color: $text; pointer: pointer; }
-        /* 收起态窄条:2 格宽,三角垂直居中,整条可点 */
-        #dirrail { width: 2; height: 1fr; display: none; color: #8a8a8a;
+        /* 收起态窄条:overlay 悬浮(不占布局空间),常驻最左 1 格、极淡的 ▸;
+           鼠标移到它上面时浮出成 2 格 + 提亮(可点)。这样收起态几乎不占视觉、也不挤压内容。 */
+        #dirrail { width: 1; height: 1fr; layer: overlay; offset: 0 0;
+                   display: none; color: #5a5a5a;
                    content-align: center middle; pointer: pointer; }
         #dirrail.shown { display: block; }
-        #dirrail:hover { color: #bd93f9; }
-        /* 分隔线:1 格宽,调暗贴近背景,hover 提亮(兼作不支持 Kitty 指针协议时的降级提示) */
-        .split { width: 1; height: 1fr; background: #3a3a3a; pointer: ew-resize; }
+        #dirrail:hover { width: 2; color: #bd93f9; background: #2a2a2a; }
+        /* 分隔线:1 格宽已是终端最小单位(无法更细),靠调暗贴近背景避免"粗"的观感;
+           hover 提亮(兼作不支持 Kitty 指针协议时的降级提示)。 */
+        .split { width: 1; height: 1fr; background: #333333; pointer: ew-resize; }
         .split:hover { background: #8a8a8a; }
         .split.hidden { display: none; }
         /* 目录树本体 */
         #dirtree { height: 1fr; padding: 0; background: transparent;
                    scrollbar-size-vertical: 1; scrollbar-color: #444444;
-                   scrollbar-background: transparent; }
+                   scrollbar-color-hover: #555555;
+                   scrollbar-color-active: #666666;
+                   scrollbar-background: transparent;
+                   scrollbar-background-hover: transparent;
+                   scrollbar-background-active: transparent; }
         /* 文件预览栏:未选文件时 display:none 不占宽。
            上限靠 SplitLine 的 max_w 控;同时给内容区 min-width 兜底,预览拖再宽也压不没内容区。 */
         #filepreview { width: 40; min-width: 20; display: none; }
@@ -1249,9 +1267,15 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #fptitle { width: 1fr; color: $text; }
         #fpclose { width: 3; color: #6a6a6a; text-align: right; pointer: pointer; }
         #fpclose:hover { color: #bd93f9; }
-        #fpbody { height: 1fr; padding: 0 1;
+        /* fpbody 去掉左右 padding(否则滚动条与右边界之间留 1 格 gap);
+           文字内缩改由子 Static 的 padding 或都不加,保证滚动条贴边。 */
+        #fpbody { height: 1fr; padding: 0;
                   scrollbar-size-vertical: 1; scrollbar-color: #444444;
-                  scrollbar-background: transparent; }
+                  scrollbar-color-hover: #555555;
+                  scrollbar-color-active: #666666;
+                  scrollbar-background: transparent;
+                  scrollbar-background-hover: transparent;
+                  scrollbar-background-active: transparent; }
         /* 内容区兜底最小宽度:预览再怎么拖宽,也不让它被压没(免得对话读不了)。 */
         #contentbox { height: 1fr; border: none; padding: 0; margin: 0; min-width: 40; }
         /* 空态欢迎提示:首次进入(或清屏 -cl/-n 后)内容区为空时,在正中显示一段用法提示,
@@ -1548,13 +1572,25 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
+        def _dir_default_width(self):
+            """目录栏展开态默认宽度 = 屏宽 27%(约 25%~30%),钳在 12~40 之间。"""
+            try:
+                w = int(self.screen.size.width * 0.27)
+            except Exception:
+                w = 24
+            return max(12, min(40, w))
+
         def action_toggle_dir(self):
             """收起/展开目录栏(点标题条 ▾ 或 窄条 ▸ 触发)。"""
             self._dir_collapsed = not self._dir_collapsed
-            # 关键:拖拽改的是内联 width,优先级高于 CSS .collapsed{width:0}。
-            # 每次收/展都清内联宽度,否则"拖过之后收不起"(原型期实测的真 bug)。
+            # 收起:清内联宽度让 CSS .collapsed{width:0} 生效;展开:设屏宽 27% 的默认宽。
+            # (内联 width 优先级高于 CSS,不清会"拖过之后收不起";展开不设会一直停在窄/旧宽)
             try:
-                self.query_one("#dirbar").styles.width = None
+                bar = self.query_one("#dirbar")
+                if self._dir_collapsed:
+                    bar.styles.width = None
+                else:
+                    bar.styles.width = self._dir_default_width()
             except Exception:
                 pass
             self._sync_panes()
@@ -1613,7 +1649,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             避免定时刷新把用户正在看的位置抖掉。"""
             try:
                 from rich.syntax import Syntax
-                MAX_LINES = 2000
+                MAX_LINES = 6000
                 rel = None
                 try:
                     rel = os.path.relpath(str(path), self._workdir_full)

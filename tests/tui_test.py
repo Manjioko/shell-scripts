@@ -1843,6 +1843,11 @@ async def _three_pane_check():
         # 默认收起:目录宽 0、窄条显示、预览隐藏
         ck("25 目录默认收起(dirbar宽=0)", bar.size.width == 0, repr(bar.size.width))
         ck("25 收起态窄条 dirrail 显示", str(rail.styles.display) == "block", repr(rail.styles.display))
+        # rail 为 overlay 悬浮:不挤压内容区(contentbox 仍全屏宽,rail 浮在左边缘)
+        _cb = app.query_one("#contentbox")
+        ck("25 收起态 rail 不挤压内容区(overlay)",
+           _cb.region.x == 0 and _cb.region.width == app.screen.size.width,
+           "cb=%r w=%r" % (_cb.region, app.screen.size.width))
         ck("25 预览默认不可见", str(fp.styles.display) == "none", repr(fp.styles.display))
         ck("25 收起态分隔线 split1 隐藏", s1.has_class("hidden"))
 
@@ -1850,6 +1855,11 @@ async def _three_pane_check():
         await pilot.click("#dirrail")
         await pilot.pause()
         ck("25 点窄条展开目录(宽>0)", bar.size.width > 0, repr(bar.size.width))
+        # 展开默认宽 ≈ 屏宽 27%(钳 12~40)
+        _sw25 = app.screen.size.width
+        _exp = max(12, min(40, int(_sw25 * 0.27)))
+        ck("25 目录展开默认≈屏宽27%(钳12~40)", abs(bar.size.width - _exp) <= 2,
+           "got %r exp %r" % (bar.size.width, _exp))
         ck("25 展开态窄条隐藏", str(rail.styles.display) == "none", repr(rail.styles.display))
         ck("25 展开态分隔线 split1 显示", not s1.has_class("hidden"))
         ck("25 目录树已填充根节点", len(tree.root.children) > 0, repr(len(tree.root.children)))
@@ -1862,6 +1872,13 @@ async def _three_pane_check():
         ck("25 选文件后分隔线 split2 显示", not s2.has_class("hidden"))
         ck("25 预览体有内容", len(fp.query_one("#fpbody").children) > 0,
            repr(len(fp.query_one("#fpbody").children)))
+        # 三处滚动条 hover/active 色一致(目录/预览 曾缺省回落主题蓝,与内容区不一致)
+        _sb = {}
+        for _wid in ("#dirtree", "#fpbody", "#content"):
+            _w = app.query_one(_wid)
+            _sb[_wid] = (str(_w.styles.scrollbar_color_hover), str(_w.styles.scrollbar_color_active))
+        ck("25 三处滚动条 hover/active 色一致",
+           _sb["#dirtree"] == _sb["#fpbody"] == _sb["#content"], repr(_sb))
         # 首次打开预览默认占屏 50%(省得每次手动拖宽)
         _sw25 = app.screen.size.width
         ck("25 预览首次打开默认≈屏宽50%", abs(fp.size.width - int(_sw25 * 0.5)) <= 3,
@@ -1875,6 +1892,21 @@ async def _three_pane_check():
         await pilot.mouse_up("#split1", offset=(10, 2))
         await pilot.pause()
         ck("25 拖 split1 改变目录宽", bar.size.width != w0, "%d→%d" % (w0, bar.size.width))
+
+        # 拖分隔线不应选中内容(用户实报:拖线时容易误选预览/内容区文字)
+        # Screen 先于 widget 收 mouse_down 会初始化选择状态;SplitLine 按下即 clear_selection。
+        await pilot.mouse_down("#split2", offset=(0, 2))
+        await pilot.pause()
+        _sel_down = app.screen._selecting
+        await pilot._post_mouse_events([_ev.MouseMove], widget="#split2", offset=(-6, 2))
+        await pilot.pause()
+        _sel_drag = app.screen._selecting
+        _seltext = app.screen.get_selected_text()
+        await pilot.mouse_up("#split2", offset=(-6, 2))
+        await pilot.pause()
+        ck("25 拖分隔线不触发选中(按下)", _sel_down is False, repr(_sel_down))
+        ck("25 拖分隔线不触发选中(拖动中)", _sel_drag is False, repr(_sel_drag))
+        ck("25 拖分隔线无选中文本", not _seltext, repr(_seltext))
 
         # Esc 关预览
         await pilot.press("escape")
