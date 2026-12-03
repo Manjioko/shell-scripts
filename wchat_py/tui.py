@@ -1127,12 +1127,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             return "", False
 
     def _diff_to_text(diff_text, lang="text"):
-        """把统一 diff 文本渲染成 rich Text,兼顾「语法高亮 + 改动强调」:
+        """把统一 diff 文本渲染成 rich Text,兼顾「语法高亮 + 改动强调 + 行号」:
         - 每行先剥掉 diff 前缀(1 个 + / - / 空格),对正文用语言 lexer 上 token 色;
         - 新增行整行套深绿背景、删除行整行套深红背景(前景仍保留语法色);
+        - 行号列在最左:显示「新文件行号」;删除行不在新文件里故行号留空(与常见 diff 工具一致);
         - @@ 行青色、文件头/其它行原样。
-        这样既能看到代码语法着色,又能一眼看出哪里增删(用户实报:纯文本丢了语法色)。"""
+        这样与静态视图(Syntax line_numbers=True)一致,文件一有改动也仍能看行号(用户实报)。"""
         from rich.text import Text as _T
+        import re as _re
         try:
             from pygments.lexers import get_lexer_by_name
             from pygments.token import Token as _Tok
@@ -1171,14 +1173,25 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 return out
             try:
                 for ttype, val in lexer.get_tokens(code):
-                    out.append(val, style=_rich_style(ttype))
+                    # pygments 会给每行自动补末尾 \n(即使单行)。这里去掉,否则正文每行
+                    # 结尾自带一个换行、外层再 append("\n") 会变成双换行(行间多空行)。
+                    if val.endswith("\n"):
+                        val = val[:-1]
+                    if val:
+                        out.append(val, style=_rich_style(ttype))
             except Exception:
                 out.append(code)
             return out
 
+        def _gutter(num):
+            """行号槽:固定 5 位右对齐 + 空格。num 为 None 显示空白。"""
+            return ("%5s " % (str(num) if num is not None else "")), "#5c6370"
+
         blocks = []          # 分块:[(Text, is_change)] —— 连续同类行归一块,便于渲染成独立 widget 精确定位
         cur = None           # 当前块 Text
         cur_change = False   # 当前块是否改动块
+        new_no = 1           # 新文件行号(上下文/新增行)
+        old_no = 1           # 旧文件行号(删除行/上下文行用,让删除行也有号、不"消失")
 
         def _flush():
             nonlocal cur
@@ -1192,6 +1205,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 continue
             if raw.startswith("@@"):
                 _flush()
+                # 解析新旧起始行号 @@ -a,b +c,d @@
+                try:
+                    _m = _re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", raw)
+                    if _m:
+                        old_no = int(_m.group(1))
+                        new_no = int(_m.group(2))
+                except Exception:
+                    pass
                 _blk = _T()
                 _blk.append(raw + "\n", style="cyan")
                 blocks.append((_blk, False))   # hunk 头单独成块(非改动块)
@@ -1202,10 +1223,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     cur = _T()
                     cur_change = True
                 body = raw[1:]
+                _g, _gc = _gutter(new_no)
+                cur.append(_g, style=_gc)
                 cur.append("+", style="bold green")
                 cur.append_text(_hl_line(body))
                 cur.stylize("on #10331a")
                 cur.append("\n")
+                new_no += 1
                 continue
             if raw.startswith("-"):
                 if cur is None or not cur_change:
@@ -1213,18 +1237,25 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     cur = _T()
                     cur_change = True
                 body = raw[1:]
+                _g, _gc = _gutter(old_no)   # 删除行显示其在旧文件里的行号
+                cur.append(_g, style=_gc)
                 cur.append("-", style="bold red")
                 cur.append_text(_hl_line(body))
                 cur.stylize("on #3a1414")
                 cur.append("\n")
+                old_no += 1
                 continue
             if raw.startswith(" "):
                 if cur is None or cur_change:
                     _flush()
                     cur = _T()
                     cur_change = False
+                _g, _gc = _gutter(new_no)
+                cur.append(_g, style=_gc)
                 cur.append_text(_hl_line(raw[1:]))
                 cur.append("\n")
+                new_no += 1
+                old_no += 1
                 continue
             # 其它(空行等)原样,归上下文块
             if cur is None or cur_change:

@@ -2152,8 +2152,12 @@ async def _git_review_check():
                     for sp in getattr(r, "spans", []) or []:
                         diff_spans.append(sp)
             ck("26 diff 含改动内容(CHANGED)", "CHANGED" in diff_plain, repr(diff_plain[:200]))
-            # 加减号必须保留在改动行行首(用户实报剥掉后看不出增删)
-            ck("26 新增行保留 + 号", any(l.startswith("+") for l in diff_plain.splitlines()),
+            # 加减号必须保留在改动行(现在行首是行号列,加减号在其后;用户实报剥掉后看不出增删)
+            ck("26 新增行保留 + 号", any("+CHANGED" in l for l in diff_plain.splitlines()),
+               repr([l for l in diff_plain.splitlines() if "CHANGED" in l][:2]))
+            # diff 视图也要有行号(与静态视图 Syntax line_numbers 一致;用户实报有改动后序号消失)
+            ck("26 diff 视图带行号", any(
+                l.strip().split(" ")[0].isdigit() for l in diff_plain.splitlines() if l.strip()),
                repr([l for l in diff_plain.splitlines() if "CHANGED" in l][:2]))
             # 新增行整行带深绿背景(on #10331a)。rich 会把它转成 bgcolor=Color(16,51,26)。
             _has_green_bg = any("rgb(16,51,26)" in str(getattr(sp, "style", "")) for sp in diff_spans)
