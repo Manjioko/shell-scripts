@@ -1955,10 +1955,19 @@ async def _three_pane_check():
         try:
             for _ in range(3):
                 app._git_poll_tick()
+                # poll 已后台化:等后台线程跑完 + 回主线程应用,再进入下一轮
+                await asyncio.sleep(0.3)
                 await pilot.pause()
         finally:
             app._show_file_preview = _orig_show
         ck("25 图片预览时轮询不重渲染(不闪)", _rerender[0] == 0, repr(_rerender[0]))
+        # 轮询后台化:_git_poll_tick 主线程应立即返回(子进程在后台线程),否则滚动卡顿。
+        _t0 = __import__("time").time()
+        app._git_poll_tick()
+        _pt = (__import__("time").time() - _t0) * 1000
+        ck("25 git 轮询不阻塞主线程(<15ms)", _pt < 15, "%.1fms" % _pt)
+        await asyncio.sleep(0.3)
+        await pilot.pause()
         # 视频:无 ffmpeg 时提示不支持 + 按钮(用真实环境判断)
         import shutil as _sh
         _hasff = _sh.which("ffmpeg") is not None
@@ -2202,6 +2211,7 @@ async def _git_review_check():
                 f.write("brand_new\n")
             _before_map = dict(app._git_changed)
             app._git_poll_tick()
+            await asyncio.sleep(0.3)   # poll 后台化:等后台线程回填
             await pilot.pause()
             ck("26 自动刷新:新增文件被轮询收集到",
                "c.py" in app._git_changed and "c.py" not in _before_map, repr(app._git_changed))
@@ -2213,6 +2223,7 @@ async def _git_review_check():
             with open(_a_path, "a") as f:
                 f.write("extra_change_line\n")
             app._git_poll_tick()
+            await asyncio.sleep(0.3)
             await pilot.pause()
             ck("26 自动刷新:当前预览 diff 检测到变化并更新",
                app._current_preview_sig != _sig_before, "sig changed")

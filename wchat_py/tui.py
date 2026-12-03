@@ -1606,15 +1606,64 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
         def _git_poll_tick(self):
-            """每 2 秒轮询:重新收集 git 状态;有变化则刷新目录树标色 + 当前预览 diff。
-            只在「目录已展开 或 预览可见」时做实际工作(否则省资源)。"""
+            """每 2 秒轮询 git 状态(后台线程跑子进程,绝不阻塞主线程 UI/滚动)。
+            有变化才回主线程刷新目录树标色 + 当前预览 diff。
+            仅在「目录已展开 或 预览可见」时工作;上一次没跑完则跳过(防线程堆积)。"""
             try:
                 if self._dir_collapsed and not self._has_filepreview:
                     return
-                new_map = _collect_git_changes(self._workdir_full)
+                if getattr(self, "_git_poll_busy", False):
+                    return
+                self._git_poll_busy = True
+            except Exception:
+                return
+
+            def _worker():
+                new_map = {}
+                preview = None
+                try:
+                    root = self._workdir_full
+                    new_map = _collect_git_changes(root)
+                    # 预览指纹也在后台算(含 _git_diff 子进程),不占主线程
+                    try:
+                        if (self._has_filepreview and not self._dir_collapsed
+                                and self._current_preview_path):
+                            _p = self._current_preview_path
+                            if _file_kind(_p) not in ("image", "video"):
+                                _rel = os.path.relpath(str(_p), root)
+                                _st = new_map.get(_rel)
+                                _new_sig = None
+                                if _st:
+                                    _dt, _ok = _git_diff(root, _rel)
+                                    if _ok and _dt.strip():
+                                        _new_sig = (_st, _dt)
+                                if _new_sig is None:
+                                    try:
+                                        _s = os.stat(str(_p))
+                                        _new_sig = (_st, _s.st_mtime_ns, _s.st_size)
+                                    except Exception:
+                                        _new_sig = (_st,)
+                                preview = (_p, _new_sig)
+                    except Exception:
+                        preview = None
+                except Exception:
+                    pass
+                try:
+                    self.call_from_thread(self._apply_git_poll, new_map, preview)
+                except Exception:
+                    pass
+
+            try:
+                import threading as _th
+                _th.Thread(target=_worker, daemon=True).start()
+            except Exception:
+                self._git_poll_busy = False
+
+        def _apply_git_poll(self, new_map, preview):
+            """后台轮询结果回主线程:只做轻量 UI 更新(标色刷新/预览重渲染)。"""
+            try:
                 if new_map != self._git_changed:
                     self._git_changed = new_map
-                    # 更新目录树标色(重建聚合 + 刷新)
                     try:
                         tree = self.query_one("#dirtree")
                         tree.git_map = new_map
@@ -1622,36 +1671,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                         tree.refresh()
                     except Exception:
                         pass
-                # 预览可见:比对当前文件的指纹,变了才重渲染(保留滚动位置/改动块)
-                if (self._has_filepreview and not self._dir_collapsed
-                        and self._current_preview_path):
-                    _p = self._current_preview_path
-                    # 图片/视频(以及渲染出提示的媒体文件)是静态媒体,不做 diff 自动刷新
-                    # (重渲染极重,且指纹永远对不上 → 会闪)。按文件类型判断,不依赖 sig。
-                    if _file_kind(_p) in ("image", "video"):
-                        return
-                    _rel = None
-                    try:
-                        _rel = os.path.relpath(str(_p), self._workdir_full)
-                    except Exception:
-                        pass
-                    _st = new_map.get(_rel) if _rel else None
-                    # 算新指纹:有改动→(状态, diff文本);无改动→(状态, mtime, size)
-                    _new_sig = None
-                    if _st:
-                        _dt, _ok = _git_diff(self._workdir_full, _rel)
-                        if _ok and _dt.strip():
-                            _new_sig = (_st, _dt)
-                    if _new_sig is None:
-                        try:
-                            _s = os.stat(str(_p))
-                            _new_sig = (_st, _s.st_mtime_ns, _s.st_size)
-                        except Exception:
-                            _new_sig = (_st,)
+                if preview:
+                    _p, _new_sig = preview
                     if _new_sig != self._current_preview_sig:
                         self._show_file_preview(_p, preserve=True)
             except Exception:
                 pass
+            finally:
+                self._git_poll_busy = False
 
         def _dir_default_width(self):
             """目录栏展开态默认宽度 = 屏宽 27%(约 25%~30%),钳在 12~40 之间。"""
