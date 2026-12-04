@@ -1840,6 +1840,20 @@ async def _three_pane_check():
         s2 = app.query_one("#split2")
         tree = app.query_one("#dirtree")
 
+        # 内容区/预览区用 _FastScroll:滚动条拖拽的 ScrollTo 强制 animate=False,
+        # 避免密集 mouse_move 反复打断 0.1s 动画 → 持续重绘 → 拖起来一顿一顿(用户实报)。
+        from textual.scrollbar import ScrollTo as _ScrollTo
+        for _sid in ("#content", "#fpbody"):
+            _sv = app.query_one(_sid)
+            ck("25 %s 是 _FastScroll" % _sid, type(_sv).__name__ == "_FastScroll", type(_sv).__name__)
+        _cv = app.query_one("#content")
+        # 直接验 _FastScroll._on_scroll_to 的实现:强制 animate=False(空内容区时 _allow_scroll
+        # 为 False、无法走真实滚动路径,故查源码而非行为)。
+        import inspect as _insp
+        _src = _insp.getsource(type(_cv)._on_scroll_to)
+        ck("25 滚动条拖拽 _on_scroll_to 强制 animate=False",
+           "animate=False" in _src and "message.animate" not in _src, repr(_src[:120]))
+
         # 默认收起:目录宽 0、窄条显示、预览隐藏
         ck("25 目录默认收起(dirbar宽=0)", bar.size.width == 0, repr(bar.size.width))
         ck("25 收起态窄条 dirrail 显示", str(rail.styles.display) == "block", repr(rail.styles.display))
@@ -1924,6 +1938,10 @@ async def _three_pane_check():
             _f.write(b"\x00\x00\x00\x18ftypmp42")
         # 图片:应出提示 + 📂 打开目录按钮(不是文本乱码)
         app.on_directory_tree_file_selected(type("E", (), {"path": _Path(_img)})())
+        # remove_children 与 mount 是异步调度;_CodeStatic 较重,快速切文件时旧块可能
+        # 短暂残留 → 多等一轮确保 #fpbody 只剩图片预览的内容。
+        await asyncio.sleep(0.35)
+        await pilot.pause()
         await pilot.pause()
         _body = app.query_one("#fpbody")
         _txt = "".join(
@@ -1948,6 +1966,8 @@ async def _three_pane_check():
         # 图片预览时轮询不应重渲染(否则每 2 秒闪一次——用户实报)。
         # 回到图片,记录轮询期间 _show_file_preview 的调用次数。
         app.on_directory_tree_file_selected(type("E", (), {"path": _Path(_img)})())
+        await asyncio.sleep(0.15)
+        await pilot.pause()
         await pilot.pause()
         _rerender = [0]
         _orig_show = app._show_file_preview
@@ -1987,6 +2007,40 @@ async def _three_pane_check():
         app.on_directory_tree_file_selected(type("E", (), {"path": _Path(__file__)})())
         await pilot.pause()
 
+        # 代码预览可选中复制 + 复制不带行号(用户实报:无改动文件选不中;有改动选中带行号)。
+        # 渲染件须是 _CodeStatic 且 render() 出 Content(不是 RichVisual,RichVisual 无 offset
+        # 元数据 → 选不中)。get_selection 须剥掉行号列(行首「空格+数字+空格」)。
+        from textual.selection import Selection as _Sel
+        from textual.geometry import Offset as _Off
+        # 造一个不在 git 仓库的临时 .py(rel 不在 git_changed → 走静态视图,可测静态渲染)
+        import tempfile as _tfu
+        _tmpdir = _tfu.mkdtemp(prefix="wchat_static_")
+        _static_py = os.path.join(_tmpdir, "plain_%d.py" % __import__("time").time().__int__())
+        with open(_static_py, "w") as _f:
+            _f.write("def hello():\n    return 42\n\nVALUE = 7\n")
+        for _probe in (_Path(__file__), _Path(tui.__file__), _Path(_static_py)):  # 改动×2 + 真静态
+            app.on_directory_tree_file_selected(type("E", (), {"path": _probe})())
+            await pilot.pause()
+            _cs = [k for k in app.query_one("#fpbody").children if type(k).__name__ == "_CodeStatic"]
+            _rname = type(_cs[0].render()).__name__ if _cs else "（无_CodeStatic）"
+            ck("25 %s 预览用 _CodeStatic 且渲染成 Content(可选中)" % _probe.name,
+               bool(_cs) and _rname == "Content", _rname)
+            if _cs:
+                import re as _re2
+                # 取该预览里最大的 _CodeStatic(内容最全,行号最可能出现),整块选中。
+                _w = max(_cs, key=lambda w: (w.size.height or w.content_size.height or 0))
+                _h = (_w.size.height or _w.content_size.height or 5)
+                _res = _w.get_selection(_Sel(_Off(0, 0), _Off(300, _h + 5)))
+                _lines = [ln for ln in (_res[0].splitlines() if _res else []) if ln.strip()]
+                # 选中文本的非空行都不应以「空格+数字+空格」开头(行号被剥掉)。
+                _bad = [ln for ln in _lines if _re2.match(r"^\s*\d+ ", ln)]
+                ck("25 %s 选中文本不带行号" % _probe.name,
+                   bool(_lines) and not _bad, "非空行%d 带行号%d 例:%r" % (
+                       len(_lines), len(_bad), _bad[:2]))
+        # 复位到测试文件本体
+        app.on_directory_tree_file_selected(type("E", (), {"path": _Path(__file__)})())
+        await pilot.pause()
+
         # Esc 关预览
         await pilot.press("escape")
         await pilot.pause()
@@ -2013,6 +2067,7 @@ async def _three_pane_check():
             pass
         app.on_directory_tree_file_selected(
             type("E", (), {"path": _Path(tui.__file__).parent / "version.py"})())
+        await asyncio.sleep(0.12)   # 等 remove/mount 与 call_after_refresh 归零稳定再断言
         await pilot.pause()
         ck("25 换文件后滚动位置归零", body.scroll_y == 0, repr(body.scroll_y))
 

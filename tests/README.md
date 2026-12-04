@@ -1150,7 +1150,7 @@
 > `#contentbox`/`#content` 的 id 与父子关系原样保留(只外面多包一层 `#mainrow`),故既有断言不受影响;
 > `TUI视觉` 里"welcome 占满整屏宽"改为"占满内容区(#contentbox)宽"(与三栏解耦)。
 > `TUI功能` 新增第 25 组 15 条断言(默认收起/窄条展开/预览显隐/拖拽改宽/拖后仍能收起/Esc 关预览)。
-> 当前实跑:`TUI功能` **273/273**、`TUI视觉` **148/148**、`TUI终端` **18/18**、`simplest` **39/39**。
+> 当前实跑:`TUI功能` **283/283**、`TUI视觉` **148/148**、`TUI终端` **18/18**、`simplest` **39/39**。
 > 预览拖宽上限为 **屏宽 × 70%**(`SplitLine(max_frac=0.7)`,随窗口自适应;窄屏由 `right_min`+`#contentbox min-width:40` 兜底,内容区永不被压没);
 > 换文件后滚动归零(否则 B 文件一打开停在 A 的中段)。这几条各有断言守护(含宽屏专测 70% 的 25b)。
 >
@@ -1165,9 +1165,11 @@
 > 预览首次打开默认**占屏 50%**;用户拖过宽度后不再自动改。
 > 修过:保留 +/- 号、过滤 `\ No newline at end of file` 噪音行。
 > **边改边看(自动刷新)**:每 2 秒轮询 `git status`,有变化才更目录树标色 + 重渲染当前预览 diff;
-> 刷新用 preserve 保留「当前所在改动块」位置(不把用户正在看的地方抖掉)。仅目录展开或预览可见时轮询;git 子进程在后台线程跑(主线程立即返回),避免每 2 秒阻塞主线程导致内容区/预览区滚动一顿一顿。
+> 刷新用 preserve 保留「当前所在改动块」位置(不把用户正在看的地方抖掉)。仅目录展开或预览可见时轮询;git 子进程在后台线程跑(主线程立即返回),避免每 2 秒阻塞主线程导致内容区/预览区滚动一顿一顿。另:内容区/预览区改 _FastScroll,滚动条拖拽的 ScrollTo 强制 animate=False(Textual 默认 animate=True 的 0.1s 动画会被密集 mouse_move 反复打断→重绘风暴→拖起来一顿一顿;滚轮走另一路径故不受影响)。
 >
 > **观感统一与布局细化**:①三处滚动条 size=1 且 hover/active 色统一(#555/#666,原先目录/预览缺省回落主题蓝);②预览体去左右 padding 消除滚动条与边框的 gap;③目录展开默认宽≈屏宽27%(钳12~40);④收起态 ▸ 窄条改 overlay 悬浮(layer:overlay,不挤压内容区),极淡常驻、hover 浮出成2格可点;⑤截断上限 2000→6000 行;⑥分隔线调暗(#333)贴近背景;⑦拖分隔线时 clear_selection,避免误选预览/内容文字。
+>
+> **预览可选中复制 + 复制不带行号**:静态代码与 diff 都用 `_CodeStatic`(把 `Syntax` 渲成带 offset 的 `Text` → 可被原生选中;原 `Static(Syntax)` 是 RichVisual 选不中),`get_selection` 剥掉行号列并去行尾补白。`_CodeStatic` 支持 `width` 参数:切文件时按预览区真实宽度一次渲好,不再"兜底100渲+on_resize 重渲"造成布局二次抖动(它会让换文件滚动归零/快速切图用例 flaky)。
 >
 > **图片/视频预览**:按扩展名识别(IMAGE_EXTS/VIDEO_EXTS);图片用 textual-image 的 AutoImage(Kitty 显真图,否则降级半格字符画);视频有 ffmpeg 则抽首帧当图片、无则提示不支持。两者底部都有「📂 打开所在目录」按钮(复用 repl.open_in_file_manager 跨平台)。图片按原图与可用区算等比格数(不放大超原图→不糊、不撑满),图片/视频预览不做轮询自动刷新(否则每2秒闪);视频抽帧在后台线程(不阻塞UI);图片按钮与视频统一放顶部;图片水平居中用布局前算好的 margin-left(切换不抖)、视频抽帧后同样居中;图片 margin 用元组;align-horizontal:center 让图片居中;textual_image 的 import 在启动期(make_app, Textual 接管 stdin 前)预 probe 一次,避免首次点图片/视频时 import 阻塞终端探测卡 10-20s(用户实报)。textual-image 已声明进 requirements,installdeps 也一并装;brew_dist_test 把它加入 import 跳过名单(非 tty 下 import 会除零崩)。
 

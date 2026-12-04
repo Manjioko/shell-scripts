@@ -360,6 +360,87 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             text, ending = res
             return "\n".join(ln.rstrip() for ln in text.split("\n")), ending
 
+    def _syntax_to_text(code, lexer, width):
+        """把代码用 rich Syntax 渲成 ANSI 再转 rich Text。
+        为什么要转:Static(Syntax) 渲染出的是 RichVisual,不带 offset 元数据 → 选不中、
+        复制不了(与 markdown 正文同一根因,见 _render_md_to_text)。转成 Text(→Content)
+        后带 offset,可被原生选中/复制。"""
+        import io as _io
+        from rich.console import Console as _Console
+        from rich.text import Text as _RText
+        from rich.syntax import Syntax as _Syntax
+        try:
+            buf = _io.StringIO()
+            con = _Console(width=max(20, int(width or 100)), file=buf, force_terminal=True,
+                           color_system="truecolor", highlight=False)
+            con.print(_Syntax(code or "", lexer or "text", theme="ansi_dark",
+                              line_numbers=True, word_wrap=False,
+                              background_color="default"), end="")
+            return _RText.from_ansi(buf.getvalue())
+        except Exception:
+            return _RText(code or "")
+
+    class _CodeStatic(Static):
+        """可选中复制的代码/文本显示件。
+        - 传 code+lexer:按控件宽度渲成 Text(可选中);宽度变化时重渲。
+        - 传 text(现成 Text,如 diff 已拼好的块):直接显示。
+        get_selection 剥掉每行左侧的**行号列**(用户实报:复制时把行号也带上了)。"""
+
+        def __init__(self, code=None, lexer="text", *, text=None, width=None, **kw):
+            self._code = code
+            self._lexer = lexer or "text"
+            self._pre_text = text is not None
+            self._rendered_w = -1
+            super().__init__("", **kw)
+            try:
+                if text is not None:
+                    self.update(text)
+                else:
+                    # 调用方若已知预览区宽度(切文件时 body.size.width 稳定),直接按它渲一次,
+                    # 后续 on_resize 因 _rendered_w 已等于该宽度而**不再重渲** —— 避免"先按
+                    # 兜底100渲、再按真实宽度重渲"造成的布局二次变化(它会抖动滚动/清理时序,
+                    # 实测让"换文件滚动归零""快速切图片"等用例 flaky)。
+                    _w = int(width) if width else 100
+                    self.update(_syntax_to_text(self._code or "", self._lexer, _w))
+                    self._rendered_w = _w if width else -1
+            except Exception:
+                pass
+
+        def _reflow(self):
+            if self._pre_text:
+                return
+            try:
+                w = self.content_size.width or self.size.width or 0
+                if w <= 0 or w == self._rendered_w:
+                    return
+                self._rendered_w = w
+                self.update(_syntax_to_text(self._code or "", self._lexer, w))
+            except Exception:
+                pass
+
+        def on_mount(self):
+            # 只同步重渲一次(兜底宽度 100 已能显示,on_resize 会按真实宽度补渲)。
+            # 不用 call_after_refresh:异步重渲在快速切换预览文件时与 remove_children/mount
+            # 竞态,会让旧内容残留、滚动时序乱(实测偶发)。
+            self._reflow()
+
+        def on_resize(self, event):
+            self._reflow()
+
+        def get_selection(self, selection):
+            # 剥掉行号列(行首「空格+数字+空格」);同时去行尾补白(定宽渲染会带尾空格)。
+            # 删/增行保留 +/- 前缀(行号之后),便于粘贴后仍看得出哪里增删。
+            res = super().get_selection(selection)
+            if res is None:
+                return None
+            text, ending = res
+            import re as _re
+            out = []
+            for ln in text.split("\n"):
+                ln = _re.sub(r"^\s*\d+ ", "", ln)
+                out.append(ln.rstrip())
+            return "\n".join(out), ending
+
     # handle_line 是否接受第 5 个参数(poll_pending):据此决定要不要把轮内补充消息的取件器传进去。
     # 保持向后兼容——旧的 4 参 handle_line(tests 里那种)照旧调用,不会 TypeError。
     try:
@@ -1000,6 +1081,26 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
+    class _FastScroll(VerticalScroll):
+        """滚动条拖拽不带动画的 VerticalScroll。
+
+        为什么会卡:Textual 的滚动条拖拽在 _on_mouse_move 里每一步都 post 一个
+        ScrollTo(animate=not app.supports_smooth_scrolling);该标志**默认 False**
+        (多数终端不发 in-band resize 去开它)→ animate=True、duration=0.1s。拖拽时
+        密集的 mouse_move 不断打断/重建这个 0.1s 动画 → 每帧重绘 → 拖起来一顿一顿。
+        而滚轮走的是另一条路径(ScrollUp/Down),所以滚轮不卡、只有拖条卡。
+
+        这里强制拖拽的 ScrollTo 用 animate=False:直接跳到目标位置,不启动画、不重绘风暴。
+        只影响滚动条拖拽;滚轮/scroll_end 等不受影响(它们不走 ScrollTo 消息)。"""
+
+        def _on_scroll_to(self, message):
+            try:
+                if self._allow_scroll:
+                    self.scroll_to(message.x, message.y, animate=False)
+                    message.stop()
+            except Exception:
+                pass
+
     def _git_mark(status):
         """git status 状态码 → (标记字符, rich 颜色)。空标记表示无需特别标注。"""
         s = (status or "").strip()
@@ -1585,11 +1686,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     with Horizontal(id="fphead"):
                         yield Static("[文件预览]", id="fptitle")
                         yield Static("×", id="fpclose")
-                    yield VerticalScroll(id="fpbody")
+                    yield _FastScroll(id="fpbody")
                 # 预览右侧分隔线(有预览才显示,拖拽改预览宽)
                 yield SplitLine("filepreview", min_w=20, right_min=40, max_frac=0.7, id="split2", classes="split hidden")
                 with Vertical(id="contentbox"):
-                    yield VerticalScroll(id="content")
+                    yield _FastScroll(id="content")
                     yield Static(self._welcome_text(), id="welcome")
             yield Static("", id="status")
             # 输入框**上方常驻**的工作目录栏(可点 → 在文件管理器打开 / 更换工作目录)。
@@ -2037,7 +2138,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                         # (用 widget 定位而非行号:diff 文本会软换行,逻辑行号≠物理行,scroll_to 会歪)。
                         _change_widgets = []
                         for _btxt, _is_change in _blocks:
-                            _w = Static(_btxt)
+                            _w = _CodeStatic(text=_btxt)
                             body.mount(_w)
                             if _is_change:
                                 _change_widgets.append(_w)
@@ -2052,8 +2153,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                                 f"[文件预览]  改动 {self._diff_cur + 1}/{len(_change_widgets)} · ctrl+n / ctrl+p 跳转")
                         else:
                             self.query_one("#fptitle", Static).update("[文件预览]")
-                        self._reset_preview_scroll(body)
                         # 自动定位:preserve 跳回原改动块,否则首处。用 widget 定位,精确。
+                        # 有改动块 → 定位到块(不再归零,归零会与定位打架);无改动块 → 归零到顶。
                         if _change_widgets:
                             _target_idx = self._diff_cur if preserve else 0
                             _tw = _change_widgets[_target_idx]
@@ -2069,6 +2170,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                                 self.call_after_refresh(_scroll_to)
                             except Exception:
                                 _scroll_to()
+                        else:
+                            self._reset_preview_scroll(body)
                         self._has_filepreview = True
                         self._sync_panes()
                         return
@@ -2094,12 +2197,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 truncated = len(lines) > MAX_LINES
                 code = "".join(lines[:MAX_LINES])
                 lexer = os.path.splitext(str(path))[1].lstrip(".") or "text"
-                syn = Syntax(code, lexer, theme="ansi_dark", line_numbers=True,
-                             word_wrap=False, background_color="default")
                 if truncated:
                     header.append(f"  (已截断,仅前 {MAX_LINES} 行,共 {len(lines)} 行)", style="yellow")
                 body.mount(Static(header))
-                body.mount(Static(syn))
+                # 用可选中复制的 _CodeStatic(Syntax 渲成 Text,带 offset)。原 Static(Syntax)
+                # 是 RichVisual 选不中(用户实报:无改动文件不能选中复制)。
+                body.mount(_CodeStatic(code, lexer, width=(body.content_size.width or body.size.width or 0) or None))
                 self._reset_preview_scroll(body)
                 self._has_filepreview = True
                 self._sync_panes()
@@ -2107,14 +2210,22 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
         def _reset_preview_scroll(self, body):
-            """换文件后滚动位置归零(否则新文件沿用上一个文件的 scroll_y)。"""
-            try:
-                body.scroll_home(animate=False)
-            except Exception:
+            """换文件后滚动位置归零(否则新文件沿用上一个文件的 scroll_y)。
+            立即 + 布局稳定后(call_after_refresh)各一次。_CodeStatic 现在按调用方传入的
+            真实宽度一次渲好(见其 __init__ 的 width 参数),不再二次重渲,故两次归零足够。"""
+            def _go():
                 try:
-                    body.scroll_to(y=0, animate=False)
+                    body.scroll_home(animate=False)
                 except Exception:
-                    pass
+                    try:
+                        body.scroll_to(y=0, animate=False)
+                    except Exception:
+                        pass
+            _go()
+            try:
+                self.call_after_refresh(_go)
+            except Exception:
+                pass
 
         def on_click(self, event):
             wid = getattr(getattr(event, "widget", None), "id", None)
