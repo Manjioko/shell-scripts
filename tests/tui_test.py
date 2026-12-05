@@ -2346,5 +2346,106 @@ except Exception as _e:
     ck("26 git review 检查无异常", False, repr(_e))
 
 
+# ---- 27) 预览区搜索:内嵌搜索条 + 全量命中 + 跨块定位 + 自动刷新不冲掉 ----
+async def _search_check():
+    import tempfile as _tf
+    import subprocess as _sp
+    from pathlib import Path as _Pth
+    from textual.widgets import Static as _Static
+
+    tmp = os.path.realpath(_tf.mkdtemp(prefix="wchat_search_"))
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+    def _g(*a):
+        return _sp.run(["git", "-C", tmp, *a], capture_output=True, text=True, env=env)
+
+    try:
+        _g("init", "-q")
+        # 造 200 行,在 20/100/180 三处改 → 三个独立 hunk(多块 diff)
+        lines = ["line%d" % i for i in range(1, 201)]
+        with open(os.path.join(tmp, "a.py"), "w") as f:
+            f.write("\n".join(lines) + "\n")
+        _g("add", "a.py")
+        _g("commit", "-q", "-m", "init")
+        lines[19] = "TARGET_marker_one"
+        lines[99] = "TARGET_marker_two"
+        lines[179] = "TARGET_marker_three"
+        with open(os.path.join(tmp, "a.py"), "w") as f:
+            f.write("\n".join(lines) + "\n")
+
+        os.environ["WORK_ROOT"] = tmp
+        app = tui.make_app(lambda *a: None)
+        app._workdir_full = tmp
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.click("#dirrail")
+            await pilot.pause()
+            app.on_directory_tree_file_selected(type("E", (), {"path": _Pth(os.path.join(tmp, "a.py"))})())
+            await asyncio.sleep(0.3)
+            await pilot.pause()
+            cs = [k for k in app.query_one("#fpbody").children if type(k).__name__ == "_CodeStatic"]
+            ck("27 diff 视图有多块(_CodeStatic>=2)", len(cs) >= 2, repr(len(cs)))
+
+            # ctrl+s 呼出内嵌搜索条 + 聚焦
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            ck("27 ctrl+s 呼出内嵌搜索条", app.query_one("#fpsearch").has_class("open"))
+            ck("27 搜索框获得焦点", getattr(app.focused, "id", None) == "fpsearch_input",
+               repr(getattr(app.focused, "id", None)))
+
+            # 全文搜索:命中 3 处(跨块)
+            app._search_term = ""
+            for ch in "TARGET_marker":
+                app._search_run(app._search_term + ch)
+            await asyncio.sleep(0.2)
+            await pilot.pause()
+            _n = sum(len(ms) for _w, ms in app._search_hits)
+            ck("27 全文搜索命中 3 处(跨块,不止视窗内)", _n == 3,
+               "hits=%s blocks=%s" % (_n, len(app._search_hits)))
+
+            # 逐个 next:每次跳到命中且滚动位置随之变化(说明能定位到视窗外的命中)
+            _scrolls = []
+            for _ in range(3):
+                app._search_step(1)
+                await asyncio.sleep(0.05)
+                await pilot.pause()
+                _scrolls.append(app.query_one("#fpbody", VerticalScroll).scroll_y)
+            ck("27 逐个跳转滚动位置随命中变化(能定位视窗外)",
+               len(set(_scrolls)) >= 2, repr(_scrolls))
+
+            # 关键:自动刷新(_apply_git_poll 带"变更"指纹)不应冲掉搜索
+            _hits_before = sum(len(ms) for _w, ms in app._search_hits)
+            _w0 = app._search_hits[0][0] if app._search_hits else None
+            app._apply_git_poll({}, (app._current_preview_path, ("changed-signature",)))
+            await asyncio.sleep(0.2)
+            await pilot.pause()
+            _hits_after = sum(len(ms) for _w, ms in app._search_hits)
+            _still_dom = (_w0 in list(app.query_one("#fpbody").children)) if _w0 else False
+            ck("27 自动刷新不冲掉搜索结果(命中块仍在)", _hits_after == _hits_before and _still_dom,
+               "before=%s after=%s dom=%s" % (_hits_before, _hits_after, _still_dom))
+
+            # Esc 关搜索条
+            await pilot.press("escape")
+            await pilot.pause()
+            ck("27 Esc 关闭搜索条", not app.query_one("#fpsearch").has_class("open"))
+            ck("27 关闭后命中清空", not app._search_hits, repr(len(app._search_hits)))
+    finally:
+        os.environ.pop("WORK_ROOT", None)
+        try:
+            import shutil as _sh
+            _sh.rmtree(tmp, ignore_errors=True)
+        except Exception:
+            pass
+
+
+try:
+    asyncio.run(_search_check())
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("27 预览搜索检查无异常", False, repr(_e))
+
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)

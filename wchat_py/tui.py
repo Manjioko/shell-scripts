@@ -391,9 +391,19 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._lexer = lexer or "text"
             self._pre_text = text is not None
             self._rendered_w = -1
+            self._base_text = None   # 未高亮的原始 Text(搜索高亮基于它重建,避免高亮累积)
             super().__init__("", **kw)
+            # 禁止软换行:保证"1 逻辑行 = 1 物理行"。否则长行折行后逻辑行号≠物理行号,
+            # 搜索的 scroll_to(y=逻辑行) 会滚到错误位置(命中在视窗外→看起来"搜不到")。
+            # 与静态视图一致(其 _syntax_to_text 已按固定宽度折/裁好,本就是 1:1)。
+            try:
+                self.styles.text_wrap = "nowrap"
+                self.styles.text_overflow = "clip"
+            except Exception:
+                pass
             try:
                 if text is not None:
+                    self._base_text = text
                     self.update(text)
                 else:
                     # 调用方若已知预览区宽度(切文件时 body.size.width 稳定),直接按它渲一次,
@@ -401,7 +411,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     # 兜底100渲、再按真实宽度重渲"造成的布局二次变化(它会抖动滚动/清理时序,
                     # 实测让"换文件滚动归零""快速切图片"等用例 flaky)。
                     _w = int(width) if width else 100
-                    self.update(_syntax_to_text(self._code or "", self._lexer, _w))
+                    self._base_text = _syntax_to_text(self._code or "", self._lexer, _w)
+                    self.update(self._base_text)
                     self._rendered_w = _w if width else -1
             except Exception:
                 pass
@@ -414,7 +425,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 if w <= 0 or w == self._rendered_w:
                     return
                 self._rendered_w = w
-                self.update(_syntax_to_text(self._code or "", self._lexer, w))
+                self._base_text = _syntax_to_text(self._code or "", self._lexer, w)
+                self.update(self._base_text)
             except Exception:
                 pass
 
@@ -440,6 +452,56 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 ln = _re.sub(r"^\s*\d+ ", "", ln)
                 out.append(ln.rstrip())
             return "\n".join(out), ending
+
+        def find_all(self, term):
+            """返回 term 在本块文本里所有命中的字符区间 [(start,end)...](忽略大小写)。"""
+            try:
+                if not term or self._base_text is None:
+                    return []
+                low = self._base_text.plain.lower()
+                t = term.lower()
+                out = []
+                i = low.find(t)
+                while i >= 0:
+                    out.append((i, i + len(t)))
+                    i = low.find(t, i + len(t))
+                return out
+            except Exception:
+                return []
+
+        def render_matches(self, matches, current=None):
+            """按给定命中区间重绘:current 之外的命中淡黄底,current 亮黄底(醒目)。
+            matches 传空则恢复原始文本。"""
+            try:
+                if self._base_text is None:
+                    return
+                if not matches:
+                    self.update(self._base_text)
+                    return
+                hi = self._base_text.copy()
+                for k, (s, e) in enumerate(matches):
+                    if current is not None and k == current:
+                        hi.stylize("bold black on yellow", s, e)
+                    else:
+                        hi.stylize("on #5a4a00", s, e)   # 淡黄底(非当前命中)
+                self.update(hi)
+            except Exception:
+                pass
+
+        def clear_highlight(self):
+            """恢复未高亮的原始文本。"""
+            try:
+                if self._base_text is not None:
+                    self.update(self._base_text)
+            except Exception:
+                pass
+
+        def line_of_offset(self, offset):
+            """字符 offset → 行号(0 基)。本块不软换行,1 逻辑行=1 物理行。"""
+            try:
+                return self._base_text.plain[:offset].count("\n")
+            except Exception:
+                return 0
 
     # handle_line 是否接受第 5 个参数(poll_pending):据此决定要不要把轮内补充消息的取件器传进去。
     # 保持向后兼容——旧的 4 参 handle_line(tests 里那种)照旧调用,不会 TypeError。
@@ -1449,7 +1511,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                    display: none; color: #5a5a5a;
                    content-align: center middle; pointer: pointer; }
         #dirrail.shown { display: block; }
-        #dirrail:hover { width: 2; color: #bd93f9; background: #2a2a2a; }
+        /* hover:不要背景色块!任何实心背景(含 alpha)在真终端里都输出成固定色 ——
+           黑终端上是看不见的深灰、白终端上是一大坨黑块(用户实报)。改用「透明底 + 左侧细竖线
+           (border-left solid=│) + 亮紫 ▸」:只有前景色和一条细线,黑底白底都清晰且不突兀。
+           hover 宽度 2 给 border(1 格)+ ▸ 留位。 */
+        #dirrail:hover { width: 2; color: #bd93f9; background: transparent;
+                         border-left: solid #bd93f9; text-style: bold; }
         /* 分隔线:1 格宽已是终端最小单位(无法更细),靠调暗贴近背景避免"粗"的观感;
            hover 提亮(兼作不支持 Kitty 指针协议时的降级提示)。 */
         .split { width: 1; height: 1fr; background: #333333; pointer: ew-resize; }
@@ -1471,6 +1538,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #fptitle { width: 1fr; color: $text; }
         #fpclose { width: 3; color: #6a6a6a; text-align: right; pointer: pointer; }
         #fpclose:hover { color: #bd93f9; }
+        /* 预览区搜索条(默认隐藏,Ctrl+S 呼出)。VSCode 式一行:🔍 输入框 计数 ↑ ↓ ×。 */
+        #fpsearch { height: 3; width: 100%; display: none; background: $surface;
+                    border: round #4a4a4a; padding: 0 1; }
+        #fpsearch.open { display: block; }
+        #fpsearch_icon { width: 2; color: #6a6a6a; content-align: center middle; }
+        #fpsearch_input { width: 1fr; height: 1; background: transparent; border: none;
+                          padding: 0 1; }
+        #fpsearch_input:focus { background: transparent; }
+        #fpsearch_count { width: 8; color: #8a8a8a; content-align: center middle; }
+        #fpsearch_prev, #fpsearch_next, #fpsearch_close {
+            width: 3; color: #8a8a8a; content-align: center middle; pointer: pointer; }
+        #fpsearch_prev:hover, #fpsearch_next:hover, #fpsearch_close:hover { color: #bd93f9; }
         /* 预览区底部动作条(图片/视频的「打开所在目录」):可点,hover 变紫 */
         .pvact { height: auto; padding: 0 1; margin-top: 1; color: #61afef;
                  pointer: pointer; }
@@ -1622,6 +1701,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             # 预览没开时 action 内部不消费,不影响正常使用;普通 n/p 打字不受影响。
             Binding("ctrl+n", "jump_change_next", "下一处改动", priority=True, show=False),
             Binding("ctrl+p", "jump_change_prev", "上一处改动", priority=True, show=False),
+            # 预览区搜索(仅预览可见时消费):弹输入框,回车跳到第一个命中并高亮。
+            Binding("ctrl+s", "search_preview", "搜索预览", priority=True, show=False),
         ]
         # 加载历史时最多原生渲染这么多条(其余折叠;见 _mount_history)。避免整份几百条塞进
         # 内容区导致布局/渲染爆掉(那是 TUI 下"切换提示有了、正文空白"的真因)。
@@ -1658,6 +1739,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._fp_width_applied = False   # 是否已套过默认 50% 宽(避免每次 _sync 都覆盖)
             self._diff_change_widgets = []   # 当前 diff 预览里各改动块的 widget(供 ctrl+n/p 用 scroll_visible 定位)
             self._diff_cur = -1              # 当前所在改动块索引
+            # 预览区搜索状态(Ctrl+S 内嵌搜索条):term / 每块命中区间 / 当前全局命中序号
+            self._search_term = ""
+            self._search_hits = []           # [(widget, [(s,e),...]), ...]
+            self._search_idx = -1
             # git 改动集合(相对路径→状态码),用于目录树标色 + 预览 diff。非 git 仓库为空。
             self._git_changed = _collect_git_changes(self._workdir_full)
             # 自动刷新:记录当前预览的文件 + 其 diff 指纹;定时器轮询 git,有变化才重渲染。
@@ -1686,6 +1771,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     with Horizontal(id="fphead"):
                         yield Static("[文件预览]", id="fptitle")
                         yield Static("×", id="fpclose")
+                    # 预览区搜索条(默认隐藏;Ctrl+S 呼出)。VSCode 式:输入框 + 计数 + 上一个/下一个/关闭。
+                    with Horizontal(id="fpsearch"):
+                        yield Static("🔍", id="fpsearch_icon")
+                        yield Input(id="fpsearch_input", placeholder="搜索(回车/↓ 下一个 · ↑ 上一个)")
+                        yield Static("", id="fpsearch_count")
+                        yield Static("↑", id="fpsearch_prev")
+                        yield Static("↓", id="fpsearch_next")
+                        yield Static("×", id="fpsearch_close")
                     yield _FastScroll(id="fpbody")
                 # 预览右侧分隔线(有预览才显示,拖拽改预览宽)
                 yield SplitLine("filepreview", min_w=20, right_min=40, max_frac=0.7, id="split2", classes="split hidden")
@@ -1806,7 +1899,17 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 if preview:
                     _p, _new_sig = preview
                     if _new_sig != self._current_preview_sig:
-                        self._show_file_preview(_p, preserve=True)
+                        # 搜索条打开时**不**重渲染预览:重渲染会 remove 旧块 + mount 新块,
+                        # 把搜索高亮和当前命中块引用全部冲掉、滚动也被 _show_file_preview
+                        # 的 preserve 重置 → 表现为"搜到的东西一刷新就没了/只能看到视窗内"。
+                        # 用户正在搜索时暂停刷新,关掉搜索条后下一轮轮询会自然补上最新内容。
+                        _searching = False
+                        try:
+                            _searching = self.query_one("#fpsearch").has_class("open")
+                        except Exception:
+                            _searching = False
+                        if not _searching:
+                            self._show_file_preview(_p, preserve=True)
             except Exception:
                 pass
             finally:
@@ -1843,18 +1946,41 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
         def on_key(self, event):
             """预览可见时的快捷操作:
-            - Esc:关预览(仅预览可见且目录展开时消费,不干扰输入框/菜单/弹窗)
+            - Esc:搜索条打开时先关搜索条;否则关预览(仅预览可见且目录展开时消费)
             - ctrl+n / ctrl+p:跳到下一个/上一个改动块(Mac 无可靠 Alt,故用 ctrl 组合,priority 抢占)
-            仅当预览可见且有 diff 改动块时消费。"""
+            仅当预览可见时消费。"""
             try:
                 if not (self._has_filepreview and not self._dir_collapsed):
                     return
+                # 搜索条打开时:Esc 关搜索条;↑/↓ 在命中间跳转(不抢输入框普通字符)。
+                _sopen = False
+                try:
+                    _sopen = self.query_one("#fpsearch").has_class("open")
+                except Exception:
+                    _sopen = False
+                if _sopen:
+                    if event.key == "escape":
+                        self._search_close()
+                        event.stop()
+                        event.prevent_default()
+                        return
+                    if event.key == "down":
+                        self._search_step(1)
+                        event.stop()
+                        event.prevent_default()
+                        return
+                    if event.key == "up":
+                        self._search_step(-1)
+                        event.stop()
+                        event.prevent_default()
+                        return
                 if event.key == "escape":
                     self.action_close_filepreview()
                     event.stop()
                     event.prevent_default()
                     return
             except Exception:
+                pass
                 pass
 
         def action_jump_change_next(self):
@@ -1866,6 +1992,143 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             """跳到上一处改动(ctrl+p)。"""
             if self._has_filepreview and not self._dir_collapsed and self._diff_change_widgets:
                 self._jump_change(-1)
+
+        def action_search_preview(self):
+            """预览区搜索(ctrl+s):呼出内嵌搜索条(VSCode 式),聚焦输入框。
+            仅预览可见且内容不是图片/视频时消费。"""
+            if not (self._has_filepreview and not self._dir_collapsed):
+                return
+            try:
+                if _file_kind(getattr(self, "_current_preview_path", "") or "") in ("image", "video"):
+                    return
+                self.query_one("#fpsearch").add_class("open")
+                _inp = self.query_one("#fpsearch_input", Input)
+                _inp.focus()
+            except Exception:
+                pass
+
+        def _search_state_reset(self):
+            """清空搜索状态 + 撤销所有高亮 + 隐藏搜索条 + 焦点回输入框。"""
+            self._search_term = ""
+            self._search_hits = []      # [(widget, [(s,e),...]), ...] 每块及其命中区间
+            self._search_idx = -1       # 当前第几个命中(全局)
+            try:
+                for w in self.query("#fpbody _CodeStatic"):
+                    try:
+                        w.clear_highlight()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                self.query_one("#fpsearch").remove_class("open")
+                self.query_one("#fpsearch_count", Static).update("")
+            except Exception:
+                pass
+            self._focus_input_later()
+
+        def _search_close(self):
+            """× / Esc:关闭搜索条并清高亮。"""
+            self._search_state_reset()
+
+        def _search_run(self, term):
+            """按 term 重新计算全量命中并渲染(全淡黄 + 当前亮黄),默认定位第一个。"""
+            try:
+                self._search_term = term or ""
+                self._search_hits = []
+                self._search_idx = -1
+                blocks = [w for w in self.query("#fpbody _CodeStatic")]
+                if not term:
+                    for w in blocks:
+                        try:
+                            w.clear_highlight()
+                        except Exception:
+                            pass
+                    self.query_one("#fpsearch_count", Static).update("")
+                    return
+                for w in blocks:
+                    try:
+                        ms = w.find_all(term)
+                    except Exception:
+                        ms = []
+                    if ms:
+                        self._search_hits.append((w, ms))
+                total = sum(len(ms) for _w, ms in self._search_hits)
+                if total == 0:
+                    for w in blocks:
+                        try:
+                            w.clear_highlight()
+                        except Exception:
+                            pass
+                    self.query_one("#fpsearch_count", Static).update("无结果")
+                    return
+                self._search_goto(0)
+            except Exception:
+                pass
+
+        def _search_goto(self, idx):
+            """定位到第 idx 个命中(全局序):该命中亮黄、同块其它命中淡黄,其余块全淡黄;滚到该命中。"""
+            try:
+                flat = []
+                for w, ms in self._search_hits:
+                    for k, (s, e) in enumerate(ms):
+                        flat.append((w, k, s, e))
+                n = len(flat)
+                if n == 0:
+                    return
+                idx = idx % n
+                self._search_idx = idx
+                # 逐块重绘:当前块的当前命中亮黄,其余淡黄;非当前块全淡黄
+                cur_w, cur_k = flat[idx][0], flat[idx][1]
+                for w, ms in self._search_hits:
+                    try:
+                        w.render_matches(ms, current=(cur_k if w is cur_w else None))
+                    except Exception:
+                        pass
+                self.query_one("#fpsearch_count", Static).update("%d/%d" % (idx + 1, n))
+                # 滚到当前命中所在行。用「前面兄弟块高度累加」算块的内容偏移,**不用 region.y**
+                # (region.y 是当前屏幕坐标、随滚动变化,且布局未刷新时是旧值 → 连续跳转会累积错位,
+                #  实测真实 app 里按几次"下一个"后命中就跑到视窗外了)。size.height 与滚动无关,稳定。
+                _w, _k, _s, _e = flat[idx]
+                body = self.query_one("#fpbody", VerticalScroll)
+                line = _w.line_of_offset(_s)
+                try:
+                    off = 0
+                    _found = False
+                    for _ch in body.children:
+                        if _ch is _w:
+                            _found = True
+                            break
+                        off += int(getattr(_ch.size, "height", 0) or 0)
+                    if not _found:
+                        # 块已不在 DOM(极端竞态):退回 region 方案
+                        off = int(_w.region.y - body.region.y + body.scroll_y) if _w.region.y is not None else 0
+                    body.scroll_to(y=max(0, off + max(0, line - 3)), animate=False, immediate=True)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+        def _search_step(self, step):
+            """下一个(+1)/上一个(-1)。"""
+            if self._search_hits and self._search_idx >= 0:
+                self._search_goto(self._search_idx + step)
+
+        def on_input_changed(self, event):
+            """搜索框输入变化 → 实时重算命中。"""
+            try:
+                if getattr(event, "input", None) is not None and event.input.id == "fpsearch_input":
+                    self._search_run(event.value)
+            except Exception:
+                pass
+
+        def on_input_submitted(self, event):
+            """搜索框回车 → 跳下一个。"""
+            try:
+                if getattr(event, "input", None) is not None and event.input.id == "fpsearch_input":
+                    self._search_step(1)
+            except Exception:
+                pass
 
         def _jump_change(self, step):
             """在 diff 的改动块之间跳转(按 widget 的 scroll_visible 精确定位,不受软换行影响)。"""
@@ -2088,6 +2351,20 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             preserve=True(自动刷新用):重渲染后跳回**当前所在改动块**(而非首个),
             避免定时刷新把用户正在看的位置抖掉。"""
             try:
+                # 换文件(非自动刷新)时:旧块会被 remove,搜索里存的块引用会失效 → 清掉搜索状态。
+                # (自动刷新 preserve=True 的路径下,搜索框打开时 _apply_git_poll 已跳过重渲染,
+                #   不会走到这里重建块,故不会误清正在用的搜索。)
+                if not preserve and getattr(self, "_search_hits", None):
+                    _sopen = False
+                    try:
+                        _sopen = self.query_one("#fpsearch").has_class("open")
+                    except Exception:
+                        _sopen = False
+                    if _sopen:
+                        self._search_state_reset()
+            except Exception:
+                pass
+            try:
                 from rich.syntax import Syntax
                 MAX_LINES = 6000
                 rel = None
@@ -2235,6 +2512,17 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
                 self.action_close_filepreview()
+            elif wid in ("fpsearch_prev", "fpsearch_next", "fpsearch_close"):
+                try:
+                    event.stop()
+                except Exception:
+                    pass
+                if wid == "fpsearch_prev":
+                    self._search_step(-1)
+                elif wid == "fpsearch_next":
+                    self._search_step(1)
+                else:
+                    self._search_close()
 
         def on_directory_tree_file_selected(self, event):
             """点目录树里的文件 → 在预览栏显示。目录收起时不响应(预览也收着)。"""

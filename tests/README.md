@@ -1150,7 +1150,7 @@
 > `#contentbox`/`#content` 的 id 与父子关系原样保留(只外面多包一层 `#mainrow`),故既有断言不受影响;
 > `TUI视觉` 里"welcome 占满整屏宽"改为"占满内容区(#contentbox)宽"(与三栏解耦)。
 > `TUI功能` 新增第 25 组 15 条断言(默认收起/窄条展开/预览显隐/拖拽改宽/拖后仍能收起/Esc 关预览)。
-> 当前实跑:`TUI功能` **283/283**、`TUI视觉` **148/148**、`TUI终端` **18/18**、`simplest` **39/39**。
+> 当前实跑:`TUI功能` **291/291**、`TUI视觉` **148/148**、`TUI终端` **18/18**、`simplest` **39/39**。
 > 预览拖宽上限为 **屏宽 × 70%**(`SplitLine(max_frac=0.7)`,随窗口自适应;窄屏由 `right_min`+`#contentbox min-width:40` 兜底,内容区永不被压没);
 > 换文件后滚动归零(否则 B 文件一打开停在 A 的中段)。这几条各有断言守护(含宽屏专测 70% 的 25b)。
 >
@@ -1170,6 +1170,10 @@
 > **观感统一与布局细化**:①三处滚动条 size=1 且 hover/active 色统一(#555/#666,原先目录/预览缺省回落主题蓝);②预览体去左右 padding 消除滚动条与边框的 gap;③目录展开默认宽≈屏宽27%(钳12~40);④收起态 ▸ 窄条改 overlay 悬浮(layer:overlay,不挤压内容区),极淡常驻、hover 浮出成2格可点;⑤截断上限 2000→6000 行;⑥分隔线调暗(#333)贴近背景;⑦拖分隔线时 clear_selection,避免误选预览/内容文字。
 >
 > **预览可选中复制 + 复制不带行号**:静态代码与 diff 都用 `_CodeStatic`(把 `Syntax` 渲成带 offset 的 `Text` → 可被原生选中;原 `Static(Syntax)` 是 RichVisual 选不中),`get_selection` 剥掉行号列并去行尾补白。`_CodeStatic` 支持 `width` 参数:切文件时按预览区真实宽度一次渲好,不再"兜底100渲+on_resize 重渲"造成布局二次抖动(它会让换文件滚动归零/快速切图用例 flaky)。
+>
+> **预览区搜索(第27组)**:`Ctrl+S` 呼出内嵌搜索条(`#fpsearch`,VSCode 式一行:🔍 输入框 + i/N 计数 + ↑↓×),实时高亮全部命中(淡黄底)、当前命中亮黄底;Enter/↓ 下一个、↑/上一个、Esc/× 关闭。`_CodeStatic` 存 `_base_text` 供高亮重建,`find_all/render_matches/line_of_offset` 实现全文查找。**两个坑**:①搜索框打开时 `_apply_git_poll` **暂停预览重渲染**(否则 2 秒自动刷新重建块 → 高亮全丢、滚动重置,表现为"搜不到/只在视窗内");②滚动定位用「前面兄弟块高度累加」(`ch.size.height`)**不用 `region.y`**(region.y 随滚动变化+布局未刷新时是旧值 → 连续跳转累积错位、命中跑到视窗外),并 `scroll_to(immediate=True)` 同步生效。注:region.y 累积错位只在真 app 连续快跳时复现,headless 测不出,靠真终端验(已验 32/32 命中全可见)。
+>
+> **收起态 ▸ 唤出条 hover 改透明细线**:原 `background:#2a2a2a` 硬编码深灰 —— 黑终端看不见、白终端一大坨(用户实报)。实测任何实心/半透明背景在真终端都输出固定 RGB(Textual 不感知终端黑白),改成 `background:transparent + border-left:solid #bd93f9 + 亮紫 ▸`,只有前景色和一条细竖线,黑白终端都自适应。
 >
 > **图片/视频预览**:按扩展名识别(IMAGE_EXTS/VIDEO_EXTS);图片用 textual-image 的 AutoImage(Kitty 显真图,否则降级半格字符画);视频有 ffmpeg 则抽首帧当图片、无则提示不支持。两者底部都有「📂 打开所在目录」按钮(复用 repl.open_in_file_manager 跨平台)。图片按原图与可用区算等比格数(不放大超原图→不糊、不撑满),图片/视频预览不做轮询自动刷新(否则每2秒闪);视频抽帧在后台线程(不阻塞UI);图片按钮与视频统一放顶部;图片水平居中用布局前算好的 margin-left(切换不抖)、视频抽帧后同样居中;图片 margin 用元组;align-horizontal:center 让图片居中;textual_image 的 import 在启动期(make_app, Textual 接管 stdin 前)预 probe 一次,避免首次点图片/视频时 import 阻塞终端探测卡 10-20s(用户实报)。textual-image 已声明进 requirements,installdeps 也一并装;brew_dist_test 把它加入 import 跳过名单(非 tty 下 import 会除零崩)。
 
