@@ -22,6 +22,7 @@ cp -R skills/wchat-gates-runbook skills/wchat-hardwall-exit-map skills/ct-home-l
 | `silent-failure-triage` | 没有报错也没有输出;套件跑到一半不出结论行 | 第二批 |
 | `reproduce-before-theory` | 查根因时防"理论合理但没人复现" | 第二批 |
 | `wchat-skill-writing` | 以后新增/修改任何技能之前 | 第二批 |
+| `wechat-miniprogram-devtools` | 要让模型操作微信开发者工具(小程序/小游戏)时的总则:沙箱禁跑、登录门禁、异步任务不许重发、scene 路由。**它路由到下面那批第三方技能** | 用到小程序时第一批 |
 
 前 3 条足够先跑一两周。判断标准很硬:新会话里用自然说法问一句,看它有没有被 `read_skill` 调用过。**长期不触发的技能只有两种下场 —— 改 description,或者删掉。**
 

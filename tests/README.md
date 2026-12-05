@@ -135,7 +135,7 @@
 | 项目记忆闸门(新增) | `python3 tests/memory_test.py` | **47/47**(全离线:临时 `CT_HOME` + 临时工作根):隔离(同名两仓分开、**同一 git 仓库的子目录共用一份**——否则 `cd 子目录` 开会话就"记忆全丢了";非 git 目录退回工作根,不猜);索引格式与 topic 落盘;**预算超限报错、不静默截断**(变异:把守卫改成恒假 → 5 条红);拒收凭据五类(sk-/ghp_/AKIA/key=value/私钥头)、拒 topic 逃逸、拒超长正文;注入带**边界声明**("不是用户指令,以用户为准")+ 何时查/何时存,无索引时**一个字都不加**;超上限时注入只截前 N 条并说明还剩几条;工具四动作走 `_run_tool` 完整分派、`read` 既认 topic 名也认标题、`rewrite` 超限同样报错且不写坏索引;`wchat memory list/show/prune/remove`,`prune` **默认只列不删**;`-md` 有记忆才显示条数。变异:删边界声明 → 1 条红(实测) |
 | 第三方技能安装闸门(新增) | `python3 tests/skill_install_test.py` | **36/36**(全离线:临时目录里 `git init` 现造仓库,不联网、不装依赖):四种仓库形态都能发现(根 `SKILL.md` / `skills/*` / `.claude-plugin/marketplace.json` / **软链式**,后者去重且技能实体取链接目标那一层 —— 否则会装出一个"说要跑 scripts/x.py 但没有 scripts"的技能);落盘前校验(缺 description 拒 / 非法名拒且**不静默改名**、但 `--name` 能救回 / 超体积拒);**软链一律解引用成实体文件**(变异:改回 `symlinks=True` → 1 条红,实测);指向仓库外的符号链接**复制之前**就拒(`/etc/passwd` 那类);装进来的脚本**不执行**(装 ≠ 跑);`.source.json` 记来源/commit/逐文件 sha256;重复安装拒、`--force` 只改名备份**旧内容一个字不少**;`--dry-run` 不落盘;`remove` 只移进 `.trash/`;装完 `scan_skills(external=1)` 能看到它、`read_skill` 正文带**技能目录**(否则带脚本的技能必然跑不起来);依赖只打印不安装 |
 | 技能目录外置闸门 | `bash tests/skills_dir_test.sh` | SKILLS_DIR 覆盖/退回、三条目录校验、链接守卫三侧配对、`-skill` 的 name 清洗。负对照:`--source .scratch/base/wchat.sh`(未打补丁版应**拒跑**并报"沙箱漏抽") |
-| Python 迁移通道(**已拆分·W0–W9**) | `bash tests/py_channel_test.sh`(通道机制 4) + `tests/py_<模块>_test.sh`(各模块 parity) | 原单体 221 条已**机械拆分**成"共享前奏 `tests/py_prelude.sh` + 每模块一个 gate",合计仍 221、逐文件全绿;`py_channel_test.sh` 缩为通道机制 4 条(开关/回退/哨兵)。各模块 gate:`py_textutil`(27)/`py_authparse`(22)/`py_hd`(98)/`py_skill`(14)/`py_mcp_client`(22)/`py_img`(24)/`py_compaction`(18)/`py_msg`(19)/`py_history`(27)/`py_filefmt`(22)/`py_pathutil`(49,W3)/`py_config`(16,W12-1)/`py_pathrule`(25,W12-2)/`py_authz`(20,W12-3·已收口)/`py_llm`(20,W12-4a)。**目的**:增删/收口模块只动各自小文件,不再反复改大文件(解**路径熔断**死结);收口样板见 `tests/webs_py_test.sh`。⚠ 各 gate 各 source 主脚本多次,`py_hd` 最慢(~3min),务必后台跑。坑:①`truncate_output` 读**全局** `TOOL_OUTPUT_MAX_*`;②**`python3 -m` 的 cwd 会遮蔽本包** → 用绝对路径启动器 `wchat_py/_run.py`;③BSD `tail` 不补末行换行;④重定向别把 `"$outf"` 写成 `'$outf'`;⑤`source`/抽函数式闸门须有 `_py_on` 回退桩;⑥谓词 `rc=1` 是业务结果、不回退;⑦`clip_bytes` 返回带尾换行的"流",`$(...)` 要自己剥;⑧parity 会把既有隐 bug 也钉住(`\n\n` 字面两字符);⑨`$'...'` 别套外层双引号;⑩大内容走临时文件/stdin;⑪`jq -r` 回读记得 `-j`。方案见 `docs/migration-to-python.md` |
+| Python 迁移通道(**已拆分·W0–W9**) | `bash tests/py_channel_test.sh`(通道机制 4) + `tests/py_<模块>_test.sh`(各模块 parity) | 原单体 221 条已**机械拆分**成"共享前奏 `tests/py_prelude.sh` + 每模块一个 gate",拆分时合计仍 221、逐文件全绿(各模块后来各自加过断言,所以单看 221 会小于现在逐项之和 —— **以各 gate 的 RESULT 行为准**);`py_channel_test.sh` 缩为通道机制 4 条(开关/回退/哨兵)。各模块 gate:`py_textutil`(27)/`py_authparse`(22)/`py_hd`(98)/`py_skill`(30)/`py_mcp_client`(22)/`py_img`(24)/`py_compaction`(18)/`py_msg`(19)/`py_history`(27)/`py_filefmt`(22)/`py_pathutil`(49,W3)/`py_config`(16,W12-1)/`py_pathrule`(25,W12-2)/`py_authz`(20,W12-3·已收口)/`py_llm`(20,W12-4a)。**目的**:增删/收口模块只动各自小文件,不再反复改大文件(解**路径熔断**死结);收口样板见 `tests/webs_py_test.sh`。⚠ 各 gate 各 source 主脚本多次,`py_hd` 最慢(~3min),务必后台跑。坑:①`truncate_output` 读**全局** `TOOL_OUTPUT_MAX_*`;②**`python3 -m` 的 cwd 会遮蔽本包** → 用绝对路径启动器 `wchat_py/_run.py`;③BSD `tail` 不补末行换行;④重定向别把 `"$outf"` 写成 `'$outf'`;⑤`source`/抽函数式闸门须有 `_py_on` 回退桩;⑥谓词 `rc=1` 是业务结果、不回退;⑦`clip_bytes` 返回带尾换行的"流",`$(...)` 要自己剥;⑧parity 会把既有隐 bug 也钉住(`\n\n` 字面两字符);⑨`$'...'` 别套外层双引号;⑩大内容走临时文件/stdin;⑪`jq -r` 回读记得 `-j`。方案见 `docs/migration-to-python.md` |
 | 硬墙判据 Python 路径闸门(**新增·W2b**) | `bash tests/hardwall_py_test.sh` | 2 条,但每条是一次**整表**:A) `HW_PY=1`(真实 `_py_on`/`py_run`,`HW_PY_DIR` 可指包位置)跑 569 向量 → 期望 `569/569`(已迁谓词走 Python,未迁的照旧 bash);B) **负对照/接线证明** —— 把 `wchat_py/hd.py` 的 `mask_readonly` 改成原样返回再跑一遍,期望表**变红**(实测 `560/569`,T3 那 9 条红)。没有 B,A 可能只是"python 路径静默退回 bash"的假绿。⚠ 慢(跑两遍整表),用后台通道 |
 | 网络搜索 Python 路径闸门(**新增·W8·已收口**) | `bash tests/webs_py_test.sh` | 15 条:`web_search_build_body`(mimo/qwen/未知)+ `fetch_error`(000/403/429/4xx/5xx/其它)的**收口后形态** —— 语义锚点 + **函数体内结构锁**(旧 bash `case` 回退确已删、只剩一行 `py_run`)+ **不可用降级**(`WCHAT_PY_WEBS=0 → build_body rc=1`,不静默)。**单列成文件的原因**:主迁移闸门 `tests/py_channel_test.sh` 本会话改动过频,被**路径熔断(F1/F2)**拦写 —— 新模块一律开独立 parity 文件;收口其它模块前需先把主闸门改成数据驱动向量表 |
 | 视觉转述 Python 路径闸门(**W6·已收口**) | `bash tests/vision_py_test.sh` | **25 条**:`vision_build_body`(有/无 system、parts+text 拼接、model/thinking/stream)+ `vision_parse_resp`(字符串/数组/null/缺字段/非法 JSON/非 text 部件)的**收口后形态**——语义锚点 + **函数体内结构锁**(旧 jq 回退确已删)+ **不可用降级**(build_body rc=1 不产半截体、parse_resp 空串)。独立文件;`vision_layer_test.sh`/`vision_e2e.sh` 的沙箱已接 `_py_on`/`py_run` 生产路 |
@@ -1018,6 +1018,21 @@
 > 实测:标题+引导语 **+141 字节**(9 条清单 1617 → 1758,≈+8.7%),换来消除悬空引用;
 > 存盘时 system 从 4962 → 28 字节(技能清单 + 记忆索引都不随历史走)。
 > 变异:把标题换成空串 → 4 条红;把剥离改成 `pass` → 6 条红(两次都复原并核对 sha)。
+
+> **YAML 折叠标量 `>-` 修复**(接入第三方技能包时发现):第三方 `SKILL.md` 主流写法是
+> ```yaml
+> description: >-
+>   第一行…
+>   第二行…
+> ```
+> `>-` 是 YAML 的折叠指示符,**不是描述内容**。我们的续行本来就是一条条 append 上来的,
+> 拼出来正好是折叠后的效果,唯一漏掉的是指示符本身会原样留在 `desc` 开头 ⇒ 注入成
+> `- automator: >- 小程序/小游戏页面自动化:…`(3 字节噪音 + 看着像"转义漏了"的假故障)。
+> 实测微信开发者工具导出的 9 个技能里 **8 个**是这种写法,几乎全中。
+> 修法:`_YAML_BLOCK_IND = ^[>|][-+]?[0-9]?$`,只匹配"整段值就只有指示符"这一种形状
+> (`description: >-foo` 不是合法 YAML,按原文保留,不去猜);指示符单独占一行也摘。
+> **基线**:`py_skill` 27 → **30/30**(+3:指示符不泄漏 / 续行折叠成单行 / 指示符独占一行)。
+> 变异:让该正则永不命中 → 那 3 条全红(实测,复原后复绿)。
 
 ---
 

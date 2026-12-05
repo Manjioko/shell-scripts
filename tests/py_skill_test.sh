@@ -9,10 +9,15 @@ source "$(dirname "${BASH_SOURCE[0]}")/py_prelude.sh" "${1:-wchat_ref}" || exit 
 fnbody() { awk -v f="$1" '$0 ~ "^"f"\\(\\) \\{" {p=1} p {print} p && /^}$/ {exit}' "$SRC"; }
 
 # ---- scan_skills 夹具 ----
-SD="$W/sk"; mkdir -p "$SD/a" "$SD/c" "$SD/d" "$SD/h"
+SD="$W/sk"; mkdir -p "$SD/a" "$SD/c" "$SD/d" "$SD/h" "$SD/f" "$SD/g"
 printf -- '---\nname: alpha\ndescription: first skill\n---\n\nbody\n' > "$SD/a/SKILL.md"
 printf -- '---\nname: gamma\n---\n' > "$SD/c/SKILL.md"                 # 无 description → 跳过
 printf -- '---\ndescription: no name here\n---\n' > "$SD/d/SKILL.md"   # 无 name → 目录名兜底
+# YAML 折叠标量:第三方技能的主流写法(微信开发者工具导出的 9 个里 8 个长这样)。
+# `>-` 是指示符,不是描述内容 —— 漏摘就会注入成 `- folded: >- 第一段…`。
+printf -- '---\nname: folded\ndescription: >-\n  first part\n  second part\n---\n\nbody\n' > "$SD/f/SKILL.md"
+# 同一种写法的变体:指示符自己单独占一行。
+printf -- '---\nname: solo\ndescription:\n  >-\n  solo desc\n---\n\nbody\n' > "$SD/g/SKILL.md"
 mkdir -p "$W/outside"
 printf -- '---\nname: leak\ndescription: leaked skill\n---\n' > "$W/outside/SKILL.md"
 ln -s "$W/outside/SKILL.md" "$SD/h/SKILL.md"                           # 符号链接条目
@@ -32,6 +37,10 @@ echo "=== scan_skills 语义 ==="
 ck "alpha 行在" "$(sc_out 0 '' | grep -c '^- alpha: first skill$')" "1"
 ck "无 name 用目录名兜底" "$(sc_out 0 '' | grep -c '^- d: no name here$')" "1"
 ck "无 description 的被跳过" "$(sc_out 0 '' | grep -c 'gamma')" "0"
+# `>-` 必须被摘掉,且续行要拼进描述(YAML 折叠语义)
+ck "description: >- 指示符不泄漏" "$(sc_out 0 '' | grep -c '>-')" "0"
+ck "> - 续行折叠成单行" "$(sc_out 0 '' | grep -c '^- folded: first part second part$')" "1"
+ck "指示符独占一行也摘掉" "$(sc_out 0 '' | grep -c '^- solo: solo desc$')" "1"
 ck "ext=1 跳过符号链接条目" "$(sc_out 1 '' | grep -c 'leak')" "0"
 ck "ext=0 收录符号链接条目" "$(sc_out 0 '' | grep -c 'leak')" "1"
 
@@ -48,8 +57,8 @@ print(injection('$SD', '30', '200', '$1'), end='')
 pyq() { PYTHONPATH="$RLDIR" python3 -c "$1" 2>/dev/null; }
 
 echo "=== injection 语义(标题/引导语/空目录) ==="
-ck "有标记行且条数正确(ext=0 含软链共 3 条)" \
-   "$(inj 0 | grep -c '^## 可用技能列表(Skills,已列 3 个)$')" "1"
+ck "有标记行且条数正确(ext=0 含软链共 5 条)" \
+   "$(inj 0 | grep -c '^## 可用技能列表(Skills,已列 5 个)$')" "1"
 ck "明说这是摘要不是正文" "$(inj 0 | grep -c '不是正文')" "1"
 ck "引导语点名 read_skill" "$(inj 0 | grep -c 'read_skill')" "1"
 ck "标记行在清单之前" "$(inj 0 | head -1 | grep -c '^## 可用技能列表(Skills')" "1"

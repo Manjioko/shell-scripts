@@ -41,6 +41,24 @@ from .textutil import clip_bytes
 _WS = " \t\r\f\v"
 _WS_RUN = re.compile("[" + _WS + "]+")
 _INDENT = re.compile("[" + _WS + "]")
+
+# YAML 块/折叠标量的**指示符本身**:`>`, `>-`, `>+`, `|`, `|-`, `|2`, `>-2` 之类。
+#
+# 为什么必须专门认它:第三方技能的 `description` 大量写成
+#     description: >-
+#       第一行…
+#       第二行…
+# 这是 YAML 的"折叠成单行"。我们本来就不是完整 YAML 解析器,但续行已经由
+# `elif in_desc and _INDENT.match(line)` 一条条拼进来了 —— 拼出来的**正好**是折叠
+# 后的效果,唯一漏掉的就是 `>-` 这两个字符本身会原样留在 desc 开头。
+# 不摘掉它的后果不是"报错",而是**注入出去一行明显坏掉的东西**:
+#     - automator: >- 小程序/小游戏页面自动化:点击、输入…
+# 3 个字节的噪音 + 一个看着像"转义漏了"的假故障(实测:微信开发者工具导出的
+# 9 个技能里有 8 个是这种写法,几乎全中)。
+#
+# 只匹配"整段值就只有指示符"这一种形状:`description: >-foo` 不是合法 YAML,
+# 按原文保留,不去猜(猜错了会把正常描述吃掉)。
+_YAML_BLOCK_IND = re.compile(r"^[>|][-+]?[0-9]?$")
 _MARK = "\u2026".encode("utf-8")
 
 # 注入段标记。**只写前缀**,不带条数/括号后缀:条数会变(装一个技能就变),
@@ -83,9 +101,15 @@ def _parse_frontmatter(path: str):
             name = line[len("name:"):]
             in_desc = False
         elif line.startswith("description:"):
-            desc = line[len("description:"):]
+            desc = _strip(line[len("description:"):])
+            # `description: >-` —— 指示符不是描述内容,摘掉,续行照旧往下拼。
+            if _YAML_BLOCK_IND.match(desc):
+                desc = ""
             in_desc = True
         elif in_desc and _INDENT.match(line):
+            # 指示符也可能单独占一行(`description:` 换行写 `  >-`),同样摘掉。
+            if not _strip(desc) and _YAML_BLOCK_IND.match(_strip(line)):
+                continue
             desc = desc + " " + line
         else:
             in_desc = False
