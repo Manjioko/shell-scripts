@@ -46,6 +46,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 
@@ -115,6 +116,47 @@ def _frontmatter(path):
 
 
 # ─────────────────────────────────────────────────────────── 来源解析
+_ARCHIVE_EXT = (".zip", ".tar.gz", ".tgz", ".tar")
+# 压缩包直链的下载上限:技能是文本+少量脚本,50MB 已远超合理范围。
+# 不设上限 = 一条命令就能把本机磁盘写满,而且没人在预览前看过里面是什么。
+_ARCHIVE_MAX_BYTES = 50 * 1024 * 1024
+
+
+def _looks_like_archive(s):
+    """URL/路径是否指向压缩包。查询串要剥掉(`x.zip?token=…` 也该认)。"""
+    return s.split("?")[0].split("#")[0].lower().endswith(_ARCHIVE_EXT)
+
+
+def _download_archive(url, tmpdir):
+    """把 http(s) 压缩包下到 tmpdir,返回本地路径。**不执行包内任何东西。**
+
+    为什么要有这条:官方技能以 `https://…/xxx.zip` 发布(微信开发者工具导出的
+    wechatide-skill 就是),而 https 分支原本只认 `host/owner/repo` 形态的 git 仓库
+    —— 客户手上明明拿着能下载的 URL,却没有一条命令能装上。
+    """
+    import urllib.request
+
+    name = os.path.basename(url.split("?")[0]) or "archive.zip"
+    out = os.path.join(tmpdir, name)
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r, open(out, "wb") as f:
+            got = 0
+            while True:
+                chunk = r.read(65536)
+                if not chunk:
+                    break
+                got += len(chunk)
+                if got > _ARCHIVE_MAX_BYTES:
+                    raise SkillError("压缩包超过 %d MB,已中止(先人工确认里面是什么)"
+                                     % (_ARCHIVE_MAX_BYTES // 1048576))
+                f.write(chunk)
+    except SkillError:
+        raise
+    except Exception as e:
+        raise SkillError("下载失败(%s): %s" % (url, e))
+    return out
+
+
 def parse_source(src):
     """把用户给的来源拆成 {kind, url, ref, subdir}。
 
@@ -122,6 +164,7 @@ def parse_source(src):
       owner/repo                      GitHub 短名
       https://host/x/y(.git)          完整 URL
       https://host/x/y/tree/ref/sub   浏览器地址栏直接粘过来的那种
+      https://host/x/y.zip            压缩包直链(官方技能常用这种)
       /本地/目录  ./目录  ~/目录        已 clone 好的
       /本地/x.zip  /本地/x.tar.gz      离线包
     任意形态都可接 `#ref` 或 `#ref:子目录`。
@@ -137,6 +180,11 @@ def parse_source(src):
         else:
             ref = frag
     if s.startswith(("http://", "https://")):
+        # 压缩包直链:官方技能就是这么发的(如微信开发者工具的
+        # https://…/wechatide-skill-0.3.9.zip)。不先认这个,下面的 git 正则
+        # 会把 5 段路径判成"看不懂的仓库地址" —— 客户手上明明有 URL 却装不上。
+        if _looks_like_archive(s):
+            return {"kind": "archive", "url": s, "ref": "", "subdir": subdir}
         m = re.match(r"^(https?://[^/]+/[^/]+/[^/]+?)(?:\.git)?"
                      r"(?:/tree/([^/]+)(/.*)?)?/?$", s)
         if not m:
@@ -189,17 +237,23 @@ def fetch_source(spec, tmpdir):
     if spec["kind"] == "archive":
         dest = os.path.join(tmpdir, "unpacked")
         os.makedirs(dest, exist_ok=True)
+        src_path = spec["url"]
+        how = "本地压缩包"
+        if src_path.lower().startswith(("http://", "https://")):
+            src_path = _download_archive(src_path, tmpdir)
+            how = "压缩包直链"
         try:
-            if spec["url"].lower().endswith(".zip"):
-                with zipfile.ZipFile(spec["url"]) as z:
+            # 分流必须按"是不是 zip",不能按"是不是压缩包" —— .tar.gz 也满足后者,
+            # 会走进 zipfile 报 "File is not a zip file"(本轮自己踩到)。
+            if src_path.split("?")[0].lower().endswith(".zip"):
+                with zipfile.ZipFile(src_path) as z:
                     _safe_extract_zip(z, dest)
             else:
-                import tarfile
-                with tarfile.open(spec["url"]) as t:
+                with tarfile.open(src_path) as t:
                     _safe_extract_tar(t, dest)
         except (OSError, zipfile.BadZipFile, tarfile.TarError) as e:
             raise SkillError("解包失败: %s" % e)
-        return _single_root(dest), {"commit": "", "how": "本地压缩包"}
+        return _single_root(dest), {"commit": "", "how": how}
     # git:浅克隆到临时目录。--depth 1 顺带把"看起来像仓库其实是个大 monorepo"的成本压住
     dest = os.path.join(tmpdir, "repo")
     args = ["clone", "--depth", "1", "--quiet"]
@@ -216,7 +270,15 @@ def fetch_source(spec, tmpdir):
 
 
 def _safe_extract_zip(z, dest):
-    """解压前逐条检查落点,CVE-2007-4559 那类 `../../` 条目必须拒。"""
+    """解压前逐条检查落点,CVE-2007-4559 那类 `../../` 条目必须拒。
+
+    ⚠ `dest` 必须先 realpath:落点检查是拿 `tgt`(已 realpath)与 `dest + os.sep`
+    做前缀比较的。macOS 上 `/var/…` 是 `/private/var/…` 的符号链接,`tempfile.mkdtemp()`
+    给的正是前者 —— 只 realpath 一边,前缀永远比不上,**任何**压缩包都会被判成"越界"。
+    (2026-12 实测:装官方 wechatide-skill 的 zip 时 100% 失败,还因为下面那个
+     `import tarfile` 的坑被掩盖成 UnboundLocalError,看不到真实原因。)
+    """
+    dest = os.path.realpath(dest)
     for n in z.namelist():
         tgt = os.path.realpath(os.path.join(dest, n))
         if not (tgt == dest or tgt.startswith(dest + os.sep)):
@@ -225,6 +287,8 @@ def _safe_extract_zip(z, dest):
 
 
 def _safe_extract_tar(t, dest):
+    """同 zip:先 realpath 再比前缀,否则 macOS 上恒判越界。"""
+    dest = os.path.realpath(dest)
     for m in t.getmembers():
         tgt = os.path.realpath(os.path.join(dest, m.name))
         if not (tgt == dest or tgt.startswith(dest + os.sep)):

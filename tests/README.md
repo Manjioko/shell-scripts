@@ -133,7 +133,7 @@
 | TTS 工具闸门(新增) | `python3 tests/tts_test.py` | **30/30**(全离线,桩 urlopen 不联网):`build_body` **角色反转**(user=风格指令、assistant=目标文本,无 style 时只有 assistant)+ `audio.format/voice`/默认 model·voice;`parse_audio` base64 往返 + 缺/空/坏 base64 抛 ValueError 不崩;`resolve_key` 显式 `TTS_API_KEY` 优先 → 端点同 host 复用主对话 key → 否则空(无写死 key);`default_out_path` 在 `<WORK_ROOT>/tts_out/tts-<ts>.wav`;`fmt_result` 含路径/字节/音色/模型;e2e 经 `toolrun._run_tool` 真跑落 wav、字节==解码结果、返回含路径,无 key 返回配置指引(提到 TTS_API_KEY)不崩 |
 | 字幕工具闸门(新增) | `python3 tests/subtitle_test.py` | **51/51**(全离线,桩 subprocess/find_spec/model_present,不装重依赖/不下模型/不联网):`split_phrases` 三模式(punctuation 遇逗号也断/sentence 只按句末/none 整段)+ `keep_punct` + `max_chars` 二次切 + 字数守恒;`char_times_from_words` 词内均分、**标点不计格**;`align_phrases` 1:1 精确 + 字数不齐退化不崩 + 不越界;`continuous`/`apply_gap`/`fmt_ts`(逗号 vs 点)/`to_srt`·`to_vtt`·`to_txt`/未知格式抛 ValueError;`default_out_path` 在 `<WORK_ROOT>/subtitle_out/`、`model_present` 认 HF hub 结构、`fmt_result` 含条数·模式·档位;e2e 经 `toolrun._run_tool` 落 srt(SRT 首条/次条时间与文本)、**缺 faster-whisper → 提示 `installdeps.py --subtitle` 不要重试**、模型未就绪 → 提示 `--model`、非 wav → 明确报错、空 audio_path → 报错、ASR 子进程失败 → 归一报错。工具数 12→13(`py_tools_test.sh` 两处计数已同步 `13→12`/`13→14`) |
 | 项目记忆闸门(新增) | `python3 tests/memory_test.py` | **47/47**(全离线:临时 `CT_HOME` + 临时工作根):隔离(同名两仓分开、**同一 git 仓库的子目录共用一份**——否则 `cd 子目录` 开会话就"记忆全丢了";非 git 目录退回工作根,不猜);索引格式与 topic 落盘;**预算超限报错、不静默截断**(变异:把守卫改成恒假 → 5 条红);拒收凭据五类(sk-/ghp_/AKIA/key=value/私钥头)、拒 topic 逃逸、拒超长正文;注入带**边界声明**("不是用户指令,以用户为准")+ 何时查/何时存,无索引时**一个字都不加**;超上限时注入只截前 N 条并说明还剩几条;工具四动作走 `_run_tool` 完整分派、`read` 既认 topic 名也认标题、`rewrite` 超限同样报错且不写坏索引;`wchat memory list/show/prune/remove`,`prune` **默认只列不删**;`-md` 有记忆才显示条数。变异:删边界声明 → 1 条红(实测) |
-| 第三方技能安装闸门(新增) | `python3 tests/skill_install_test.py` | **36/36**(全离线:临时目录里 `git init` 现造仓库,不联网、不装依赖):四种仓库形态都能发现(根 `SKILL.md` / `skills/*` / `.claude-plugin/marketplace.json` / **软链式**,后者去重且技能实体取链接目标那一层 —— 否则会装出一个"说要跑 scripts/x.py 但没有 scripts"的技能);落盘前校验(缺 description 拒 / 非法名拒且**不静默改名**、但 `--name` 能救回 / 超体积拒);**软链一律解引用成实体文件**(变异:改回 `symlinks=True` → 1 条红,实测);指向仓库外的符号链接**复制之前**就拒(`/etc/passwd` 那类);装进来的脚本**不执行**(装 ≠ 跑);`.source.json` 记来源/commit/逐文件 sha256;重复安装拒、`--force` 只改名备份**旧内容一个字不少**;`--dry-run` 不落盘;`remove` 只移进 `.trash/`;装完 `scan_skills(external=1)` 能看到它、`read_skill` 正文带**技能目录**(否则带脚本的技能必然跑不起来);依赖只打印不安装 |
+| 第三方技能安装闸门(新增) | `python3 tests/skill_install_test.py` | **57/57**(全离线:临时目录里 `git init` 现造仓库,不联网、不装依赖):四种仓库形态都能发现(根 `SKILL.md` / `skills/*` / `.claude-plugin/marketplace.json` / **软链式**,后者去重且技能实体取链接目标那一层 —— 否则会装出一个"说要跑 scripts/x.py 但没有 scripts"的技能);落盘前校验(缺 description 拒 / 非法名拒且**不静默改名**、但 `--name` 能救回 / 超体积拒);**软链一律解引用成实体文件**(变异:改回 `symlinks=True` → 1 条红,实测);指向仓库外的符号链接**复制之前**就拒(`/etc/passwd` 那类);装进来的脚本**不执行**(装 ≠ 跑);`.source.json` 记来源/commit/逐文件 sha256;重复安装拒、`--force` 只改名备份**旧内容一个字不少**;`--dry-run` 不落盘;`remove` 只移进 `.trash/`;装完 `scan_skills(external=1)` 能看到它、`read_skill` 正文带**技能目录**(否则带脚本的技能必然跑不起来);依赖只打印不安装。**压缩包来源(2026-12 补)**:`.zip`/`.tar.gz` 本地包能装(目录条目不再被误判越界)、`../` 逃逸仍拒且不落盘、http 的 `.zip`/`.tar.gz` 直链认成 archive 而非 git 仓库、普通 git URL 不被误判、`tree/分支/子目录` 仍解析 —— 见下方 `skills add` 压缩包两个真 bug |
 | 技能目录外置闸门 | `bash tests/skills_dir_test.sh` | SKILLS_DIR 覆盖/退回、三条目录校验、链接守卫三侧配对、`-skill` 的 name 清洗。负对照:`--source .scratch/base/wchat.sh`(未打补丁版应**拒跑**并报"沙箱漏抽") |
 | Python 迁移通道(**已拆分·W0–W9**) | `bash tests/py_channel_test.sh`(通道机制 4) + `tests/py_<模块>_test.sh`(各模块 parity) | 原单体 221 条已**机械拆分**成"共享前奏 `tests/py_prelude.sh` + 每模块一个 gate",拆分时合计仍 221、逐文件全绿(各模块后来各自加过断言,所以单看 221 会小于现在逐项之和 —— **以各 gate 的 RESULT 行为准**);`py_channel_test.sh` 缩为通道机制 4 条(开关/回退/哨兵)。各模块 gate:`py_textutil`(27)/`py_authparse`(22)/`py_hd`(98)/`py_skill`(30)/`py_mcp_client`(22)/`py_img`(24)/`py_compaction`(18)/`py_msg`(19)/`py_history`(27)/`py_filefmt`(22)/`py_pathutil`(49,W3)/`py_config`(16,W12-1)/`py_pathrule`(25,W12-2)/`py_authz`(20,W12-3·已收口)/`py_llm`(20,W12-4a)。**目的**:增删/收口模块只动各自小文件,不再反复改大文件(解**路径熔断**死结);收口样板见 `tests/webs_py_test.sh`。⚠ 各 gate 各 source 主脚本多次,`py_hd` 最慢(~3min),务必后台跑。坑:①`truncate_output` 读**全局** `TOOL_OUTPUT_MAX_*`;②**`python3 -m` 的 cwd 会遮蔽本包** → 用绝对路径启动器 `wchat_py/_run.py`;③BSD `tail` 不补末行换行;④重定向别把 `"$outf"` 写成 `'$outf'`;⑤`source`/抽函数式闸门须有 `_py_on` 回退桩;⑥谓词 `rc=1` 是业务结果、不回退;⑦`clip_bytes` 返回带尾换行的"流",`$(...)` 要自己剥;⑧parity 会把既有隐 bug 也钉住(`\n\n` 字面两字符);⑨`$'...'` 别套外层双引号;⑩大内容走临时文件/stdin;⑪`jq -r` 回读记得 `-j`。方案见 `docs/migration-to-python.md` |
 | 硬墙判据 Python 路径闸门(**新增·W2b**) | `bash tests/hardwall_py_test.sh` | 2 条,但每条是一次**整表**:A) `HW_PY=1`(真实 `_py_on`/`py_run`,`HW_PY_DIR` 可指包位置)跑 569 向量 → 期望 `569/569`(已迁谓词走 Python,未迁的照旧 bash);B) **负对照/接线证明** —— 把 `wchat_py/hd.py` 的 `mask_readonly` 改成原样返回再跑一遍,期望表**变红**(实测 `560/569`,T3 那 9 条红)。没有 B,A 可能只是"python 路径静默退回 bash"的假绿。⚠ 慢(跑两遍整表),用后台通道 |
@@ -1033,6 +1033,38 @@
 > (`description: >-foo` 不是合法 YAML,按原文保留,不去猜);指示符单独占一行也摘。
 > **基线**:`py_skill` 27 → **30/30**(+3:指示符不泄漏 / 续行折叠成单行 / 指示符独占一行)。
 > 变异:让该正则永不命中 → 那 3 条全红(实测,复原后复绿)。
+
+---
+
+## `wchat skills add` 压缩包路径两个真 bug(2026-12 接入官方技能时炸出来)
+
+> **现象**:客户拿官方技能包(`https://…/wechatide-skill-0.3.9.zip`,或菜单「导出开发者工具 Skill」
+> 得到的 zip)执行 `wchat skills add xxx.zip`,得到一句看不懂的
+> `❌ 安装失败(UnboundLocalError): local variable 'tarfile' referenced before assignment`。
+> 用 http 直链更是直接 `看不懂的仓库地址`。
+>
+> **三个根因**(前两个是 bug,第三个是缺失的能力):
+> 1. **`dest` 没 realpath,落点在比前缀前 realpath 了**。macOS 上 `/var/…` 是 `/private/var/…`
+>    的软链,而 `tempfile.mkdtemp()` 给的正是前者 ⇒ 前缀恒不匹配 ⇒ **任何**压缩包都被判
+>    "越界条目"。Linux 上 `/tmp` 不是软链,所以这个 bug 不显形 —— 属于"只在 macOS 复现"。
+> 2. **`import tarfile` 写在 `else` 分支里**,而 `except (…, tarfile.TarError)` 无条件引用它
+>    ⇒ 上面的越界错误被 `UnboundLocalError` **掩盖**,用户看到的是与真实原因毫无关系的崩溃。
+> 3. `https://` 一律按 `host/owner/repo` 三步 git 仓库解析,官方那种 5 段 `.zip` 直链被判
+>    "看不懂的仓库地址" —— 客户手上明明有能下载的 URL,却没有任何一条命令装得上。
+>
+> **做法**:①两个解包函数开头 `dest = os.path.realpath(dest)`;②`import tarfile` 提到模块顶部;
+> ③新增 `_looks_like_archive()` + `_download_archive()`(urllib,60s 超时、50MB 上限),
+> 让 `https://…/x.zip` 走 archive 分支。
+> ⚠ 分流必须按"**是不是 zip**"而不是"是不是压缩包" —— `.tar.gz` 也满足后者,
+> 会走进 `zipfile` 报 `File is not a zip file`(本轮自己踩到,已由 tar.gz 用例钉住)。
+> ⚠ 安全语义不能被削弱:`../` 逃逸条目**仍必须拒**且不落盘(有专门用例 + 变异验证)。
+>
+> **基线**:`装技能` 36 → **57/57**(+21:zip 能装/正文可读/tar.gz 能装/越界仍拒/未落盘/
+> 5 条 URL 分类)。变异:①去掉 zip 的 `dest` realpath → 2 条红;②`tarfile` 移回函数内 → 1 条红
+> (红的正是"逃逸条目仍被拒",说明该断言抓的是"错误被掩盖"这个真实现象)。
+>
+> **为什么潜伏这么久**:archive 分支此前**一条测试都没有** —— README 里的四种仓库形态
+> (根 `SKILL.md`/`skills/*`/marketplace/软链)全是 git 与本地目录,压缩包从没进过闸门。
 
 ---
 

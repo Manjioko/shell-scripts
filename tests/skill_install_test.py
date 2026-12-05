@@ -325,6 +325,70 @@ for nm in ("x1", "x2"):
 rc, out = run(["add", r_badsel, "--all", "--yes"])
 ck("选中的全部不合格 → rc≠0 且指出原因", rc != 0 and "未通过校验" in out, out[-200:])
 
+# ---- 压缩包来源(.zip / .tar.gz) --------------------------------------------
+# 这组是补的真回归:archive 分支此前**一条测试都没有**,于是两个 bug 一直潜伏
+# (2026-12 装官方 wechatide-skill 的 zip 时炸出来):
+#   · `dest` 没 realpath,而落点做了 realpath —— macOS 上 /var→/private/var,
+#     前缀恒不匹配 ⇒ **任何**压缩包都被判"越界";
+#   · `import tarfile` 写在 else 分支,except 求值时未定义 ⇒ 真实错误被
+#     UnboundLocalError 掩盖,用户看到的是看不懂的崩溃。
+import zipfile as _zf
+import tarfile as _tf
+
+def _mk_zip(path, entries):
+    """entries = [(arcname, bytes)];以 `/` 结尾的当作目录条目。"""
+    with _zf.ZipFile(path, "w") as z:
+        for name, data in entries:
+            z.writestr(name, data)
+
+_z = os.path.join(W, "src.zip")
+_mk_zip(_z, [
+    ("pkg/", b""),                                    # ← 目录条目(曾经必被判越界)
+    ("pkg/skills/", b""),
+    ("pkg/skills/zipped/", b""),
+    ("pkg/skills/zipped/SKILL.md",
+     b"---\nname: zipped\ndescription: from a zip\n---\n\nbody\n"),
+])
+rc, out = run(["add", _z, "--all", "--yes"])
+ck("zip 来源能装(目录条目不再被误判越界)", rc == 0 and "zipped" in out, out[-300:])
+ck("zip 装进来的正文可读",
+   os.path.isfile(os.path.join(SKILLS, "zipped", "SKILL.md")), "missing")
+
+# tar.gz 同一条路(且验证 tarfile 已在模块级 import,不再 UnboundLocalError)
+_tg = os.path.join(W, "src.tar.gz")
+_src = os.path.join(W, "tarsrc")
+os.makedirs(os.path.join(_src, "pkg", "skills", "tarred"), exist_ok=True)
+open(os.path.join(_src, "pkg", "skills", "tarred", "SKILL.md"), "w").write(
+    "---\nname: tarred\ndescription: from a tarball\n---\n\nbody\n")
+with _tf.open(_tg, "w:gz") as t:
+    t.add(_src, arcname=".")
+rc, out = run(["add", _tg, "--all", "--yes"])
+ck("tar.gz 来源能装", rc == 0 and "tarred" in out, out[-300:])
+
+# 安全语义不能被这次修复削弱:`../../` 逃逸条目仍必须拒
+_bad = os.path.join(W, "evil.zip")
+_mk_zip(_bad, [("../escape/SKILL.md",
+                b"---\nname: evil\ndescription: should be rejected\n---\n")])
+rc, out = run(["add", _bad, "--all", "--yes"])
+ck("zip 里的 ../ 逃逸条目仍被拒", rc != 0 and ("越界" in out or "逃逸" in out), out[-300:])
+ck("被拒的逃逸技能没有落盘",
+   not os.path.isdir(os.path.join(SKILLS, "evil")), "evil exists!")
+
+# 压缩包**直链**:官方技能就是 https://…/xxx.zip 这么发的。
+# 只测分类,不联网(离线闸门):确认 URL 被认成 archive 而不是"看不懂的仓库地址"。
+from wchat_py.skillinstall import parse_source
+ck("http 的 .zip 直链认成 archive(不是 git)",
+   parse_source("https://h.example.com/a/b/c/skill-1.0.zip")["kind"] == "archive", "wrong kind")
+ck("带查询串的 .zip 也认",
+   parse_source("https://h.example.com/x.zip?token=abc")["kind"] == "archive", "wrong kind")
+ck("http 的 .tar.gz 直链认",
+   parse_source("https://h.example.com/x.tar.gz")["kind"] == "archive", "wrong kind")
+# 不能因此把普通 git 仓库误判成压缩包
+ck("普通 https git 仓库仍是 git",
+   parse_source("https://github.com/octo/repo")["kind"] == "git", "wrong kind")
+ck("带 tree 子目录仍解析出 subdir",
+   parse_source("https://github.com/octo/repo/tree/main/sub")["subdir"] == "sub", "wrong subdir")
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 shutil.rmtree(W, ignore_errors=True)
 sys.exit(0 if F == 0 else 1)
