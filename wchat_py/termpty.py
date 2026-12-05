@@ -73,7 +73,15 @@ def install_signal_cleanup(extra=None):
 
 
 def pty_run(argv, timeout=20.0, win=10, head_n=50, buf_size=300, poll=0.1,
-            handle_sigint=True, env=None):
+            handle_sigint=True, env=None, should_cancel=None):
+    """跑一条前台命令,返回 (display, full, rc, timed_out, intr)。
+
+    `should_cancel`:可选回调,返回真表示"用户要求中断"。**必须用它**,不能只靠信号:
+    TUI 把一轮 turn 放 worker 线程,`signal.signal` 在 worker 里装不了(抛 ValueError),
+    于是 `handle_sigint` 只能静默降级为"不接管 SIGINT";而 TUI 的 Ctrl+C 是 Textual 的
+    按键、根本不产生 SIGINT。两头都不通 ⇒ 用户连按 Ctrl+C 也杀不掉前台命令,只能干等
+    到超时(实测:倒计时还剩 191 秒时用户放弃等待)。所以取消必须靠**轮询标志**,与信号并行。
+    """
     state = {"int": 0}
     proc = {"p": None}
     old_handler = None
@@ -138,6 +146,20 @@ def pty_run(argv, timeout=20.0, win=10, head_n=50, buf_size=300, poll=0.1,
         while True:
             if state["int"] >= 2:          # 第二次 Ctrl+C：放弃本轮
                 break
+            # 用户取消(TUI 的 Ctrl+C 走这条,不产生 SIGINT)。先 SIGTERM 让它有机会
+            # 收尾(bash 会把信号转给子进程),再 break —— 剩下的交给下面 finally 兜底 SIGKILL。
+            if should_cancel is not None:
+                try:
+                    _want_cancel = bool(should_cancel())
+                except Exception:
+                    _want_cancel = False
+                if _want_cancel:
+                    state["int"] += 1      # 复用"被打断"语义:上层据此显示"已中断"
+                    try:
+                        os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+                    except OSError:
+                        pass
+                    break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 timed_out = True
@@ -156,6 +178,14 @@ def pty_run(argv, timeout=20.0, win=10, head_n=50, buf_size=300, poll=0.1,
                 chunks.append(data)
     finally:
         if timed_out and state["int"] == 0:
+            try:
+                os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+            except OSError:
+                pass
+        elif state["int"] > 0:
+            # 被用户中断(信号或取消标志):赶紧收掉整个进程组。
+            # 不这么做就只能靠下面 `p.wait(timeout=3)` 超时兜底,多等 3 秒才真正停下 ——
+            # 用户已经按了 Ctrl+C,再让他盯着倒计时走三秒是不能接受的。
             try:
                 os.killpg(os.getpgid(p.pid), signal.SIGKILL)
             except OSError:

@@ -1013,6 +1013,13 @@ def _run_tool(name, args_json):
             _status("后台启动 PID %s · 日志 %s" % (_p.pid, _log))
             return _msg
         from wchat_py.termpty import pty_run, install_signal_cleanup
+        # 用户取消通道(TUI 的 Ctrl+C 只置这个标志,不产生 SIGINT)。
+        # 拿不到就退化为 None = 行为与修复前一致,不会因此报错。
+        try:
+            from wchat_py import cancel as _cancel_mod
+            _user_cancelled = _cancel_mod.cancelled
+        except Exception:
+            _user_cancelled = None
         # 跑命令前装上"被 kill 也要收掉前台进程组"的处理器(幂等)。
         # 为什么必须在这里装而不是启动时装:它的唯一职责是防前台命令变孤儿,
         # 没有前台命令时改变进程退出语义没有好处。MCP 的清理作为 extra 串进来,
@@ -1040,7 +1047,7 @@ def _run_tool(name, args_json):
                         GIT_TERMINAL_PROMPT="0")
         _disp, _full, _rc, _to, _intr = pty_run(
             ["bash", "-c", cmd], timeout=_timeout, win=int(os.environ.get("WIN", "10")),
-            env=_run_env)
+            env=_run_env, should_cancel=_user_cancelled)
         # 输出按**窗口**上屏(多行):`pty_run` 的 `_disp` 就是 `WIN`(默认 10)行的尾部窗口,
         # 这是 master `run_with_window` 的原始行为,也是用户明确要保留的"流箱显示多行"。
         # 曾经改成"只显示首行" —— 那反而更差:看不到报错行在哪、`git status` 这类
