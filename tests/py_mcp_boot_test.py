@@ -21,6 +21,13 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from wchat_py import mcp_bridge as mb
+from wchat_py import cancel as _cxl          # noqa: E402  第16组用
+# 第16组必须用**真** _run:前面若干组把 mb._run 打桩成 lambda(argv, timeout=None),
+# 那既没有 cancelable 参数、也不会真起进程。这里在打桩发生之前先存一份原件。
+_REAL_RUN = mb._run
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
@@ -446,14 +453,15 @@ print("=== 14. 子进程 cwd 必须固定(否则每换一个项目目录就多�
 # "一次冲突后雪崩"不成立。固定 cwd 后 4 个目录 → 恒为 1 个实例、全部成功。
 _, out, _ = py("""
 cap = {}
-class _R:
-    stdout = '{"servers":[],"counts":{}}'
-    stderr = ''
+class _FakePopen:
     returncode = 0
-def fake_run(argv, **kw):
-    cap.update(kw)
-    return _R()
-mb.subprocess.run = fake_run
+    def __init__(self, argv, **kw):
+        cap.update(kw)
+    def communicate(self, timeout=None):
+        return '{"servers":[],"counts":{}}', ''
+    def kill(self):
+        pass
+mb.subprocess.Popen = _FakePopen
 root = mb._mcp_root()
 mb.list_json()
 cwd1 = cap.get("cwd")
@@ -484,14 +492,15 @@ def boom(p, *a, **k):
 os.makedirs = boom
 print("ROOT=", mb._mcp_root())
 cap = {}
-class _R:
-    stdout = '{"servers":[],"counts":{}}'
-    stderr = ''
+class _FakePopen:
     returncode = 0
-def fake_run(argv, **kw):
-    cap.update(kw)
-    return _R()
-mb.subprocess.run = fake_run
+    def __init__(self, argv, **kw):
+        cap.update(kw)
+    def communicate(self, timeout=None):
+        return '{"servers":[],"counts":{}}', ''
+    def kill(self):
+        pass
+mb.subprocess.Popen = _FakePopen
 mb.list_json()
 print("NO_CWD=", "cwd" not in cap)
 print("STILL_RAN=", "env" in cap)
@@ -781,6 +790,88 @@ ck("单次直通有上限(MCP_IMAGES_MAX)", "D_REFS= 2" in out, out.strip()[:400
 ck("下游展开成 image_url + text 两级部件(与 read_image 同路)",
    "E_TYPES= image_url,text" in out, out.strip()[:400])
 ck("展开后不留 [[IMGREF]] 标记", "E_NO_MARKER= True" in out, out.strip()[:400])
+
+print("=== 16. 用户中断:Ctrl+C 必须能停下 MCP 调用 ===")
+# 2026-12 用户实报:操作模拟器时连按 Ctrl+C 无反应,只能干等到超时。
+# 根因与前台 shell 那次同源 —— TUI 把 turn 放 worker 线程(装不了 SIGINT),而 Textual 的
+# Ctrl+C 只置 cancel 标志。旧 `_run` 用 subprocess.run(timeout=),中途没有任何回调点,
+# 于是标志没人看,一直挂到 timeout。改成 Popen + 每 0.1s communicate 轮询。
+# 这里全部离线:用 /bin/sh 造一条慢命令,不碰 npx 与 daemon。
+import threading as _th
+import time as _tm
+
+
+def _mcp_in_worker(argv, timeout, cancelable=True):
+    box = {}
+
+    def _w():
+        t0 = _tm.monotonic()
+        box["out"], box["err"] = _REAL_RUN(argv, timeout=timeout, cancelable=cancelable)
+        box["dt"] = _tm.monotonic() - t0
+
+    t = _th.Thread(target=_w, daemon=True)
+    t.start()
+    return t, box
+
+
+# 16a. 取消生效:置标志后必须很快返回,且明确"结果未知、严禁重发"
+_cxl.clear()
+_t, _box = _mcp_in_worker(["/bin/sh", "-c", "echo MCPCXL_LIVE; sleep 60"], 120)
+_tm.sleep(1.0)
+_cxl.request()
+_t.join(timeout=8)
+_stopped = not _t.is_alive()
+_cxl.clear()
+ck("置标志后 MCP 调用被中断(不再挂到超时)", _stopped is True, "alive=%r" % _t.is_alive())
+ck("中断后 1s 内返回", _box.get("dt", 99) < 1.5, "%.2fs" % _box.get("dt", -1))
+ck("中断时 out 为 None(调用方据此走失败分支)", _box.get("out") is None, repr(_box.get("out"))[:60])
+ck("中断文案明说「严禁原样重发」(否则模型会把写操作再打一遍)",
+   "严禁原样重发" in (_box.get("err") or ""), (_box.get("err") or "")[:120])
+ck("中断文案明说这是用户中断(不是超时)", "用户中断" in (_box.get("err") or ""),
+   (_box.get("err") or "")[:120])
+
+# 16b. 没置标志时必须正常跑完(不能"一改就永远取消")
+_cxl.clear()
+_t2, _box2 = _mcp_in_worker(["/bin/sh", "-c", "echo OK_FINISHED"], 30)
+_t2.join(timeout=15)
+ck("未置标志时正常跑完并拿到输出",
+   "OK_FINISHED" in (_box2.get("out") or ""), repr(_box2.get("out"))[:80])
+
+# 16c. cancelable=False(收尾类调用)不受取消影响
+_cxl.clear()
+_t3, _box3 = _mcp_in_worker(["/bin/sh", "-c", "sleep 2; echo DONE_ANYWAY"], 30,
+                            cancelable=False)
+_tm.sleep(0.6)
+_cxl.request()
+_t3.join(timeout=15)
+_cxl.clear()
+ck("cancelable=False 时不被取消(daemon stop 那类打到一半更糟)",
+   "DONE_ANYWAY" in (_box3.get("out") or ""), repr(_box3.get("out"))[:80])
+
+# 16d. 取不到取消通道时降级为"不可中断",绝不能因此抛异常
+_, out, _ = py("""
+import builtins
+real_import = builtins.__import__
+def fake_import(name, *a, **k):
+    if name == "wchat_py.cancel" or (a and a[2] and "cancel" in (a[2] or ())):
+        raise ImportError("blocked")
+    return real_import(name, *a, **k)
+builtins.__import__ = fake_import
+print("CANCELLED=", mb._user_cancelled())
+""")
+ck("拿不到取消通道时返回 False(不抛异常、退化为不可中断)",
+   "CANCELLED= False" in out, out.strip()[:200])
+
+# 16e. 超时语义与文案必须原样保留(别被这次改动带坏)
+_t4, _box4 = _mcp_in_worker(["/bin/sh", "-c", "sleep 10"], 1)
+_t4.join(timeout=15)
+ck("超时仍然报「未在 Ns 内返回」", "未在 1s 内返回" in (_box4.get("err") or ""),
+   (_box4.get("err") or "")[:120])
+ck("超时文案仍含「严禁原样重发」", "严禁原样重发" in (_box4.get("err") or ""),
+   (_box4.get("err") or "")[:120])
+ck("超时与中断是两句不同的话(别混成一种)",
+   (_box4.get("err") or "") != "用户中断了本次 MCP 调用",
+   (_box4.get("err") or "")[:80])
 
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)

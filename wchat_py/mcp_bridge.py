@@ -12,10 +12,23 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 
 PKG = os.environ.get("MCP_PKG", "mcporter@0.14.1")
 LAUNCHER = os.environ.get("MCP_LAUNCHER", "npx")
 SOCK_PATH = os.path.expanduser("~/.mcporter/daemon/user.sock")
+
+
+def _user_cancelled():
+    """用户是否要求中断本轮(TUI 的 Ctrl+C 只置这个标志,不产生 SIGINT)。
+
+    拿不到取消通道就返回 False —— 退化为"不可中断"(与修复前行为一致),绝不因此报错。
+    """
+    try:
+        from wchat_py import cancel as _c
+        return bool(_c.cancelled())
+    except Exception:
+        return False
 
 
 def sock_path():
@@ -59,7 +72,10 @@ def sock_state():
 
 
 def daemon_stop(timeout=20):
-    out, err = _run([LAUNCHER, "-y", PKG, "daemon", "stop"], timeout=timeout)
+    # 收尾类调用:**不允许**被取消。停 daemon 打到一半被打断,留下的状态比停完更糟
+    # (socket 还在、连接半开),而它自身很快(十几秒内必回)。
+    out, err = _run([LAUNCHER, "-y", PKG, "daemon", "stop"], timeout=timeout,
+                    cancelable=False)
     return out is not None
 
 ROUTE_HINT = (
@@ -297,24 +313,78 @@ def _mcp_root():
         return None      # 建不出来就不固定,退回旧行为(不阻塞使用)
 
 
-def _run(argv, timeout=60):
+def _run(argv, timeout=60, cancelable=True):
+    """跑一条 mcporter 命令,返回 (stdout, err)。err 为 None 表示正常。
+
+    **为什么要自己管 Popen 而不用 subprocess.run**:`run(..., timeout=)` 是一次性阻塞的,
+    中途没有任何回调点 —— TUI 里用户按 Ctrl+C(只置 cancel 标志、且 worker 线程装不了
+    SIGINT 处理器)时,这条调用会一直挂到 timeout 才返回。实测:操作模拟器时用户连按
+    Ctrl+C 无反应,只能干等到超时,与前台 shell 那次是**同一个根因**(2026-12)。
+    改成 Popen + 每 0.1s 一次 `communicate(timeout=...)` 轮询,就能在间隙里查取消标志。
+    (`communicate` 可重复调用且不丢已累积输出 —— 实现前实测过 8 次轮询拿到 "A\nB\n"。)
+
+    `cancelable=False` 用于收尾类调用(如 daemon stop):那种请求打断了反而更麻烦。
+
+    ⚠ **只杀我们自己这条 CLI,不碰 daemon**:daemon 是全机共享的(见文件头"座位是假保护"),
+    杀掉它会影响别的会话。所以用 `start_new_session=True` 让 npx/node 自成进程组,
+    取消/超时时 `killpg` 这一组,daemon 侧不受影响。
+    """
     try:
-        kw = {"capture_output": True, "text": True, "timeout": timeout,
-              "env": _child_env()}
+        kw = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True,
+              "env": _child_env(), "start_new_session": True}
         _r = _mcp_root()
         if _r:
             kw["cwd"] = _r
-        p = subprocess.run(argv, **kw)
+        p = subprocess.Popen(argv, **kw)
     except FileNotFoundError:
         return None, "找不到启动器 %s" % argv[0]
-    except subprocess.TimeoutExpired:
-        # 必须说清"没返回"与"没做"是两件事:超时只杀了 npx 这个直接子进程,
-        # daemon 是独立进程、会继续把依赖装完。实测:16:11 那次超时后,daemon 在
-        # 16:12-16:14 把 uvx 的 wheel 下完了,下一次启动直接复用 —— 用户看到的是
-        # "第二次突然就好了",而没人知道第一次其实干了一半活。
-        return None, ("mcporter 未在 %ss 内返回(结果未知,严禁原样重发;"
-                      "daemon 侧的安装/连接可能仍在继续)" % timeout)
-    return p.stdout, (p.stderr if p.returncode != 0 else None)
+    except OSError as e:
+        return None, "启动 %s 失败: %s" % (argv[0], e)
+
+    def _kill_group():
+        try:
+            os.killpg(os.getpgid(p.pid), 9)
+        except OSError:
+            try:
+                p.kill()
+            except Exception:
+                pass
+
+    def _drain():
+        """把已产生的输出收干净(进程已被杀,communicate 会立刻返回)。"""
+        try:
+            return p.communicate(timeout=2)
+        except Exception:
+            return "", ""
+
+    deadline = time.monotonic() + timeout
+    while True:
+        remain = deadline - time.monotonic()
+        if remain <= 0:
+            _kill_group()
+            out, errout = _drain()
+            # 必须说清"没返回"与"没做"是两件事:超时只杀了 npx 这个直接子进程,
+            # daemon 是独立进程、会继续把依赖装完。实测:16:11 那次超时后,daemon 在
+            # 16:12-16:14 把 uvx 的 wheel 下完了,下一次启动直接复用 —— 用户看到的是
+            # "第二次突然就好了",而没人知道第一次其实干了一半活。
+            return None, ("mcporter 未在 %ss 内返回(结果未知,严禁原样重发;"
+                          "daemon 侧的安装/连接可能仍在继续)" % timeout)
+        try:
+            out, errout = p.communicate(timeout=min(0.1, remain))
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        except (OSError, ValueError):
+            break
+        if cancelable and _user_cancelled():
+            _kill_group()
+            out, errout = _drain()
+            # 语义与超时一致:我们只杀了 CLI,daemon 侧那条请求可能仍在跑 ⇒ 结果未知。
+            # 明说"用户中断"并禁止重发,否则模型会把同一个写操作再打一遍。
+            return None, ("用户中断了本次 MCP 调用(结果未知,严禁原样重发;"
+                          "daemon 侧可能仍在执行,需要时先用只读工具确认现状)")
+    return (out or ""), ((errout or "") if p.returncode != 0 else None)
+
 
 
 LAST_COUNTS = {}
