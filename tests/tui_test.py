@@ -2447,5 +2447,214 @@ except Exception as _e:
     ck("27 预览搜索检查无异常", False, repr(_e))
 
 
+# ─────────────────────────── 28) 底部状态行(厂商 / model / 思考 / token) ──
+async def _foot_check():
+    import tempfile as _tf
+    from wchat_py import setup as _setup
+    from wchat_py import repl as _repl
+    from wchat_py.session import Session as _Session
+
+    tmp = os.path.realpath(_tf.mkdtemp(prefix="wchat_foot_"))
+    cfgp = os.path.join(tmp, "config")
+    # 两组:deepseek 生效,qwen 整组注释(切换 = 注释互换)。格式与 ctmodel 一致。
+    with open(cfgp, "w", encoding="utf-8") as f:
+        f.write("\n".join([
+            '# 模型切换用 wchat model',
+            'BASE_URL="https://api.deepseek.com/chat/completions" # @model deepseek',
+            'WCHAT_API_KEY="sk-ds" # @model deepseek',
+            'FLASH_MODEL="deepseek-flash" # @model deepseek',
+            'PRO_MODEL="deepseek-pro" # @model deepseek',
+            '# BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions" # @model qwen',
+            '# WCHAT_API_KEY="sk-qw" # @model qwen',
+            '# FLASH_MODEL="qwen-flash" # @model qwen',
+            '# PRO_MODEL="qwen-plus" # @model qwen',
+            '']))
+    os.chmod(cfgp, 0o600)
+
+    saved = {k: os.environ.get(k) for k in
+             ("CT_HOME", "BASE_URL", "WCHAT_API_KEY", "API_KEY", "FLASH_MODEL", "PRO_MODEL",
+              "WCHAT_MODEL", "WCHAT_THINKING", "TOKEN_THRESHOLD", "WCHAT_LAST_PROMPT_TOKENS",
+              "WEB_SEARCH_PROVIDER", "WCHAT_TF")}
+    try:
+        os.environ["CT_HOME"] = tmp
+        os.environ.pop("WCHAT_NO_SETUP", None)
+        for k in ("BASE_URL", "WCHAT_API_KEY", "API_KEY", "PRO_MODEL", "WCHAT_MODEL",
+                  "WCHAT_LAST_PROMPT_TOKENS"):
+            os.environ.pop(k, None)
+        os.environ["FLASH_MODEL"] = "deepseek-flash"
+        os.environ["WCHAT_THINKING"] = "disabled"
+        os.environ["TOKEN_THRESHOLD"] = "750000"
+        os.environ["WEB_SEARCH_PROVIDER"] = "deepseek"
+
+        ck("28 沙箱配置里 active_group == deepseek", _setup.active_group() == "deepseek",
+           repr(_setup.active_group()))
+        ck("28 沙箱配置列出两组", sorted(_setup.model_groups()) == ["deepseek", "qwen"],
+           repr(_setup.model_groups()))
+
+        sess = _Session(messages_json='[{"role":"system","content":"S"},{"role":"user","content":"U"}]',
+                        msg_count=2, model="deepseek-flash",
+                        flash_model="deepseek-flash", pro_model="deepseek-pro")
+
+        def _on_meta(a, g):
+            return _repl._default_meta(a, g, session=sess)
+
+        app = tui.make_app(lambda *a: None, on_meta=_on_meta)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+
+            # --- 存在性 + 位置:贴底,输入框紧贴其上方 ---
+            ck("28 compose 出 1 个 #footbar", len(app.query("#footbar")) == 1)
+            f = app.query_one("#footbar").region
+            H = app.screen.size.height
+            ck("28 状态行贴底(bottom==屏高)", f.bottom == H, "foot=%r H=%d" % (f, H))
+            ck("28 状态行高 1 行(常驻不隐藏)", f.height == 1, repr(f))
+            ck("28 输入框紧贴状态行上方",
+               app.query_one("#inputrow").region.bottom == f.y,
+               "input.bottom=%d foot.y=%d" % (app.query_one("#inputrow").region.bottom, f.y))
+
+            # --- 初始文案:厂商 / model / 思考 / token 0/750000 (0%) ---
+            def _txt(i):
+                w = app.query_one("#" + i, Static)
+                return str(getattr(w, "content", ""))
+
+            ck("28 左块显示厂商名", "厂商: deepseek" in _txt("foot_vendor"), repr(_txt("foot_vendor")))
+            ck("28 右块显示真实模型名(选项 A)",
+               "model: deepseek-flash" in _txt("foot_model"), repr(_txt("foot_model")))
+            ck("28 思考态显示 default", _txt("foot_think").strip() == "default",
+               repr(_txt("foot_think")))
+            ck("28 token 初始 0/750000 (0%)", _txt("foot_token").strip() == "token: 0/750000 (0%)",
+               repr(_txt("foot_token")))
+
+            # --- token 随环境变化(纯内存读,不必等一轮) ---
+            os.environ["WCHAT_LAST_PROMPT_TOKENS"] = "375000"
+            app._foot_refresh()
+            await pilot.pause()
+            ck("28 token 随 usage 刷新并带百分比",
+               _txt("foot_token").strip() == "token: 375000/750000 (50%)", repr(_txt("foot_token")))
+
+            # --- 点 model:弹菜单,四项,当前项被标 ---
+            await pilot.click("#foot_model")
+            await pilot.pause()
+            modal = app.screen
+            ck("28 弹窗是 PickModal", type(modal).__name__ == "PickModal", type(modal).__name__)
+            ol = modal.query_one("#picklist")
+            ck("28 菜单含 4 项(flash/pro/开思考/关思考)", ol.option_count == 4,
+               "n=%d" % ol.option_count)
+
+            # --- 选 pro:环境模型变 pro,底栏跟着变 ---
+            ol.highlighted = 1          # "pro — deepseek-pro"
+            ol.focus()
+            await pilot.pause()
+            await pilot.press("enter")
+            for _ in range(100):
+                await asyncio.sleep(0.02)
+                if not app._busy:
+                    break
+            await pilot.pause()
+            ck("28 选 pro 后环境模型为 deepseek-pro", os.environ.get("WCHAT_MODEL") == "deepseek-pro",
+               repr(os.environ.get("WCHAT_MODEL")))
+            ck("28 选 pro 后底栏显示新模型", "model: deepseek-pro" in _txt("foot_model"),
+               repr(_txt("foot_model")))
+
+            # --- 开思考:底栏显示 think ---
+            await pilot.click("#foot_model")
+            await pilot.pause()
+            ol = app.screen.query_one("#picklist")
+            ol.highlighted = 2          # "开启思考 (think)"
+            ol.focus()
+            await pilot.pause()
+            await pilot.press("enter")
+            for _ in range(100):
+                await asyncio.sleep(0.02)
+                if not app._busy:
+                    break
+            await pilot.pause()
+            ck("28 开思考后底栏显示 think", _txt("foot_think").strip() == "think",
+               repr(_txt("foot_think")))
+
+            # --- 换厂商:改配置 + 重载环境,上下文不动 ---
+            _msgs_before = sess.messages_json
+            await pilot.click("#foot_vendor")
+            await pilot.pause()
+            modal = app.screen
+            ck("28 点厂商弹出 PickModal", type(modal).__name__ == "PickModal", type(modal).__name__)
+            vol = modal.query_one("#picklist")
+            ck("28 厂商菜单 2 组", vol.option_count == 2, "n=%d" % vol.option_count)
+            _idx = [i for i in range(vol.option_count)
+                    if vol.get_option_at_index(i).id == "qwen"][0]
+            vol.highlighted = _idx
+            vol.focus()
+            await pilot.pause()
+            await pilot.press("enter")
+            for _ in range(120):
+                await asyncio.sleep(0.02)
+                if not app._busy:
+                    break
+            await pilot.pause()
+            ck("28 切厂商后配置文件生效组变 qwen", _setup.active_group() == "qwen",
+               repr(_setup.active_group()))
+            ck("28 切厂商后 BASE_URL 重载", "dashscope" in (os.environ.get("BASE_URL") or ""),
+               repr(os.environ.get("BASE_URL")))
+            ck("28 切厂商后模型归位到新组 flash",
+               os.environ.get("WCHAT_MODEL") == "qwen-flash", repr(os.environ.get("WCHAT_MODEL")))
+            ck("28 切厂商后联网方式重算为 qwen",
+               os.environ.get("WEB_SEARCH_PROVIDER") == "qwen",
+               repr(os.environ.get("WEB_SEARCH_PROVIDER")))
+            ck("28 切厂商会话上下文未动", sess.messages_json == _msgs_before)
+            ck("28 切厂商后底栏厂商名更新", "厂商: qwen" in _txt("foot_vendor"),
+               repr(_txt("foot_vendor")))
+            ck("28 切厂商后思考态回到 default", _txt("foot_think").strip() == "default",
+               repr(_txt("foot_think")))
+
+            # --- 键盘等价物:敲 /stm、/stg 弹同一套菜单(否则只能鼠标点) ---
+            app._handle_line_text("/stm")
+            await pilot.pause()
+            ck("28 敲 /stm 弹出模型菜单", type(app.screen).__name__ == "PickModal",
+               type(app.screen).__name__)
+            await pilot.press("escape")
+            await pilot.pause()
+            app._handle_line_text("/stg")
+            await pilot.pause()
+            ck("28 敲 /stg 弹出厂商菜单", type(app.screen).__name__ == "PickModal",
+               type(app.screen).__name__)
+            await pilot.press("escape")
+            await pilot.pause()
+
+            # --- 忙时点击不弹窗(防串模型) ---
+            app._busy = True
+            await pilot.click("#foot_vendor")
+            await pilot.pause()
+            ck("28 忙时点厂商不弹窗", type(app.screen).__name__ != "PickModal",
+               type(app.screen).__name__)
+            app._busy = False
+
+        # --- 极简模式下底栏仍在(用户要求:不隐藏) ---
+        os.environ["WCHAT_TF"] = "0"
+        app2 = tui.make_app(lambda *a: None)
+        async with app2.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            _pr = app2.query_one("#footbar").region
+            ck("28 极简模式下状态行仍占 1 行(不隐藏)", _pr.height == 1, repr(_pr))
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        try:
+            import shutil as _sh
+            _sh.rmtree(tmp, ignore_errors=True)
+        except Exception:
+            pass
+
+
+try:
+    asyncio.run(_foot_check())
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("28 底部状态行检查无异常", False, repr(_e))
+
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)

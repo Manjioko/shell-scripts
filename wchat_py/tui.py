@@ -1000,6 +1000,74 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
+    class FootVendorBar(Static):
+        """底部状态行左侧「厂商: xxx ▾」:点击 → 弹厂商列表(config 里所有 @model 组)。"""
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                self.app._open_foot_vendor()
+            except Exception:
+                pass
+
+    class FootModelBar(Static):
+        """底部状态行右侧「model: xxx ▾」:点击 → 弹 flash/pro/思考 三项菜单。"""
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                self.app._open_foot_model()
+            except Exception:
+                pass
+
+    class PickModal(ModalScreen):
+        """通用单选弹窗:标题 + OptionList + 提示。选中 dismiss 该 option 的 id;Esc dismiss None。
+
+        为什么做成通用件:换厂商与换模型是两处不同数据源(文件里的组 / 环境里的 flash·pro),
+        但交互(列出 → 点一个 → 关闭)完全一致。两套各写一份必然漂移。
+        items: [(key, 显示文本, 是否为当前项)] —— 当前项后面缀「← 当前」。
+        """
+        BINDINGS = [("escape", "cancel", "取消")]
+
+        def __init__(self, title, items):
+            super().__init__()
+            self._title = title
+            self._items = list(items or [])
+
+        def compose(self):
+            rows = []
+            for key, label, cur in self._items:
+                rows.append(Option(label + ("  ← 当前" if cur else ""), id=str(key)))
+            with Container(classes="dialog"):
+                yield Label(Text(self._title), classes="title")
+                yield OptionList(*rows, id="picklist")
+                yield Label(Text("↑↓ 选择 · 回车确认 · Esc 取消"), classes="hint")
+
+        def on_mount(self):
+            try:
+                ol = self.query_one("#picklist", OptionList)
+                # 当前项作为默认高亮(用户一眼看到"现在是什么",不用去别处找)
+                cur_idx = next((i for i, (k, _l, c) in enumerate(self._items) if c), 0)
+                if ol.option_count:
+                    ol.highlighted = min(cur_idx, ol.option_count - 1)
+                ol.focus()
+            except Exception:
+                pass
+
+        def on_option_list_option_selected(self, event):
+            event.stop()
+            self.dismiss(getattr(event.option, "id", None))
+
+        def action_cancel(self):
+            self.dismiss(None)
+
+
     # ---- 三栏布局:目录树 / 文件预览 / 分隔线 ----
     # 设计要点(与 .scratch/proto_v5.py 一致,已在原型里逐条验证):
     #  · 分隔线是独立 1 格宽 SplitLine:线、拖拽热区、<-> 指针三者合一;
@@ -1659,6 +1727,36 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #input { width: 1fr; height: auto; max-height: 12; background: transparent;
                  border: none; padding: 0; }
         #input:focus { background: transparent; }
+        /* 底部状态行(贴窗口最底,恒常驻 —— 极简模式也不隐藏):
+           左「厂商: xxx ▾」可点换厂商;右「model: xxx ▾ · default · token: 12/750000 (0%)」。
+           配色与 placeholder/工作目录栏同一档灰(#6a6a6a),可点项 hover 变紫(与全站一致)。
+           为什么恒常驻:用户要在极简档里也能随时看到"当前在跟谁说话、模型哪个、上下文用了多少"。 */
+        #footbar { height: 1; padding: 0 1; background: transparent; color: #6a6a6a; }
+        #foot_spacer { width: 1fr; }
+        #foot_vendor { width: auto; color: #6a6a6a; pointer: pointer; }
+        #foot_vendor:hover { color: #bd93f9; }
+        #foot_model { width: auto; color: #6a6a6a; pointer: pointer; }
+        #foot_model:hover { color: #bd93f9; }
+        #foot_think { width: auto; color: #6a6a6a; padding: 0 1; }
+        #foot_token { width: auto; color: #6a6a6a; text-align: right; dock: right; padding: 0 0 0 1; }
+        /* 通用单选弹窗(换厂商 / 换模型共用):标题 + 列表 + 快捷键提示。
+           观感与 `/` 菜单、WorkdirMenuModal 统一:round #6a6a6a 灰边框、遮罩 70%。 */
+        PickModal { align: center middle; background: $background 70%; }
+        PickModal .dialog { width: 62; height: auto; max-height: 20; border: round #6a6a6a;
+                            background: $surface; padding: 1 2; }
+        PickModal .title { width: 1fr; text-style: bold; color: $text; }
+        PickModal .hint { width: 1fr; color: #6a6a6a; text-style: italic; margin-top: 1; }
+        PickModal #picklist { height: auto; max-height: 14; background: transparent; border: none;
+                              padding: 0; margin-top: 1;
+                              scrollbar-size-vertical: 1; scrollbar-color: #444444;
+                              scrollbar-color-hover: #555555; scrollbar-color-active: #666666;
+                              scrollbar-background: transparent;
+                              scrollbar-background-hover: transparent;
+                              scrollbar-background-active: transparent; }
+        /* 选中项只靠文字变紫(与 / 菜单同一套:不要背景块、不要加粗)。 */
+        PickModal #picklist > .option-list--option-highlighted { background: transparent; color: #bd93f9; text-style: none; }
+        PickModal #picklist:focus > .option-list--option-highlighted { background: transparent; color: #bd93f9; text-style: none; }
+        PickModal #picklist > .option-list--option-hover { background: transparent; }
         /* placeholder 与思考文本同档灰、斜体,用户好区分(默认 $text 40% 偏亮) */
         #input .text-area--placeholder { color: #6a6a6a; text-style: italic; }
         /* 选中文字高对比:默认 ansi-dark 用 ansi_bright_blue,部分终端配色下几乎看不见(用户实报
@@ -1751,6 +1849,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._git_poll_timer = None
             # 切换工作目录成功后的回调(cli 侧用它按新根重建会话 system;可为 None)。
             self._on_workdir_change = on_workdir_change
+            # 底部状态行:厂商名(读配置文件,不能每 0.04s 读一次 → 缓存在这里,由 _foot_reload_vendor 刷)
+            # 与右侧文案的上一版(避免每 tick 都 update 触发无谓重绘)。
+            self._foot_vendor = ""
+            self._foot_last = None
 
         def compose(self) -> ComposeResult:
             # 三栏并置(左:目录 / 中:文件预览 / 右:#contentbox 内容区)。
@@ -1800,6 +1902,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 yield PlusButton("＋", id="plusbtn")
                 yield Static("❯", id="prompt")
                 yield ChatInput(id="input", placeholder="请输入问题,回车发送")
+            # 底部状态行(贴窗口最底):左「厂商」可点换厂商,右「model」可点换 flash/pro/思考,
+            # 末尾是上下文用量。恒常驻 —— 极简模式(-simplest)与窄屏都不隐藏(用户明确要求)。
+            with Horizontal(id="footbar"):
+                yield FootVendorBar("", id="foot_vendor")
+                yield Static("", id="foot_spacer")
+                yield FootModelBar("", id="foot_model")
+                yield Static("", id="foot_think")
+                yield Static("", id="foot_token")
 
         # ---- 三栏布局:目录收起 / 文件预览 的动作与状态同步 ----
         def _sync_panes(self):
@@ -2812,6 +2922,20 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     except Exception:
                         pass
                 return True
+            if kind == "pick":
+                # 底部状态行两块的键盘等价物:关掉 / 菜单、清空输入,弹同一套选择弹窗。
+                self._slash_close()
+                if inp is not None:
+                    try:
+                        inp.text = ""
+                        inp.cursor_location = (0, 0)
+                    except Exception:
+                        pass
+                if name == "/stg":
+                    self._open_foot_vendor()
+                else:
+                    self._open_foot_model()
+                return True
             if kind == "enum":
                 # 带固定选项 → 进二级菜单(选中后自动执行)
                 self._slash_open_second(name, opts or [])
@@ -3109,6 +3233,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
             self.query_one("#input", ChatInput).focus()
             self._refresh_workdir()   # 初始化输入框上方的工作目录栏(挂载后按真实宽度渲染)
+            self._foot_reload_vendor()  # 底部状态行:厂商名要读配置文件(只在此/每轮结束时读)
+            self._foot_refresh()
             self._sync_panes()        # 初始化三栏布局(目录默认收起 → 显示窄条;预览默认隐藏)
             self.set_interval(0.04, self._drain)
             # 边改边看:每 2 秒轮询 git,有改动才刷新(目录树标色 + 当前预览 diff)。
@@ -3392,6 +3518,130 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
+        # ---- 底部状态行:厂商 / model / 思考 / 上下文用量 ----
+        def _foot_reload_vendor(self):
+            """重读配置文件里的当前厂商组(读盘,故**不**放进 0.04s tick)。
+            调用点:on_mount、每轮结束(_on_turn_done)、切换厂商后。失败静默(不影响主流程)。"""
+            try:
+                from wchat_py import setup as _setup
+                self._foot_vendor = _setup.active_group() or ""
+            except Exception:
+                self._foot_vendor = ""
+
+        def _foot_refresh(self):
+            """按环境变量重画底部状态行(纯内存读,**可**每 tick 调)。
+            只更新变化了的控件,避免每 0.04s 触发一次重绘。"""
+            try:
+                model = os.environ.get("WCHAT_MODEL") or os.environ.get("FLASH_MODEL") or ""
+                think = "think" if (os.environ.get("WCHAT_THINKING") or "disabled") == "enabled" \
+                    else "default"
+                try:
+                    used = int(os.environ.get("WCHAT_LAST_PROMPT_TOKENS") or 0)
+                except (TypeError, ValueError):
+                    used = 0
+                try:
+                    lim = int(os.environ.get("TOKEN_THRESHOLD") or 0)
+                except (TypeError, ValueError):
+                    lim = 0
+                pct = int(used * 100 / lim) if lim > 0 else 0
+                # 窄屏(<60 列)缩写成"值 + ▾",省掉中文标签与 token 前缀:
+                # 40 列下完整文案会被容器裁掉最右的 token —— 而 token 恰恰是最该看见的。
+                try:
+                    W = self.screen.size.width
+                except Exception:
+                    W = 80
+                narrow = W < 78
+                sig = (self._foot_vendor, model, think, used, lim, narrow)
+                if sig == self._foot_last:
+                    return
+                self._foot_last = sig
+                _vend = self._foot_vendor or "?"
+                self.query_one("#foot_vendor", Static).update(
+                    Text(("%s ▾" % _vend) if narrow else ("厂商: %s ▾" % _vend)))
+                self.query_one("#foot_model", Static).update(
+                    Text(("%s ▾" % (model or "?")) if narrow
+                         else ("model: %s ▾" % (model or "?"))))
+                self.query_one("#foot_think", Static).update(Text(think))
+                if narrow:
+                    _tok = "%dk/%dk (%d%%)" % (used // 1000, lim // 1000, pct)
+                else:
+                    _tok = "token: %d/%d (%d%%)" % (used, lim, pct)
+                self.query_one("#foot_token", Static).update(Text(_tok))
+            except Exception:
+                pass
+
+        def _foot_busy_hint(self):
+            self._mount(Text("(上一轮仍在进行,请稍候再切换)", style="dim"), sep=False)
+            self._focus_input_later()
+
+        def _open_foot_vendor(self):
+            """点底部「厂商」→ 列出 config 里所有 @model 组。忙时禁点(切换会串模型)。"""
+            if getattr(self, "_busy", False):
+                self._foot_busy_hint()
+                return
+            try:
+                from wchat_py import setup as _setup
+                groups = _setup.model_groups()
+                cur = _setup.active_group()
+            except Exception as e:
+                self._mount(Text("⚠ 读取厂商列表失败: %s" % e, style="dim"), sep=False)
+                self._focus_input_later()
+                return
+            if not groups:
+                self._mount(Text("⚠ 配置里没有可用的厂商组(先跑 wchat -config)", style="dim"), sep=False)
+                self._focus_input_later()
+                return
+            items = [(g, g, g == cur) for g in groups]
+            try:
+                self.push_screen(PickModal("切换厂商(会话上下文保留)", items),
+                                 self._on_foot_vendor_pick)
+            except Exception:
+                self._focus_input_later()
+
+        def _on_foot_vendor_pick(self, name):
+            if not name:
+                self._focus_input_later()
+                return
+            if name == (self._foot_vendor or ""):
+                self._focus_input_later()
+                return
+            # 走元命令通道(worker 线程):与手敲命令**同一套**实现(_default_meta → model_group),
+            # 这样 tui/非 tui 的切换语义不会各写一份而漂移。
+            self._busy = True
+            self._run_meta("model_group", name)
+
+        def _open_foot_model(self):
+            """点底部「model」→ flash / pro / 思考 三项。忙时禁点。"""
+            if getattr(self, "_busy", False):
+                self._foot_busy_hint()
+                return
+            flash = (os.environ.get("FLASH_MODEL") or "").strip()
+            pro = (os.environ.get("PRO_MODEL") or flash).strip()
+            cur = (os.environ.get("WCHAT_MODEL") or flash).strip()
+            think_on = (os.environ.get("WCHAT_THINKING") or "disabled") == "enabled"
+            # 当前项的判定:模型名可能与 flash/pro 都相同(用户配置里常见),
+            # 此时两个都给"当前"会让用户以为可以区分 —— 按实际 model 相等来标,但只标第一个
+            # (flash 优先,因为切厂商/默认档都落到 flash)。
+            items = [
+                ("model_flash", "flash  — %s" % (flash or "?"), cur == flash),
+                ("model_pro", "pro  — %s" % (pro or "?"), (cur == pro) and (cur != flash)),
+                ("thinking_on", "开启思考 (think)", think_on),
+                ("thinking_off", "关闭思考 (default)", not think_on),
+            ]
+            try:
+                self.push_screen(PickModal("切换模型 / 思考", items), self._on_foot_model_pick)
+            except Exception:
+                self._focus_input_later()
+
+        def _on_foot_model_pick(self, act):
+            if not act:
+                self._focus_input_later()
+                return
+            # 同厂商切换:复用既有元命令(model_flash / model_pro / thinking_on / thinking_off),
+            # 它们负责改 Session + 环境变量,这里只负责在 worker 里跑完再刷新底栏。
+            self._busy = True
+            self._run_meta(act, "")
+
         # ---- 输入框上方的工作目录栏:渲染 / 刷新 / 点击菜单 ----
         def _workdir_bar_text(self):
             """工作目录栏文本:`📁 <路径>  ▾`;折叠态用 `~` 缩家目录,展开态显示全路径。
@@ -3588,6 +3838,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     pass
                 self._scroll_end()
             self._refresh_status()
+            self._foot_refresh()      # 底部状态行:token/模型/思考随 usage 与切换变化(纯内存读)
 
         def on_chat_input_submitted(self, event):
             self._handle_line_text(event.value or "")
@@ -3609,6 +3860,16 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if action == "cd":
                 # 更换工作目录:在 TUI 主线程里直接处理(要动 cwd + env + UI,不走 worker/on_meta)。
                 self._begin_switch_workdir(arg)
+                return
+            if action in ("model_group_pick", "model_pick"):
+                # 底栏两块的键盘等价物(/stg、/stm):直接弹选择弹窗(主线程,不动 worker)。
+                if self._busy:
+                    self._mount(Text("(上一轮仍在进行,请稍候再切换)", style="dim"), sep=False)
+                    return
+                if action == "model_group_pick":
+                    self._open_foot_vendor()
+                else:
+                    self._open_foot_model()
                 return
             if action != "text":
                 # 元命令输出(如 -auto 的开启横幅)照常在**内容区**展示;auto 档标记另由
@@ -3702,6 +3963,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._drain()
             self._finalize_live()
             self._busy = False
+            self._foot_reload_vendor()   # 本轮可能切过厂商/模型 → 重读配置并重画底栏
+            self._foot_refresh()
             self._simplest_done()
             # M4 兜底:本轮结束若还有排队消息(纯问答/最后一个小轮之后才到的),作为**下一轮**发出。
             # (有工具轮的场合,它们一般已在 orchestrate 的小轮边界被并入本轮,这里队列已空。)

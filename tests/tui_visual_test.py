@@ -13,10 +13,11 @@ Textual 自己的 ``App.run_test()``(Pilot)在 headless 下跑**真布局引擎*
 
 判据:
   1. 基线(80×24):恰好 1 个 #content / 1 个 #contentbox / 1 个输入框(TextArea);无重复 widget。
-  2. 输入框**贴底**:input.region.bottom == 屏幕高;整宽;在内容区之下(不重叠)。
+  2. 底部状态行**贴底**:#footbar.bottom == 屏幕高;输入框紧贴其上方(input.bottom == footbar.y);
+     输入框整宽;在内容区之下(不重叠)。
   3. 内容区从**顶部**起:content.region.y == 0;首个子件 region.y 很小(=消息从提问下一行起,不从底部冒)。
   4. 内容区消息**顺序堆叠**:各 Static 子件 region.y 严格递增、互不重叠、都在内容区内(不超过输入框)。
-  5. resize 一组尺寸后:仍恰好 1 输入框 / 1 内容区;输入框每次仍贴底且整宽;内容区仍在上方。
+  5. resize 一组尺寸后:仍恰好 1 输入框 / 1 内容区;状态行每次仍贴底、输入框仍在其上且整宽;内容区仍在上方。
   6. 状态区(auto 开):#status 高度>0,夹在内容区底 与 输入框顶之间;auto 关:高度 0(折叠)。
 
 textual 缺失时:先尝试用带 textual 的解释器(``WCHAT_TUI_PY`` / ``~/.ct/venv`` / ``.scratch/tui_venv``)
@@ -142,11 +143,15 @@ async def run_checks():
         ck("输入框 TextArea 在 ❯ 右侧(#prompt 与 #input 同一行)",
            prompt.region.y == inp.region.y, "prompt.y=%d input.y=%d" % (prompt.region.y, inp.region.y))
 
-        # ---- 2) 输入框贴底、整宽、在内容区之下 ----
-        print("=== 2. 输入框贴底(底部工具条不被顶走的回归锁) ===")
+        # ---- 2) 底部状态行贴底、输入框紧贴其上方、整宽、在内容区之下 ----
+        print("=== 2. 底部状态行贴底 + 输入框紧贴其上方(底部工具条不被顶走的回归锁) ===")
         ir = ibox.region
         cr = cont.region
-        ck("输入框贴底:region.bottom == 屏幕高", ir.bottom == H, "input.region=%r H=%d" % (ir, H))
+        foot = app.query_one("#footbar")
+        ck("底部状态行贴底:region.bottom == 屏幕高", foot.region.bottom == H,
+           "footbar.region=%r H=%d" % (foot.region, H))
+        ck("输入框紧贴状态行上方(input.bottom == footbar.y)",
+           ir.bottom == foot.region.y, "input.bottom=%d footbar.y=%d" % (ir.bottom, foot.region.y))
         ck("输入框整宽:region.x==0 且 width==屏宽", ir.x == 0 and ir.width == W, repr(ir))
         ck("内容区在输入框之上(不重叠)", cr.bottom <= ir.y, "content.bottom=%d input.y=%d" % (cr.bottom, ir.y))
         ck("内容区从屏幕顶部起(region.y==0)", cr.y == 0, repr(cr))
@@ -178,8 +183,8 @@ async def run_checks():
            bool(regions) and regions[-1].bottom <= cr.bottom, "last.bottom=%d cr.bottom=%d" % (
                regions[-1].bottom if regions else -1, cr.bottom))
 
-        # ---- 5) resize 后无重复 widget、输入框仍贴底 ----
-        print("=== 5. resize 一组尺寸:仍单输入框、仍贴底、内容仍在上 ===")
+        # ---- 5) resize 后无重复 widget、状态行仍贴底、输入框仍在其上 ----
+        print("=== 5. resize 一组尺寸:仍单输入框、状态行仍贴底、内容仍在上 ===")
         for (w, h) in ((60, 20), (100, 30), (40, 15), (80, 24), (73, 31)):
             try:
                 await pilot.resize_terminal(w, h)
@@ -188,12 +193,15 @@ async def run_checks():
                 continue
             await pilot.pause()
             i2 = app.query_one("#inputrow").region
+            f2 = app.query_one("#footbar").region
             c2 = app.query_one("#content", VerticalScroll).region
             SW, SH = app.screen.size.width, app.screen.size.height
             ck("resize %dx%d:仍恰好 1 输入框" % (w, h), len(app.query(TextArea)) == 1)
             ck("resize %dx%d:仍恰好 1 内容区" % (w, h), len(app.query("#content")) == 1)
-            ck("resize %dx%d:输入框贴新底(bottom==%d)" % (w, h, SH), i2.bottom == SH,
-               "bottom=%d SH=%d" % (i2.bottom, SH))
+            ck("resize %dx%d:状态行贴新底(bottom==%d)" % (w, h, SH), f2.bottom == SH,
+               "bottom=%d SH=%d" % (f2.bottom, SH))
+            ck("resize %dx%d:输入框紧贴状态行上方" % (w, h), i2.bottom == f2.y,
+               "input.bottom=%d footbar.y=%d" % (i2.bottom, f2.y))
             ck("resize %dx%d:输入框整宽(x==0,width==%d)" % (w, h, SW),
                i2.x == 0 and i2.width == SW, repr(i2))
             ck("resize %dx%d:内容区在输入框之上、从顶起" % (w, h),
@@ -658,7 +666,7 @@ def run_modal_style_checks():
     import re as _re
     print("=== 15. 弹窗边框统一(round #6a6a6a)+ 遮罩 70%(无 outline 残影) ===")
     css = tui.make_app(lambda *a: None, banner="").CSS
-    modals = ["ConfirmModal", "InputModal", "HistoryPickModal", "WorkdirMenuModal"]
+    modals = ["ConfirmModal", "InputModal", "HistoryPickModal", "WorkdirMenuModal", "PickModal"]
     for m in modals:
         _mm = _re.search(r"%s\s+\.dialog\s*\{([^}]*)\}" % m, css)
         _body = _mm.group(1) if _mm else ""

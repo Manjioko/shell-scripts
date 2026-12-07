@@ -14,6 +14,9 @@ _EXACT = {
     "-skill": "skill_save", "-u": "usage", "-h": "help", "-n": "new_session",
     "-cl": "clear", "-stp": "model_pro", "-stt": "thinking_on", "-stf": "model_flash",
     "-noauto": "auto_off", "-fs": "save_history", "-md": "model_status",
+    # 底部状态行两块的键盘等价物(用户要求"输入框里也能换"):不只 TUI 点得到。
+    # 它们的动作是"弹选择菜单",由 TUI 接管;非 TUI 下 _default_meta 打印指引(绝不发成正文)。
+    "-stg": "model_group_pick", "-stm": "model_pick",
     # MCP 会话内开关。`-mcp` 与命令行 `-mcp` 走**同一条** enable_now():
     # 两套实现必然漂移,而"启动时能连上、中途敲同一条命令连不上"是最难查的那种漂移。
     "-mcp=off": "mcp_off", "-no-mcp": "mcp_off", "-mcp=on": "mcp_on",
@@ -36,6 +39,8 @@ SLASH_COMMANDS = [
     ("/h",      "显示帮助信息", "run", None),
     ("/l",      "查看历史记录并选择加载", "run", None),
     ("/md",     "查看当前模型/思考/标题信息", "run", None),
+    ("/stg",    "切换厂商(配置里的模型组;等价于点底部「厂商」)", "pick", None),
+    ("/stm",    "切换模型/思考(等价于点底部「model」)", "pick", None),
     ("/msgs",   "显示当前消息记录", "run", None),
     ("/skill",  "从当前对话提炼技能并保存", "run", None),
     ("/fs",     "立即保存当前对话历史", "run", None),

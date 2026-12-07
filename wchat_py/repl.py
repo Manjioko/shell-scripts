@@ -258,7 +258,59 @@ def _default_meta(action, arg, session=None):
         else:
             inp_msg("✅ 已切到 on(-tf=2):思考整段展示 · shell 输出展开多行")
         return True
-    if action in ("model_pro", "thinking_on", "model_flash"):
+    if action == "model_group_pick":
+        # 非 TUI 兜底:这里只给指引,绝不能把 `/stg` 当正文发给模型(那才是真坑)。
+        from wchat_py.cli import inp_msg
+        from wchat_py import setup as _setup
+        inp_msg("可用厂商: %s(当前: %s)。非 TUI 下用 `wchat model <名字>` 切换;"
+                "TUI 里可点底栏「厂商」或直接敲 /stg。"
+                % (" / ".join(_setup.model_groups()) or "(无)", _setup.active_group() or "?"))
+        return True
+    if action == "model_pick":
+        from wchat_py.cli import inp_msg
+        inp_msg("切换模型: /stp=pro · /stf=flash(默认) · /stt=开思考;"
+                "TUI 里可点底栏「model」或直接敲 /stm。")
+        return True
+    if action == "model_group":
+        # 会话内切换**厂商**(config 里的一组 @model):改文件 → 强制重载环境 → 同步活会话。
+        # ⚠ 上下文 messages 一律不动(用户要求"会话上下文保留")。
+        # 与 `wchat model <组名>`(cli 子命令)共用 setup._model_switch 同一套写盘:
+        # 它负责 .bak 备份 / 权限 600 / 原子 replace,这里不重复实现。
+        from wchat_py.cli import inp_msg
+        from wchat_py import setup as _setup
+        from wchat_py import runtime as _rt
+        name = (arg or "").strip()
+        groups = _setup.model_groups()
+        if not name:
+            inp_msg("可用厂商: %s(当前: %s)"
+                    % (" / ".join(groups) or "(无)", _setup.active_group() or "?"))
+            return True
+        if name not in groups:
+            inp_msg("⚠ 未知厂商: %s(可用: %s)" % (name, " / ".join(groups) or "(无)"))
+            return True
+        if name == _setup.active_group():
+            inp_msg("已经是 %s,无需切换" % name)
+            return True
+        if _setup._model_switch(name, False) != 0:
+            inp_msg("⚠ 切换厂商失败(见上方提示)")
+            return True
+        try:
+            _rt.reload_ct_config()
+        except Exception as e:
+            # 文件已改、环境没跟上 —— 这种"半套配置"必须说出来并建议重开,
+            # 否则继续发请求会打到旧厂商(不报错,只是默默用错家)。
+            inp_msg("⚠ 配置已改写,但重载环境失败: %s。请重开 wchat 后再用。" % e)
+            return True
+        s = sess
+        s.model = os.environ.get("WCHAT_MODEL", "")
+        s.flash_model = os.environ.get("FLASH_MODEL", s.model)
+        s.pro_model = os.environ.get("PRO_MODEL", s.flash_model)
+        s.thinking = "disabled"
+        s.web_provider = os.environ.get("WEB_SEARCH_PROVIDER", s.web_provider)
+        inp_msg("✅ 已切换到厂商 %s(model=%s;对话上下文保留)"
+                % (name, s.model or "?"))
+        return True
+    if action in ("model_pro", "thinking_on", "model_flash", "thinking_off"):
         from wchat_py.cli import inp_msg
         from wchat_py.session import Session, set_pro, set_flash, thinking_on
         s = sess
@@ -270,6 +322,11 @@ def _default_meta(action, arg, session=None):
             thinking_on(s)
             os.environ["WCHAT_THINKING"] = "enabled"
             inp_msg("✅ 已开启思考模式")
+        elif action == "thinking_off":
+            # 只关思考,**不动当前模型**(与 model_flash 的区别:那个会顺带把模型拉回 flash)。
+            s.thinking = "disabled"
+            os.environ["WCHAT_THINKING"] = "disabled"
+            inp_msg("✅ 已关闭思考模式 (default)")
         else:
             _m = set_flash(s)
             os.environ["WCHAT_MODEL"] = _m

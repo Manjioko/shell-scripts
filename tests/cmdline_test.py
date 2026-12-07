@@ -58,6 +58,10 @@ for name, _desc, kind, opts in SLASH_COMMANDS:
                "got=%r" % ((a2, g2),))
     elif kind == "file":
         ck("目录 file %s 解析为 image" % name, act == "image", "act=%r" % act)
+    elif kind == "pick":
+        # 「弹选择菜单」类(底栏厂商/model 的键盘等价物):必须能被 classify 认出来,
+        # 否则敲 /stg 会把字面串当正文发给模型。
+        ck("目录 pick %s 解析为非 text" % name, act != "text", "act=%r" % act)
 
 print("RESULT total=%d pass=%d fail=%d" % (p + f, p, f))
 sys.exit(0 if f == 0 else 1)

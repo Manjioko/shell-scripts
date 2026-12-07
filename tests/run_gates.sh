@@ -165,7 +165,7 @@ GATE_NAMES+=('TUI视觉')
 GATE_CMDS+=('python3 tests/tui_visual_test.py')
 GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
-GATE_NOTE+=('TUI 布局不变量(run_test 真布局引擎):输入框贴底整宽/内容区从顶起且顺序堆叠不重叠/resize 一组尺寸后仍单输入框且贴底/状态区位置')
+GATE_NOTE+=('TUI 布局不变量(run_test 真布局引擎):底部状态行贴底+输入框紧贴其上方整宽/内容区从顶起且顺序堆叠不重叠/resize 一组尺寸后仍单输入框且状态行贴底/状态区位置')
 
 GATE_NAMES+=('TUI功能')
 GATE_CMDS+=('python3 tests/tui_test.py')
@@ -179,7 +179,7 @@ GATE_NAMES+=('TUI终端')
 GATE_CMDS+=('bash tests/tui_term_test.sh')
 GATE_MODE+=('x')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
-GATE_NOTE+=('TUI 真终端 tmux resize:多尺寸后每次恰好 1 输入框/宽=新宽/贴底(真终端模拟器重绘,非手搓屏;需 tmux,缺则 SKIP)')
+GATE_NOTE+=('TUI 真终端 tmux resize:多尺寸后每次恰好 1 输入框/宽=新宽/紧贴底部状态行上方(真终端模拟器重绘,非手搓屏;需 tmux,缺则 SKIP)')
 
 # markdown 现代样式:两条渲染路径(mdrender 子进程 / TUI rich 渲染)共用一份主题。
 # 锁"标题左对齐、H1 去下划线、正文不灰、行内代码去重样式、分隔线统一 ─"。缺 rich → SKIP。

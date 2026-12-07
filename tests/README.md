@@ -1231,7 +1231,7 @@
 > `#contentbox`/`#content` 的 id 与父子关系原样保留(只外面多包一层 `#mainrow`),故既有断言不受影响;
 > `TUI视觉` 里"welcome 占满整屏宽"改为"占满内容区(#contentbox)宽"(与三栏解耦)。
 > `TUI功能` 新增第 25 组 15 条断言(默认收起/窄条展开/预览显隐/拖拽改宽/拖后仍能收起/Esc 关预览)。
-> 当前实跑:`TUI功能` **291/291**、`TUI视觉` **148/148**、`TUI终端` **18/18**、`simplest` **39/39**。
+> 当前实跑:`TUI功能` **320/320**、`TUI视觉` **156/156**、`TUI终端` **18/18**、`simplest` **39/39**。
 > 预览拖宽上限为 **屏宽 × 70%**(`SplitLine(max_frac=0.7)`,随窗口自适应;窄屏由 `right_min`+`#contentbox min-width:40` 兜底,内容区永不被压没);
 > 换文件后滚动归零(否则 B 文件一打开停在 A 的中段)。这几条各有断言守护(含宽屏专测 70% 的 25b)。
 >
@@ -1258,6 +1258,17 @@
 >
 > **图片/视频预览**:按扩展名识别(IMAGE_EXTS/VIDEO_EXTS);图片用 textual-image 的 AutoImage(Kitty 显真图,否则降级半格字符画);视频有 ffmpeg 则抽首帧当图片、无则提示不支持。两者底部都有「📂 打开所在目录」按钮(复用 repl.open_in_file_manager 跨平台)。图片按原图与可用区算等比格数(不放大超原图→不糊、不撑满),图片/视频预览不做轮询自动刷新(否则每2秒闪);视频抽帧在后台线程(不阻塞UI);图片按钮与视频统一放顶部;图片水平居中用布局前算好的 margin-left(切换不抖)、视频抽帧后同样居中;图片 margin 用元组;align-horizontal:center 让图片居中;textual_image 的 import 在启动期(make_app, Textual 接管 stdin 前)预 probe 一次,避免首次点图片/视频时 import 阻塞终端探测卡 10-20s(用户实报)。textual-image 已声明进 requirements,installdeps 也一并装;brew_dist_test 把它加入 import 跳过名单(非 tty 下 import 会除零崩)。
 
+> **底部状态行(第28组,24 条)**：窗口最底恒常驻一行 `#footbar`（极简模式也不隐藏，用户明确要求）：
+> 左「厂商: deepseek ▾」点击弹厂商列表（`~/.ct/config` 里所有 `@model` 组），右「model: xxx ▾ default·think」点击弹
+> flash/pro/开思考/关思考 四项，末尾 `token: 已用/压缩阈值 (百分比)`，最右 dock 固定（窄屏先裁中间、不裁 token）。
+> 厂商切换走 `repl._default_meta("model_group")`：`setup._model_switch` 改文件（.bak/600/原子 replace）→
+> `runtime.reload_ct_config()` **强制**覆盖 BASE_URL/KEY/FLASH/PRO（`_load_ct_config` 的"不覆盖"语义是启动期用的，不能复用）
+> → 重算 WEB_SEARCH_PROVIDER → 模型归位新组 flash → **messages 一律不动**（会话上下文保留）。model 显示**真实模型名**（选项 A：
+> flash 与 pro 同名时点 pro 字不变，这就是照实显示）；思考态 `default`/`think` 是状态指示，不是按钮。
+> 流式输出中（`_busy`）点击无效，避免串模型。宽度 <78 列自动缩写（去掉"厂商:"/"token:" 前缀、token 用 k 单位）。
+> **连带改的断言**：原「输入框贴底（bottom==屏高）」的回归锁改为「状态行贴底 + 输入框紧贴其上方」，真 tmux 的
+> 顶角行由 `r-2` 改 `r-3`（位置下移一格，意图不变）。
+>
 > **新增三道闸门并入 run_gates**:`TUI视觉`(`python3 tests/tui_visual_test.py`,**48/48**)、
 > `TUI功能`(`python3 tests/tui_test.py`,**89/89**)、`TUI终端`(`bash tests/tui_term_test.sh`,
 > **18/18**,需 tmux)。闸门数 **76 → 79**;全量 `run=79 pass=79 fail=0 skip=1`(skip 仍是主套件)。

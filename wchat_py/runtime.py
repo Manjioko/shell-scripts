@@ -105,6 +105,53 @@ def _load_ct_config():
         pass
 
 
+def reload_ct_config():
+    """**强制**重读 ~/.ct/config 的主对话四项并覆盖环境(会话内切换厂商用)。
+
+    与 `_load_ct_config` 的区别是刻意的,不能合并:
+      · `_load_ct_config` 是**启动期**一次性源化,有三条"不覆盖"语义(已拿到 key 就不读、
+        键已存在就不覆盖),那是为了防止配置文件盖掉命令行/环境里的显式凭据;
+      · 本函数是**用户点了"换厂商"之后的显式动作**,必须覆盖 —— 否则切完仍发往旧地址,
+        表现是"选了 qwen 却还是 deepseek 的回复",而这**不会报任何错**。
+
+    只覆盖主对话的四个键(GROUP_KEYS),不碰 CTX_WINDOW/TTS_* 等与厂商无关的项。
+    返回实际写入的 {KEY: value}(空 dict = 没读到/权限不对)。
+
+    权限校验保留:文件里有明文 key,不是 600/400 就拒绝加载(与 `_load_ct_config` 同一条铁律)。
+    失败抛 RuntimeError,由调用方转成一句人话(不静默切成半套配置)。
+    """
+    from wchat_py import setup as _setup
+    p = _setup.config_path()
+    try:
+        mode = os.stat(p).st_mode & 0o777
+    except OSError as e:
+        raise RuntimeError("读不到配置 %s: %s" % (p, e))
+    if mode not in (0o600, 0o400):
+        raise RuntimeError("配置 %s 权限为 %o(应为 600),拒绝加载: chmod 600 \"%s\"" % (p, mode, p))
+    try:
+        cfg = _setup.read_config()
+    except OSError as e:
+        raise RuntimeError("读不到配置 %s: %s" % (p, e))
+    applied = {}
+    for k in ("BASE_URL", "WCHAT_API_KEY", "FLASH_MODEL", "PRO_MODEL"):
+        v = (cfg.get(k) or "").strip()
+        if v:
+            os.environ[k] = v
+            applied[k] = v
+    # 旧别名 API_KEY 必须清掉:llm 侧取值顺序是 WCHAT_API_KEY → API_KEY,
+    # 但别处(如 setup._effective / 工具)也会读 API_KEY;留着旧厂商的 key 会在某条路径上串号。
+    if "WCHAT_API_KEY" in applied:
+        os.environ.pop("API_KEY", None)
+    # 联网方式按新家重算(原值是 setdefault,不删就不会变 —— 切到 qwen 仍用 deepseek 的搜索体)。
+    os.environ.pop("WEB_SEARCH_PROVIDER", None)
+    os.environ["WEB_SEARCH_PROVIDER"] = _detect_web_provider()
+    # 模型归位到新组的 flash(与 set_flash 语义一致:切厂商=回到该家的默认档)。
+    if applied.get("FLASH_MODEL"):
+        os.environ["WCHAT_MODEL"] = applied["FLASH_MODEL"]
+        os.environ["WCHAT_THINKING"] = "disabled"
+    return applied
+
+
 def _detect_web_provider():
     """复刻 bash detect_web_search_provider:按 BASE_URL 与 flash 模型判断家在谁家。"""
     base = os.environ.get("BASE_URL", "")
