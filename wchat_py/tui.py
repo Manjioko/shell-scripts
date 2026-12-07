@@ -1026,46 +1026,17 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
-    class _HoverOptionList(OptionList):
-        """鼠标悬停即把 `highlighted` 移过去(Textual 原生**只加 hover 类、不动 highlighted**)。
-
-        为什么必须有:底部「厂商 / model」弹窗是**鼠标优先**的交互(用户就是点着选)。
-        原生行为下 hover 只靠 `option-list--option-hover` 的背景色变化给反馈,而本项目为
-        统一观感把这个背景设成了 transparent(`PickModal #picklist > .option-list--option-hover
-        { background: transparent; }`)—— 于是"鼠标放上去毫无反应"(用户实报)。
-
-        这里把 hover 项直接设为 highlighted,带来两件事:
-          ① 紫字立刻跟过来(视觉上就是"高亮跟着鼠标走");
-          ② **回车/单击选中的就是鼠标指着的那一项**(所见即所选),不会出现
-             "hover 在 B 上、回车却选了 A"这种别扭。
-        键盘 ↑↓ 路径不受影响(它本来就改 highlighted)。
-
-        实现用 `_on_mouse_move`(私有)是因为上游**只有**在这一个方法里解析
-        `event.style.meta["option"]`(该 meta 由 OptionList 渲染时打上,见上游 _render_line);
-        没有等价的公开途径 —— 事件 `OptionHighlighted` 只在 highlighted **变了**之后才发,
-        拿它做不到"由 hover 驱动"。项目里已有先例(见 _FastScroll 覆盖 _on_scroll_to)。
-        """
-
-        def _on_mouse_move(self, event) -> None:
-            # 先走原生:它会维护 _mouse_hovering_over(disabled 项的判定等仍靠它)。
-            try:
-                super()._on_mouse_move(event)
-            except Exception:
-                pass
-            try:
-                idx = event.style.meta.get("option")
-            except Exception:
-                return
-            if isinstance(idx, int) and 0 <= idx < self.option_count:
-                if self.highlighted != idx:
-                    self.highlighted = idx
-
     class PickModal(ModalScreen):
         """通用单选弹窗:标题 + OptionList + 提示。选中 dismiss 该 option 的 id;Esc dismiss None。
 
         为什么做成通用件:换厂商与换模型是两处不同数据源(文件里的组 / 环境里的 flash·pro),
         但交互(列出 → 点一个 → 关闭)完全一致。两套各写一份必然漂移。
         items: [(key, 显示文本, 是否为当前项)] —— 当前项后面缀「← 当前」。
+
+        **鼠标 hover 不移动高亮**(刻意):紫字 = ↑↓ 当前选中(回车生效),hover = "这行可点"
+        (蓝色)。两者语义不同,让 hover 去改 highlighted 会与 ↑↓ 打架 —— 鼠标只是扫过、
+        没点,选中项就被永久改掉了(实测残留)。hover 的视觉反馈交给 CSS 的
+        `option-list--option-hover`(蓝字,离开后 Textual 的 _on_leave 自动清)。
         """
         BINDINGS = [("escape", "cancel", "取消")]
 
@@ -1080,8 +1051,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 rows.append(Option(label + ("  ← 当前" if cur else ""), id=str(key)))
             with Container(classes="dialog"):
                 yield Label(Text(self._title), classes="title")
-                yield _HoverOptionList(*rows, id="picklist")
-                yield Label(Text("↑↓ 选择 · 回车确认 · Esc 取消"), classes="hint")
+                yield OptionList(*rows, id="picklist")
+                # 两条路都写清楚:鼠标点即选;键盘 ↑↓ 移动紫字后回车。避免"悬停在某行却
+                # 回车切了另一行"的困惑(紫字才代表回车选中的那项)。
+                yield Label(Text("点击即选中 · ↑↓ 选择后回车 · Esc 取消"), classes="hint")
 
         def on_mount(self):
             try:
@@ -1787,10 +1760,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                               scrollbar-background: transparent;
                               scrollbar-background-hover: transparent;
                               scrollbar-background-active: transparent; }
-        /* 选中项只靠文字变紫(与 / 菜单同一套:不要背景块、不要加粗)。 */
+        /* 选中项只靠文字变紫(与 / 菜单同一套:不要背景块、不要加粗)。
+           紫 = ↑↓ 当前选中(回车生效),**只有 ↑↓ 能动它**。 */
         PickModal #picklist > .option-list--option-highlighted { background: transparent; color: #bd93f9; text-style: none; }
         PickModal #picklist:focus > .option-list--option-highlighted { background: transparent; color: #bd93f9; text-style: none; }
-        PickModal #picklist > .option-list--option-hover { background: transparent; }
+        /* hover = "这行可以点",与"当前选中"是**两件事**,故用另一种颜色区分,且**绝不动 highlighted**。
+           用蓝色(#61afef,.pvact 同款链接色,黑白终端都看得见);**不用下划线**(用户明确要求)。
+           背景必须 transparent:实心背景在真终端会输出成固定 RGB,黑终端看不见、白终端一大块。 */
+        PickModal #picklist > .option-list--option-hover { background: transparent; color: #61afef; text-style: none; }
         /* placeholder 与思考文本同档灰、斜体,用户好区分(默认 $text 40% 偏亮) */
         #input .text-area--placeholder { color: #6a6a6a; text-style: italic; }
         /* 选中文字高对比:默认 ansi-dark 用 ansi_bright_blue,部分终端配色下几乎看不见(用户实报

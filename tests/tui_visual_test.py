@@ -690,6 +690,18 @@ def run_modal_style_checks():
     _ff = _f.group(1) if _f else ""
     ck("菜单按钮聚焦态:背景透明(不铺白底)", "background: transparent" in _ff, repr(_ff[:140]))
 
+    # ---- 厂商/model 弹窗:选中(紫)与 hover(蓝)必须是**两种颜色**,且 hover 不改高亮 ----
+    _hv = _re.search(r"PickModal\s+#picklist\s*>\s*\.option-list--option-hover\s*\{([^}]*)\}", css)
+    _hvb = _hv.group(1) if _hv else ""
+    _hl = _re.search(r"PickModal\s+#picklist\s*>\s*\.option-list--option-highlighted\s*\{([^}]*)\}", css)
+    _hlb = _hl.group(1) if _hl else ""
+    ck("hover 用蓝色 #61afef(与选中的紫区分)", "#61afef" in _hvb, repr(_hvb[:140]))
+    ck("hover 不用下划线(用户明确要求)", "underline" not in _hvb, repr(_hvb[:140]))
+    ck("hover 背景透明(实心背景黑白终端会翻车)", "background: transparent" in _hvb, repr(_hvb[:140]))
+    ck("选中仍是紫色 #bd93f9", "#bd93f9" in _hlb, repr(_hlb[:140]))
+    ck("hover 色 != 选中色(两件事不能一个颜色)",
+       "#61afef" in _hvb and "#bd93f9" not in _hvb, repr(_hvb[:140]))
+
 
 async def run_plus_button_checks():
     """输入框最左「+」工具栏按钮 + 多选文件(与 Ctrl-F 同套):

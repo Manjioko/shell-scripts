@@ -2541,22 +2541,26 @@ async def _foot_check():
             ck("28 菜单含 4 项(flash/pro/开思考/关思考)", ol.option_count == 4,
                "n=%d" % ol.option_count)
 
-            # --- 鼠标 hover:高亮必须跟过来(而不是只靠背景色;背景是透明的) ---
+            # --- 鼠标 hover 与 ↑↓ 高亮是**两件事**:hover 绝不能改写 highlighted ---
+            # (旧实现把 hover 项设成 highlighted → 鼠标只是扫过、没点,选中项就被永久改了)
+            ck("28 弹窗打开时高亮在「当前项」(flash)", ol.highlighted == 0, repr(ol.highlighted))
             await pilot.hover("#picklist", offset=(0, 1))
             await pilot.pause()
-            ck("28 hover 第 2 行 → 高亮跟到第 2 项", ol.highlighted == 1, repr(ol.highlighted))
+            ck("28 hover 第 2 行:视觉上有 hover 态", ol._mouse_hovering_over == 1,
+               repr(ol._mouse_hovering_over))
+            ck("28 hover 第 2 行:高亮**不跟随**(仍是 flash)", ol.highlighted == 0,
+               repr(ol.highlighted))
             await pilot.hover("#picklist", offset=(0, 2))
             await pilot.pause()
-            ck("28 hover 第 3 行 → 高亮跟到第 3 项", ol.highlighted == 2, repr(ol.highlighted))
-            await pilot.hover("#picklist", offset=(0, 0))
+            ck("28 hover 第 3 行:高亮仍不变", ol.highlighted == 0, repr(ol.highlighted))
+            # 鼠标移出(悬停别处)→ hover 态自动清空(Textual _on_leave),高亮依然不变
+            await pilot.hover(".title")
             await pilot.pause()
-            ck("28 hover 移回第 1 行 → 高亮跟回第 1 项", ol.highlighted == 0, repr(ol.highlighted))
-            # hover 项走的是 highlighted 类(紫字),不是透明的 hover 类 —— 这才是"看得见"
-            ck("28 hover 项被标成 highlighted(紫字而非透明背景)",
-               ol._mouse_hovering_over == 0 and ol.highlighted == 0,
-               "hover=%r hl=%r" % (ol._mouse_hovering_over, ol.highlighted))
+            ck("28 鼠标移出后 hover 态自动清空", ol._mouse_hovering_over is None,
+               repr(ol._mouse_hovering_over))
+            ck("28 鼠标移出后高亮仍不变(无残留)", ol.highlighted == 0, repr(ol.highlighted))
 
-            # --- 所见即所选:hover 到 pro 再回车,切的就是 pro ---
+            # --- 反向锁:hover 到 pro 后回车,切的**仍是** flash(紫字才代表回车选中) ---
             await pilot.hover("#picklist", offset=(0, 1))
             await pilot.pause()
             await pilot.press("enter")
@@ -2565,20 +2569,35 @@ async def _foot_check():
                 if not app._busy:
                     break
             await pilot.pause()
-            ck("28 hover 到 pro 后回车切到 pro(所见即所选)",
-               os.environ.get("WCHAT_MODEL") == "deepseek-pro",
+            ck("28 hover 到 pro 后回车仍切 flash(高亮归 ↑↓ 管)",
+               os.environ.get("WCHAT_MODEL") == "deepseek-flash",
+               repr(os.environ.get("WCHAT_MODEL")))
+
+            # --- 键盘 ↑↓ 才是移动高亮的唯一途径 ---
+            await pilot.click("#foot_model")
+            await pilot.pause()
+            ol = app.screen.query_one("#picklist")
+            ck("28 重开弹窗高亮回到当前项", ol.highlighted == 0, repr(ol.highlighted))
+            await pilot.press("down")
+            await pilot.pause()
+            ck("28 ↑↓ 能移动高亮(键盘路径不受 hover 影响)", ol.highlighted == 1,
+               repr(ol.highlighted))
+            await pilot.press("enter")
+            for _ in range(100):
+                await asyncio.sleep(0.02)
+                if not app._busy:
+                    break
+            await pilot.pause()
+            ck("28 键盘 ↓ 到 pro 后回车切 pro", os.environ.get("WCHAT_MODEL") == "deepseek-pro",
                repr(os.environ.get("WCHAT_MODEL")))
             ck("28 切 pro 后底栏显示新模型", "model: deepseek-pro" in _txt("foot_model"),
                repr(_txt("foot_model")))
 
-            # --- 开思考:底栏显示 think(同样用 hover 定位,不用手工设 highlighted) ---
+            # --- 开思考:用**鼠标点击**这条真实路径(点击自己会设 highlighted 再 select) ---
             await pilot.click("#foot_model")
             await pilot.pause()
             ol = app.screen.query_one("#picklist")
-            await pilot.hover("#picklist", offset=(0, 2))   # "开启思考 (think)"
-            await pilot.pause()
-            ck("28 hover 到「开启思考」高亮跟随", ol.highlighted == 2, repr(ol.highlighted))
-            await pilot.press("enter")
+            await pilot.click("#picklist", offset=(0, 2))   # "开启思考 (think)"
             for _ in range(100):
                 await asyncio.sleep(0.02)
                 if not app._busy:
@@ -2597,12 +2616,17 @@ async def _foot_check():
             ck("28 厂商菜单 2 组", vol.option_count == 2, "n=%d" % vol.option_count)
             _idx = [i for i in range(vol.option_count)
                     if vol.get_option_at_index(i).id == "qwen"][0]
-            # 厂商弹窗同样靠 hover 定位(用户要求"包括厂商模块")
+            # 厂商弹窗同样:鼠标点击切换(真实路径);先验证 hover 不改高亮
+            _cur_v = vol.highlighted
             await pilot.hover("#picklist", offset=(0, _idx))
             await pilot.pause()
-            ck("28 hover 到 qwen 行高亮跟随", vol.highlighted == _idx,
-               "%r/%r" % (vol.highlighted, _idx))
-            await pilot.press("enter")
+            ck("28 厂商弹窗 hover 到 qwen 行:高亮不变", vol.highlighted == _cur_v,
+               "%r/%r" % (vol.highlighted, _cur_v))
+            await pilot.hover(".title")
+            await pilot.pause()
+            ck("28 厂商弹窗鼠标移出后无残留", vol._mouse_hovering_over is None,
+               repr(vol._mouse_hovering_over))
+            await pilot.click("#picklist", offset=(0, _idx))
             for _ in range(120):
                 await asyncio.sleep(0.02)
                 if not app._busy:
