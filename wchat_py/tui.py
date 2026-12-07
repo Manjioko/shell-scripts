@@ -1026,6 +1026,40 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
+    class _HoverOptionList(OptionList):
+        """鼠标悬停即把 `highlighted` 移过去(Textual 原生**只加 hover 类、不动 highlighted**)。
+
+        为什么必须有:底部「厂商 / model」弹窗是**鼠标优先**的交互(用户就是点着选)。
+        原生行为下 hover 只靠 `option-list--option-hover` 的背景色变化给反馈,而本项目为
+        统一观感把这个背景设成了 transparent(`PickModal #picklist > .option-list--option-hover
+        { background: transparent; }`)—— 于是"鼠标放上去毫无反应"(用户实报)。
+
+        这里把 hover 项直接设为 highlighted,带来两件事:
+          ① 紫字立刻跟过来(视觉上就是"高亮跟着鼠标走");
+          ② **回车/单击选中的就是鼠标指着的那一项**(所见即所选),不会出现
+             "hover 在 B 上、回车却选了 A"这种别扭。
+        键盘 ↑↓ 路径不受影响(它本来就改 highlighted)。
+
+        实现用 `_on_mouse_move`(私有)是因为上游**只有**在这一个方法里解析
+        `event.style.meta["option"]`(该 meta 由 OptionList 渲染时打上,见上游 _render_line);
+        没有等价的公开途径 —— 事件 `OptionHighlighted` 只在 highlighted **变了**之后才发,
+        拿它做不到"由 hover 驱动"。项目里已有先例(见 _FastScroll 覆盖 _on_scroll_to)。
+        """
+
+        def _on_mouse_move(self, event) -> None:
+            # 先走原生:它会维护 _mouse_hovering_over(disabled 项的判定等仍靠它)。
+            try:
+                super()._on_mouse_move(event)
+            except Exception:
+                pass
+            try:
+                idx = event.style.meta.get("option")
+            except Exception:
+                return
+            if isinstance(idx, int) and 0 <= idx < self.option_count:
+                if self.highlighted != idx:
+                    self.highlighted = idx
+
     class PickModal(ModalScreen):
         """通用单选弹窗:标题 + OptionList + 提示。选中 dismiss 该 option 的 id;Esc dismiss None。
 
@@ -1046,7 +1080,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 rows.append(Option(label + ("  ← 当前" if cur else ""), id=str(key)))
             with Container(classes="dialog"):
                 yield Label(Text(self._title), classes="title")
-                yield OptionList(*rows, id="picklist")
+                yield _HoverOptionList(*rows, id="picklist")
                 yield Label(Text("↑↓ 选择 · 回车确认 · Esc 取消"), classes="hint")
 
         def on_mount(self):

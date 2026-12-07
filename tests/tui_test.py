@@ -2541,9 +2541,23 @@ async def _foot_check():
             ck("28 菜单含 4 项(flash/pro/开思考/关思考)", ol.option_count == 4,
                "n=%d" % ol.option_count)
 
-            # --- 选 pro:环境模型变 pro,底栏跟着变 ---
-            ol.highlighted = 1          # "pro — deepseek-pro"
-            ol.focus()
+            # --- 鼠标 hover:高亮必须跟过来(而不是只靠背景色;背景是透明的) ---
+            await pilot.hover("#picklist", offset=(0, 1))
+            await pilot.pause()
+            ck("28 hover 第 2 行 → 高亮跟到第 2 项", ol.highlighted == 1, repr(ol.highlighted))
+            await pilot.hover("#picklist", offset=(0, 2))
+            await pilot.pause()
+            ck("28 hover 第 3 行 → 高亮跟到第 3 项", ol.highlighted == 2, repr(ol.highlighted))
+            await pilot.hover("#picklist", offset=(0, 0))
+            await pilot.pause()
+            ck("28 hover 移回第 1 行 → 高亮跟回第 1 项", ol.highlighted == 0, repr(ol.highlighted))
+            # hover 项走的是 highlighted 类(紫字),不是透明的 hover 类 —— 这才是"看得见"
+            ck("28 hover 项被标成 highlighted(紫字而非透明背景)",
+               ol._mouse_hovering_over == 0 and ol.highlighted == 0,
+               "hover=%r hl=%r" % (ol._mouse_hovering_over, ol.highlighted))
+
+            # --- 所见即所选:hover 到 pro 再回车,切的就是 pro ---
+            await pilot.hover("#picklist", offset=(0, 1))
             await pilot.pause()
             await pilot.press("enter")
             for _ in range(100):
@@ -2551,18 +2565,19 @@ async def _foot_check():
                 if not app._busy:
                     break
             await pilot.pause()
-            ck("28 选 pro 后环境模型为 deepseek-pro", os.environ.get("WCHAT_MODEL") == "deepseek-pro",
+            ck("28 hover 到 pro 后回车切到 pro(所见即所选)",
+               os.environ.get("WCHAT_MODEL") == "deepseek-pro",
                repr(os.environ.get("WCHAT_MODEL")))
-            ck("28 选 pro 后底栏显示新模型", "model: deepseek-pro" in _txt("foot_model"),
+            ck("28 切 pro 后底栏显示新模型", "model: deepseek-pro" in _txt("foot_model"),
                repr(_txt("foot_model")))
 
-            # --- 开思考:底栏显示 think ---
+            # --- 开思考:底栏显示 think(同样用 hover 定位,不用手工设 highlighted) ---
             await pilot.click("#foot_model")
             await pilot.pause()
             ol = app.screen.query_one("#picklist")
-            ol.highlighted = 2          # "开启思考 (think)"
-            ol.focus()
+            await pilot.hover("#picklist", offset=(0, 2))   # "开启思考 (think)"
             await pilot.pause()
+            ck("28 hover 到「开启思考」高亮跟随", ol.highlighted == 2, repr(ol.highlighted))
             await pilot.press("enter")
             for _ in range(100):
                 await asyncio.sleep(0.02)
@@ -2582,9 +2597,11 @@ async def _foot_check():
             ck("28 厂商菜单 2 组", vol.option_count == 2, "n=%d" % vol.option_count)
             _idx = [i for i in range(vol.option_count)
                     if vol.get_option_at_index(i).id == "qwen"][0]
-            vol.highlighted = _idx
-            vol.focus()
+            # 厂商弹窗同样靠 hover 定位(用户要求"包括厂商模块")
+            await pilot.hover("#picklist", offset=(0, _idx))
             await pilot.pause()
+            ck("28 hover 到 qwen 行高亮跟随", vol.highlighted == _idx,
+               "%r/%r" % (vol.highlighted, _idx))
             await pilot.press("enter")
             for _ in range(120):
                 await asyncio.sleep(0.02)

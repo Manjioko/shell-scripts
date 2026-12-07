@@ -1231,7 +1231,7 @@
 > `#contentbox`/`#content` 的 id 与父子关系原样保留(只外面多包一层 `#mainrow`),故既有断言不受影响;
 > `TUI视觉` 里"welcome 占满整屏宽"改为"占满内容区(#contentbox)宽"(与三栏解耦)。
 > `TUI功能` 新增第 25 组 15 条断言(默认收起/窄条展开/预览显隐/拖拽改宽/拖后仍能收起/Esc 关预览)。
-> 当前实跑:`TUI功能` **320/320**、`TUI视觉` **156/156**、`TUI终端` **18/18**、`simplest` **39/39**。
+> 当前实跑:`TUI功能` **326/326**、`TUI视觉` **156/156**、`TUI终端` **18/18**、`simplest` **39/39**。
 > 预览拖宽上限为 **屏宽 × 70%**(`SplitLine(max_frac=0.7)`,随窗口自适应;窄屏由 `right_min`+`#contentbox min-width:40` 兜底,内容区永不被压没);
 > 换文件后滚动归零(否则 B 文件一打开停在 A 的中段)。这几条各有断言守护(含宽屏专测 70% 的 25b)。
 >
@@ -1265,7 +1265,11 @@
 > `runtime.reload_ct_config()` **强制**覆盖 BASE_URL/KEY/FLASH/PRO（`_load_ct_config` 的"不覆盖"语义是启动期用的，不能复用）
 > → 重算 WEB_SEARCH_PROVIDER → 模型归位新组 flash → **messages 一律不动**（会话上下文保留）。model 显示**真实模型名**（选项 A：
 > flash 与 pro 同名时点 pro 字不变，这就是照实显示）；思考态 `default`/`think` 是状态指示，不是按钮。
-> 流式输出中（`_busy`）点击无效，避免串模型。宽度 <78 列自动缩写（去掉"厂商:"/"token:" 前缀、token 用 k 单位）。
+> 流式输出中（`_busy`）点击无效，避免串模型。
+> **鼠标 hover 即高亮**（`_HoverOptionList`）：Textual 原生 hover 只加 `option-list--option-hover` 类、**不动 `highlighted`**；
+> 而本项目为统一观感把该类背景设成 transparent（否则 ansi-dark 下一坨色块），于是"鼠标放上去毫无反馈"。
+> 改为在 `_on_mouse_move` 里把 hover 项直接设成 `highlighted`：紫字跟鼠标走，且**回车/单击选中的就是鼠标指着的那项**（所见即所选）。
+> 真终端验证：Textual 开的是 `?1003h`（ANY_EVENT，无按键移动也上报），伪造 SGR 移动事件后紫字确实从 flash 移到「开启思考」。宽度 <78 列自动缩写（去掉"厂商:"/"token:" 前缀、token 用 k 单位）。
 > **连带改的断言**：原「输入框贴底（bottom==屏高）」的回归锁改为「状态行贴底 + 输入框紧贴其上方」，真 tmux 的
 > 顶角行由 `r-2` 改 `r-3`（位置下移一格，意图不变）。
 >
