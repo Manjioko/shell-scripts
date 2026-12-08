@@ -796,6 +796,28 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
 
+    class CloseX(Static):
+        """弹窗右上角的 `×`:点击**等价按 Esc**(关闭/取消)。
+
+        语义与 Esc 严格一致,不另立一套:动作全部落到 screen 的 `action_cancel()`
+        (`ConfirmModal` 把 Esc 定义成"否",所以它自己覆写 action_cancel → dismiss(False))。
+        `-simplest`/窄屏都用得到,故不依赖任何可选组件。
+        """
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                self.screen.action_cancel()
+            except Exception:
+                # 兜底:screen 没实现 action_cancel 时按"取消"处理(绝不静默什么都不做)
+                try:
+                    self.screen.dismiss(None)
+                except Exception:
+                    pass
+
     class ConfirmModal(ModalScreen):
         """小弹窗(类 window/mac 的小确认框):标题 + 问题 + 是/否。"""
         BINDINGS = [("y", "yes", "是"), ("n", "no", "否"),
@@ -812,7 +834,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             # 可换行,不截断;用户原话"弹窗里没有任何命中的文案,根本不知道为啥要授权")→
             # ③底部一行:左侧提问「是否执行?」、右侧「是 (y/Enter)」「否 (n/Esc)」两个按钮。
             with Container(classes="dialog"):
-                yield Label(Text(self._title, style="bold"), classes="title")
+                with Horizontal(classes="dlghead"):
+                    yield Label(Text(self._title, style="bold"), classes="title")
+                    yield CloseX("×", classes="closex")
                 if self._mark:
                     yield Label(Text("命中: " + self._mark), classes="mark")
                 with Horizontal(classes="row"):
@@ -832,6 +856,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def action_no(self):
             self.dismiss(False)
 
+        def action_cancel(self):
+            # × 等价 Esc;Esc 在确认框里的语义是"否"。
+            self.dismiss(False)
+
     class InputModal(ModalScreen):
         """单行文本输入弹窗(如开启 auto 的 AUTO 签字)。dismiss(输入的字符串);
         Esc 取消 → dismiss(None)。区分"回车提交空串"与"取消":前者是""(用户确认空),
@@ -844,7 +872,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
         def compose(self):
             with Container(classes="dialog"):
-                yield Label(Text(self._question[:120]))
+                with Horizontal(classes="dlghead"):
+                    yield Label(Text(self._question[:120]))
+                    yield CloseX("×", classes="closex")
                 yield Input(id="imput", placeholder="回车确认 · Esc 取消")
 
         def on_mount(self):
@@ -903,7 +933,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
         def compose(self):
             with Container(classes="dialog history"):
-                yield Label(Text(self._question[:120]))
+                with Horizontal(classes="dlghead"):
+                    yield Label(Text(self._question[:120]))
+                    yield CloseX("×", classes="closex")
                 yield Static("", id="hist_list")
                 yield Label(Text("", style="dim"), id="hist_page")
                 yield _PageInput(self, id="imput", placeholder="输入编号 · 回车确认 · Esc 取消")
@@ -957,7 +989,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
         def compose(self):
             with Container(classes="dialog"):
-                yield Label(Text("📁 工作目录"), classes="title")
+                with Horizontal(classes="dlghead"):
+                    yield Label(Text("📁 工作目录"), classes="title")
+                    yield CloseX("×", classes="closex")
                 yield Label(Text(self._compact, style="italic"), classes="path")
                 with Horizontal(classes="btns"):
                     yield Button("在文件管理器打开 (o)", id="filemgr")
@@ -1055,7 +1089,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             for key, label, cur in self._items:
                 rows.append(Option(label + ("  ← 当前" if cur else ""), id=str(key)))
             with Container(classes="dialog"):
-                yield Label(Text(self._title), classes="title")
+                with Horizontal(classes="dlghead"):
+                    yield Label(Text(self._title), classes="title")
+                    yield CloseX("×", classes="closex")
                 yield OptionList(*rows, id="picklist")
                 # 两条路都写清楚:鼠标点即选;键盘 ↑↓ 移动紫字后回车。避免"悬停在某行却
                 # 回车切了另一行"的困惑(紫字才代表回车选中的那项)。
@@ -1739,6 +1775,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #input { width: 1fr; height: auto; max-height: 12; background: transparent;
                  border: none; padding: 0; }
         #input:focus { background: transparent; }
+        /* 所有弹窗右上角的 × —— 点击等价 Esc(关闭/取消)。
+           灰色与全站次要文字同档,hover 变紫(与 #fpclose、可点元素一致)。
+           用 .dlghead 包一行"标题 + ×":标题占满剩余宽度,× 固定 3 格靠右。 */
+        .dlghead { height: auto; width: 100%; }
+        .dlghead > Label { width: 1fr; }
+        .closex { width: 3; height: 1; color: #6a6a6a; text-align: right; pointer: pointer; }
+        .closex:hover { color: #bd93f9; }
         /* 底部状态行(贴窗口最底,恒常驻 —— 极简模式也不隐藏):
            左「厂商: xxx ▾」可点换厂商;右「model: xxx ▾ · default · token: 12/750000 (0%)」。
            配色与 placeholder/工作目录栏同一档灰(#6a6a6a),可点项 hover 变紫(与全站一致)。

@@ -2725,5 +2725,143 @@ except Exception as _e:
     ck("28 底部状态行检查无异常", False, repr(_e))
 
 
+# ───────────── 29) 所有弹窗右上角有 ×,点击等价 Esc ─────────────
+async def _closex_check():
+    """五个弹窗都要有 ×,且点击后**与 Esc 得到同样的结果**。
+
+    为什么必须逐个验:Esc 在 ConfirmModal 里是"否"(dismiss False),在其余弹窗是"取消"
+    (dismiss None) —— × 不能一律 dismiss(None),否则确认框会从"否"变成"未定"。
+    """
+    import threading
+
+    def _find_x(screen):
+        """在弹窗里找 ×(CloseX);返回 widget 或 None。"""
+        try:
+            hits = screen.query(".closex")
+            return hits.first() if hits else None
+        except Exception:
+            return None
+
+    def _check_pos(screen, label):
+        """× 必须在弹窗的右上角:y 落在弹窗首行,x 靠右侧。"""
+        x = _find_x(screen)
+        if x is None:
+            ck("%s 有右上角 ×" % label, False, "找不到 .closex")
+            return
+        dlg = screen.query_one(".dialog")
+        ck("%s 有右上角 ×" % label, True)
+        ck("%s × 在弹窗顶部(y 与标题同一行)" % label,
+           x.region.y - dlg.region.y <= 2,
+           "x.y=%d dlg.y=%d(dialog 有 border 1 + padding 1,内容首行在 +2)"
+           % (x.region.y, dlg.region.y))
+        ck("%s × 靠右(x 在弹窗右半区)" % label,
+           x.region.x > dlg.region.x + dlg.region.width // 2,
+           "x.x=%d dlg=%r" % (x.region.x, dlg.region))
+
+    app = tui.make_app(lambda *a: None, banner="")
+    async with app.run_test(size=(100, 34)) as pilot:
+        await pilot.pause()
+
+        async def _open_and_check(launch, modal_name, expect, label):
+            """起线程跑 launch()(会阻塞等弹窗结果),等弹窗出现 → 点 × → 比对结果。"""
+            res = {}
+            th = threading.Thread(target=lambda: res.__setitem__("v", launch()), daemon=True)
+            th.start()
+            shown = False
+            for _ in range(80):
+                await pilot.pause(); await asyncio.sleep(0.03)
+                if app.screen.__class__.__name__ == modal_name:
+                    shown = True; break
+            ck("%s 弹出" % label, shown, app.screen.__class__.__name__)
+            if not shown:
+                return
+            _check_pos(app.screen, label)
+            await pilot.click(".closex")
+            for _ in range(80):
+                await pilot.pause(); await asyncio.sleep(0.03)
+                if not th.is_alive():
+                    break
+            th.join(timeout=3)
+            _closed = app.screen.__class__.__name__ != modal_name
+            # 两条都要:①结果值对;②**弹窗真的关掉了**。
+            # 只查结果值会被"什么都不做"骗过去 —— 这两个弹窗的取消值本身就是 None,
+            # 空操作拿到的也是 None,只比值等于假绿(踩过)。
+            ck("%s 点 × 关闭" % label, _closed, app.screen.__class__.__name__)
+            ck("%s 点 × 等价 Esc(结果=%r)" % (label, expect),
+               _closed and res.get("v") == expect, repr(res.get("v")))
+            if not _closed or th.is_alive():
+                # 点 × 没生效(被测行为失败)→ 别让残留的弹窗把后续用例全带崩,
+                # 先强制关掉再继续,这样一次只红该红的那条。
+                try:
+                    app.screen.dismiss(None)
+                except Exception:
+                    pass
+                for _ in range(30):
+                    await pilot.pause(); await asyncio.sleep(0.02)
+                    if not th.is_alive():
+                        break
+
+        # 1) 确认框:Esc = "否" → False(不是 None)
+        await _open_and_check(lambda: app._confirm_blocking("确认测试", "markX", "是否执行"),
+                              "ConfirmModal", False, "ConfirmModal")
+        # 2) 单行输入:Esc = 取消 → None
+        await _open_and_check(lambda: app._line_blocking("请输入 AUTO"),
+                              "InputModal", None, "InputModal")
+        # 3) 历史编号选择:Esc = 取消 → None
+        await _open_and_check(lambda: app._line_blocking("请选择", ["a.json", "b.json"]),
+                              "HistoryPickModal", None, "HistoryPickModal")
+
+        def _click_x_safe():
+            """点 ×;找不到就返回 False(不抛,免得一条缺失把后面全带崩)。"""
+            try:
+                if _find_x(app.screen) is None:
+                    return False
+                return True
+            except Exception:
+                return False
+
+        # 4) 工作目录菜单:直接点开 → 点 × 应关闭(不跳文件管理器/不换目录)
+        await pilot.click("#workdirbar")
+        await pilot.pause()
+        ck("WorkdirMenuModal 弹出", app.screen.__class__.__name__ == "WorkdirMenuModal",
+           app.screen.__class__.__name__)
+        _check_pos(app.screen, "WorkdirMenuModal")
+        if _click_x_safe():
+            await pilot.click(".closex")
+        await pilot.pause()
+        ck("WorkdirMenuModal 点 × 关闭(回到主屏)",
+           app.screen.__class__.__name__ != "WorkdirMenuModal", app.screen.__class__.__name__)
+        if app.screen.__class__.__name__ == "WorkdirMenuModal":
+            app.screen.dismiss(None)
+            await pilot.pause()
+
+        # 5) 厂商/model 选择框:点 × 关闭,且不切换任何东西
+        _m_before = os.environ.get("WCHAT_MODEL")
+        await pilot.click("#foot_model")
+        await pilot.pause()
+        ck("PickModal 弹出", app.screen.__class__.__name__ == "PickModal",
+           app.screen.__class__.__name__)
+        _check_pos(app.screen, "PickModal")
+        if _click_x_safe():
+            await pilot.click(".closex")
+        await pilot.pause()
+        ck("PickModal 点 × 关闭(回到主屏)",
+           app.screen.__class__.__name__ != "PickModal", app.screen.__class__.__name__)
+        ck("PickModal 点 × 不改变模型(等价 Esc 取消)",
+           os.environ.get("WCHAT_MODEL") == _m_before,
+           "%r -> %r" % (_m_before, os.environ.get("WCHAT_MODEL")))
+        if app.screen.__class__.__name__ == "PickModal":
+            app.screen.dismiss(None)
+            await pilot.pause()
+
+
+try:
+    asyncio.run(_closex_check())
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("29 弹窗 × 检查无异常", False, repr(_e))
+
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)
