@@ -11,6 +11,7 @@
 """
 import base64
 import io
+import json
 import os
 import subprocess
 import sys
@@ -262,6 +263,57 @@ finally:
     _sh.rmtree(_tmpd, ignore_errors=True)
     for _k in ("WCHAT_HISTORY_DIR", "WCHAT_LAST_PROMPT_TOKENS",
                "WCHAT_LAST_CACHED_TOKENS", "WCHAT_LAST_USAGE_SEEN"):
+        os.environ.pop(_k, None)
+
+# ── /l 载入历史**不许污染当前厂商/模型配置** ──────────────────────────────────
+# 真实故障(用户实报):deepseek flash 下存了一份历史,下次用 mimo 启动 → /l 载入它 →
+# 旧格式历史里带 `model: deepseek-flash`,被回写进 os.environ["WCHAT_MODEL"],
+# 而 BASE_URL 仍是 mimo 的 → 下一次请求 400(模型名不属于该厂商)。
+# 规矩:历史恢复的是**对话**,不是配置;配置的真源是 ~/.ct/config。
+_tmpd2 = tempfile.mkdtemp(prefix="repl_l2_")
+try:
+    _hp2 = os.path.join(_tmpd2, "deepseek会话.json")
+    with open(_hp2, "w", encoding="utf-8") as _f:
+        _f.write(json.dumps({
+            "model": "deepseek-flash",                 # 旧格式(history.pack)带的快照字段
+            "thinking": {"type": "disabled"},
+            "messages": [{"role": "system", "content": "S"},
+                         {"role": "user", "content": "U"}],
+            "title": "deepseek会话",
+        }))
+    os.environ["WCHAT_HISTORY_DIR"] = _tmpd2
+    # 当前环境是 mimo(mimo 端点 + mimo 模型 + 思考开)
+    os.environ["WCHAT_MODEL"] = "mimo-v2.5"
+    os.environ["FLASH_MODEL"] = "mimo-v2.5"
+    os.environ["BASE_URL"] = "https://api.xiaomimimo.com/v1/chat/completions"
+    os.environ["WCHAT_THINKING"] = "enabled"
+    _s2 = Session(messages_json="[]", msg_count=0, model="mimo-v2.5", thinking="enabled")
+    _hdr = []
+    _orig_rh = _repl._render_history
+    _repl._render_history = lambda msgs, header="": _hdr.append(header)   # 抓抬头看有没有提示
+    try:
+        _repl._default_meta("list_history", "1", session=_s2)
+    finally:
+        _repl._render_history = _orig_rh
+    ck("/l 载入他厂历史:模型名不被改写(仍是 mimo)",
+       os.environ.get("WCHAT_MODEL") == "mimo-v2.5", repr(os.environ.get("WCHAT_MODEL")))
+    ck("/l 载入他厂历史:思考档不被改写(仍是 enabled)",
+       os.environ.get("WCHAT_THINKING") == "enabled", repr(os.environ.get("WCHAT_THINKING")))
+    ck("/l 载入他厂历史:会话对象的 model/thinking 也不被改写",
+       _s2.model == "mimo-v2.5" and _s2.thinking == "enabled",
+       "%r/%r" % (_s2.model, _s2.thinking))
+    ck("/l 载入他厂历史:BASE_URL 原样", "xiaomimimo" in (os.environ.get("BASE_URL") or ""),
+       repr(os.environ.get("BASE_URL")))
+    ck("/l 载入他厂历史:消息照常换成那份历史", _s2.msg_count == 2, repr(_s2.msg_count))
+    # 只提示、不切换 —— 提示里要点出"历史产生于什么",否则用户不知道为什么没跟着变
+    _allhdr = "\n".join(_hdr)
+    ck("/l 抬头提示历史用的模型", "deepseek-flash" in _allhdr, repr(_allhdr[-200:]))
+    ck("/l 抬头提示当前模型且说明不随历史切换",
+       "mimo-v2.5" in _allhdr and "不随历史切换" in _allhdr, repr(_allhdr[-200:]))
+finally:
+    import shutil as _sh2
+    _sh2.rmtree(_tmpd2, ignore_errors=True)
+    for _k in ("WCHAT_HISTORY_DIR", "WCHAT_MODEL", "FLASH_MODEL", "BASE_URL", "WCHAT_THINKING"):
         os.environ.pop(_k, None)
 
 print("RESULT total=%d pass=%d fail=%d" % (p + f, p, f))

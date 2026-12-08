@@ -1282,6 +1282,13 @@
 > 光清 env 不够——`Session.from_env()` 更早读进去了）；**`/l` 载入历史**时归零（旧对话的用量不属于这份新历史）。
 > **默认档改为 flash + thinking**（`session.set_flash` / `Session.thinking` / `cli.parse` / 换厂商后归位，全部 `enabled`）。
 > 厂商侧只认 `enabled`/`disabled` 两个值，故默认取 `enabled`。文案 `/stf`、`-stf`、弹窗「关闭思考 (off)」同步更新。
+> **`/l` 载入历史只恢复"对话",不恢复"配置"**（用户实报的真 bug）：旧格式历史（`history.pack` 写的）里带
+> `model`/`thinking` 快照，而 `/l` 原先把它们回写进 `os.environ["WCHAT_MODEL"]` —— 于是 **mimo 环境下载入一份
+> deepseek 历史**会得到"mimo 的 BASE_URL + `model=deepseek-flash`"，下一次请求必然 **400**（模型名不属于该厂商）。
+> 用户历史库实测 **8/53** 份带 `model` 字段（qwen3.8-flash / deepseek-v4-flash / deepseek-flash / mimo-v2.5 …）。
+> 现在读出来**只做信息提示**（"该历史产生于 X；当前模型 Y —— 模型/厂商配置不随历史切换"），环境与会话字段一律不动。
+> 提示拼进历史抬头：非 TUI 直接进 stdout；TUI 由 `_mount_history` 拆成"首行粗体 + 其余暗色"，
+> 所以 `-simplest`（丢弃 stdout）下也看得见。
 > **连带改的断言**：原「输入框贴底（bottom==屏高）」的回归锁改为「状态行贴底 + 输入框紧贴其上方」，真 tmux 的
 > 顶角行由 `r-2` 改 `r-3`（位置下移一格，意图不变）。
 >

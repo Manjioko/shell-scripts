@@ -186,21 +186,40 @@ def _default_meta(action, arg, session=None):
                    "WCHAT_LAST_IMAGE_TOKENS", "WCHAT_LAST_COMPLETION_TOKENS",
                    "WCHAT_LAST_USAGE_SEEN"):
             os.environ.pop(_k, None)
+        # 历史文档里的 model/thinking 是**当时那份对话的快照**,不是配置。
+        # 配置的真源是 ~/.ct/config(以及当下环境的 BASE_URL/WCHAT_API_KEY)。两者混用会直接报错:
+        # 实测复现:mimo 环境下 `/l` 载入一份 deepseek 历史 → WCHAT_MODEL 被改成 deepseek-flash,
+        # 而 BASE_URL 仍是 mimo 的 → 下一次请求必然 400(模型名不属于该厂商)。
+        # 旧格式历史(history.pack 写的)带 model 字段,用户历史库里实测有 8/53 份是这种。
+        # 所以这里**只恢复对话,不恢复配置**:读出来只为给一句信息提示,绝不写环境/会话字段。
+        _h_model = ""
+        _h_think = ""
         if isinstance(data, dict):
-            if data.get("model"):
-                sess.model = data["model"]; os.environ["WCHAT_MODEL"] = data["model"]
-            if data.get("thinking"):
-                th = data["thinking"]
-                if isinstance(th, dict):
-                    th = th.get("type")
-                if th in ("enabled", "disabled"):
-                    sess.thinking = th; os.environ["WCHAT_THINKING"] = th
+            _h_model = str(data.get("model") or "").strip()
+            _th = data.get("thinking")
+            if isinstance(_th, dict):
+                _th = _th.get("type")
+            if _th in ("enabled", "disabled"):
+                _h_think = _th
         try:
             from wchat_py.cli import _reset_image_refs
             _reset_image_refs()
         except Exception:
             pass
         _switch = "切换到 %s(共 %d 条消息)" % (path, len(msgs))
+        # 模型/思考若与当前不同,**只提示不切换**(见上面那段注释:切了就会用 A 家的模型名打 B 家端点)。
+        # 提示拼进抬头:非 TUI 直接打到 stdout;TUI 由 _mount_history 拆成"首行粗体 + 其余暗色",
+        # 这样 -simplest(丢弃 stdout)下也看得见。
+        _cur_model = (os.environ.get("WCHAT_MODEL") or os.environ.get("FLASH_MODEL") or "")
+        _cur_think = os.environ.get("WCHAT_THINKING") or "enabled"
+        _notes = []
+        if _h_model and _cur_model and _h_model != _cur_model:
+            _notes.append("ℹ 该历史产生于 %s;当前模型 %s —— 模型/厂商配置不随历史切换"
+                          % (_h_model, _cur_model))
+        if _h_think and _h_think != _cur_think:
+            _notes.append("ℹ 该历史的思考档为 %s;当前为 %s(未改动)" % (_h_think, _cur_think))
+        if _notes:
+            _switch = _switch + "\n" + "\n".join(_notes)
         # TUI 有 history hook 时由它原生渲染(含抬头);此时不往 shim 打清屏/切换行(会被原生清屏覆盖)。
         _has_hist_hook = False
         try:

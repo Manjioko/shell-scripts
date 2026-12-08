@@ -3365,7 +3365,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._has_blocks = False
             self._set_welcome(False)          # 准备挂历史 → 亮出 #content;挂完再按是否为空决定欢迎
             if header:
-                self._mount(Text(header, style="bold"))
+                # 抬头可能带多行:首行是"切换到…",其余是 `ℹ …` 信息提示(例如"该历史产生于 X,
+                # 当前模型 Y,模型配置不随历史切换")。首行粗体、其余暗色,别让提示抢了正文的视觉。
+                _hlines = header.split("\n")
+                self._mount(Text(_hlines[0], style="bold"))
+                for _hl in _hlines[1:]:
+                    if _hl.strip():
+                        self._mount(Text(_hl, style="dim"))
             from wchat_py import repl as _repl
             body = [m for m in msgs[1:] if isinstance(m, dict)]   # 跳过 system
             folded = max(0, len(body) - self.HIST_MAX)
