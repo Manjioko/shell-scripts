@@ -389,6 +389,51 @@ ck("普通 https git 仓库仍是 git",
 ck("带 tree 子目录仍解析出 subdir",
    parse_source("https://github.com/octo/repo/tree/main/sub")["subdir"] == "sub", "wrong subdir")
 
+print("=== 9. 名字三方一致:frontmatter / 目录名 / read_skill ===")
+# 真实故障(2026-12,装 https://github.com/pacb9148/uiux-promax-skill):7 个技能里
+# 6 个的 frontmatter 写成 `name: ckm:design` —— `ckm:` 是 **Claude Code 插件的命名空间**
+# (该仓库 `.claude-plugin/marketplace.json` + `metadata.author: claudekit`),前缀是插件
+# 身份,不是技能身份,真名就是冒号后面那段(与目录名一致)。旧代码拿带前缀的名字去卡
+# `[a-z0-9-]`,于是 7 个只装上 1 个,其余全被判"不是合法标识"。
+# 更贵的一半是:报错建议的 `--name` 只改目录名,`SKILL.md` 里的 name 原样保留,而
+# 注入侧按 frontmatter 列名字、读取侧按目录名找文件 ⇒ 装完列着一个 `read_skill`
+# 永远读不到的名字,且没有任何报错。
+from wchat_py.skill import read_skill as _read_skill  # noqa: E402
+
+r_ns = os.path.join(W, "r_ns")
+mk_skill(os.path.join(r_ns, "skills", "nsone"), "ckm:ns-one")
+mk_skill(os.path.join(r_ns, "skills", "nstwo"), "ckm:nstwo")
+rc, out = run(["add", r_ns, "--all", "--yes"])
+_ns_md = os.path.join(SKILLS, "ns-one", "SKILL.md")
+ck("frontmatter 的 `ckm:` 命名空间前缀能装(不再被判非法)",
+   rc == 0 and os.path.isfile(_ns_md), out[-300:])
+_md = open(_ns_md, encoding="utf-8").read() if os.path.isfile(_ns_md) else ""
+ck("装进来的 SKILL.md 的 name 被改成安装名(注入名与目录名必须同源)",
+   "name: ns-one" in _md and "ckm:" not in _md.split("---")[1], _md[:140])
+_line = _scan(SKILLS, "30", "200", "1")
+ck("注入列表里的名字 == 目录名(不列一个读不到的名字)",
+   "- ns-one:" in _line, _line[:400])
+_rd = _read_skill("ns-one", SKILLS, "30000", "1")
+ck("read_skill 用列表里的名字能读到(三方一致)",
+   _rd["status"].startswith(" 已读取技能"), _rd["content"][:80])
+# `--name` 覆盖同样要落进 SKILL.md,否则"救回来"的名字照样读不到
+r_nm = os.path.join(W, "r_nm")
+mk_skill(os.path.join(r_nm, "skills", "rename-me"), "ckm:orig-name")
+rc, out = run(["add", r_nm, "--skill", "rename-me", "--name", "renamed-x", "--yes"])
+_nm_md = os.path.join(SKILLS, "renamed-x", "SKILL.md")
+ck("--name 覆盖后 SKILL.md 里的 name 同步改掉",
+   rc == 0 and os.path.isfile(_nm_md) and "name: renamed-x" in
+   open(_nm_md, encoding="utf-8").read(), out[-300:])
+ck("--name 之后注入名也是新名且 read_skill 能读",
+   "- renamed-x:" in _scan(SKILLS, "30", "200", "1")
+   and _read_skill("renamed-x", SKILLS, "30000", "1")["status"].startswith(" 已读取技能"))
+# 归一不能变成"什么都洗":没有命名空间前缀的脏名字仍然必须拒(否则目录名/列表名/正文名三方不一致)
+r_dirty = os.path.join(W, "r_dirty")
+mk_skill(os.path.join(r_dirty, "skills", "dirtyone"), "Bad Name Here")
+rc, out = run(["add", r_dirty, "--all", "--yes"])
+ck("没有命名空间前缀的非法名仍然拒(不做无依据的清洗)",
+   rc != 0 and "合法标识" in out, out[-220:])
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 shutil.rmtree(W, ignore_errors=True)
 sys.exit(0 if F == 0 else 1)

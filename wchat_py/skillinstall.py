@@ -57,6 +57,14 @@ MAX_BYTES = 20 * 1024 * 1024
 MAX_FILES = 2000
 
 _NAME_OK = re.compile(r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
+# 插件命名空间前缀:`ckm:design`、`some-plugin:skill-name`。
+#
+# Claude Code 的插件市场用 `<plugin>:<skill>` 给技能名加命名空间(真实例子:
+# https://github.com/pacb9148/uiux-promax-skill 的 6 个技能全是 `ckm:xxx`,
+# 仓库里 `.claude-plugin/marketplace.json` + `metadata.author: claudekit` 可佐证)。
+# **前缀是插件身份,不是技能身份** —— 真名就是冒号后面那段,而且通常与目录名一致。
+# 旧代码拿带前缀的整串去卡 `[a-z0-9-]`,于是"看着完全正常"的 7 个技能只装上 1 个。
+_NS = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*:(.+)$")
 _DEPS = ("requirements.txt", "package.json", "pyproject.toml",
          "environment.yml", "Pipfile", "setup.py")
 
@@ -84,6 +92,45 @@ def norm_name(raw):
         raise SkillError("技能名 %r 不是合法标识(只允许 a-z0-9-、且不能以 - 开头/结尾),"
                          "请用 --name 指定一个合法名字" % s)
     return low
+
+
+def resolve_name(raw):
+    """frontmatter 的 name → 安装名。返回 (名字, 说明)。
+
+    只做**一种**归一,且必须能被预览打印出来(不静默):
+
+      插件命名空间去前缀 —— `ckm:design` → `design`。
+
+    只认这一种形状,是因为它有明确的外部约定(Claude 插件市场的 `<plugin>:<skill>`),
+    去掉前缀之后剩的就是技能自己的名字;而且这段名字通常与本仓库里的目录名一致,
+    归一不会凭空造出一个新身份。
+
+    其余不合法形状**仍然报错**:把 `Bad Name Here` 洗成 `bad-name-here` 属于猜,
+    猜出来的名字与仓库里的目录名、README 里写的名字多半对不上,反而制造"三方不一致"
+    (注:注入侧按 frontmatter 列名、读取侧按目录名找文件,不一致 = 装上但永远读不到)。
+    """
+    s = str(raw or "").strip()
+    if not s:
+        raise SkillError("技能名(frontmatter 的 name)是空的,无法安装")
+    low = s.lower()
+    if len(low) <= 30 and _NAME_OK.match(low):
+        if low == s:
+            return low, ""
+        return low, "frontmatter 里写的是 %r,已改为小写 %s" % (s, low)
+    m = _NS.match(s)
+    if m:
+        tail = m.group(1).strip()
+        if tail:
+            try:
+                name = norm_name(tail)
+            except SkillError:
+                name = ""
+            if name:
+                return name, ("frontmatter 里写的是 %r(`<插件>:<技能>` 命名空间),"
+                              "安装名取冒号后的 %r" % (s, name))
+    # 与 norm_name 同一套措辞:用户/模型看到的是同一条规则,只是这里多了"能救多少"的说明
+    norm_name(s)          # 抛错(长度/非法字符),文案与 norm_name 完全一致
+    return low, ""
 
 
 def _frontmatter(path):
@@ -537,8 +584,14 @@ def inspect_skill(d, root, max_bytes=MAX_BYTES, max_files=MAX_FILES, excludes=()
     name_raw, desc = _frontmatter(os.path.join(d, "SKILL.md"))
     # `--name` 既能把名字改短,也能**救回** frontmatter 里不合法的名字(报错里就是这么
     # 建议的)。给了就以它为准,不再校验原名字 —— 否则那条建议等于没用。
-    name = norm_name(name_override) if name_override \
-        else norm_name(name_raw or os.path.basename(os.path.normpath(d)))
+    # 两条路都要记一句"名字是怎么来的",因为装进去的 SKILL.md 会被改名(见
+    # `_set_name_in_skill_md`),预览必须让人看见到底改了什么。
+    if name_override:
+        name = norm_name(name_override)
+        note = ("--name 指定;frontmatter 里写的是 %r" % name_raw) if name_raw != name else ""
+    else:
+        name, note = resolve_name(name_raw or os.path.basename(os.path.normpath(d)))
+        name_raw = name_raw or name
     if not desc:
         raise SkillError(
             "技能 %s 的 SKILL.md 没有 description。description 是**唯一的触发面**"
@@ -554,6 +607,7 @@ def inspect_skill(d, root, max_bytes=MAX_BYTES, max_files=MAX_FILES, excludes=()
     return {
         "name": name,
         "name_raw": name_raw,
+        "name_note": note,
         "description": desc,
         "desc_bytes": desc_bytes,
         "desc_budget": dmax,
@@ -581,9 +635,11 @@ def plan(spec, info, commit=""):
     lines = ["", "来源: %s  %s" % (spec["url"] + ("#" + spec["ref"] if spec.get("ref") else ""),
                                 ("· commit " + commit) if commit else ""),
              "技能: %s" % info["name"]]
-    if info["name_raw"] and info["name_raw"] != info["name"]:
-        lines.append("      (frontmatter 里写的是 %r,已按小写归一到 %s)"
-                     % (info["name_raw"], info["name"]))
+    if info.get("name_note"):
+        lines.append("      %s" % info["name_note"])
+        if info.get("name_raw") and info["name_raw"] != info["name"]:
+            lines.append("      落盘的 SKILL.md 里 name 会一并改成 %s"
+                         "(注入按它列名,读正文按目录名找文件,两者必须一致)" % info["name"])
     lines.append("描述: %s" % info["description"])
     tag = "共 %d 字 / %d 字节" % (len(info["description"]), info["desc_bytes"])
     if info["desc_truncated"]:
@@ -631,6 +687,50 @@ def _sha256(path):
     return h.hexdigest()
 
 
+def _set_name_in_skill_md(path, name):
+    """把**将要落盘的那份** SKILL.md 里 frontmatter 的 name 改成安装名。返回是否改动。
+
+    为什么必须改:注入侧按 **frontmatter 的 name** 列技能(`skill.py: scan_skills`),
+    读取侧按 **目录名** 找文件(`skill.py: read_skill`)。两者不一致时,系统提示里就列着
+    一个 `read_skill` 永远读不到的名字 —— 装完不报错,模型照着读才发现("技能不存在"),
+    看起来像技能坏了。真实触发:uiux-promax-skill 那批 `ckm:design`,以及 `--name` 覆盖
+    (它只改目录名,原件里的 name 原样保留)。
+
+    只改**落盘副本**,不动来源;只认第一对 `---` 之间的 `name:` 行。没有 name: 行时
+    不动 —— 注入侧本来就会退回目录名,两侧天然一致。
+    """
+    try:
+        with open(path, "rb") as fh:
+            text = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return False
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != "---":
+        return False
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            return False
+        if lines[i].startswith("name:"):
+            if lines[i][len("name:"):].strip() == name:
+                return False
+            lines[i] = "name: " + name
+            with open(path, "wb") as fh:
+                fh.write("\n".join(lines).encode("utf-8"))
+            return True
+    return False
+
+
+def _tree_hashes(root):
+    """按**落盘后的**目录重算逐文件 sha256(改名/改写之后才算得准)。"""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for f in sorted(filenames):
+            p = os.path.join(dirpath, f)
+            out.append({"path": os.path.relpath(p, root), "sha256": _sha256(p)})
+    return out
+
+
 def install_one(info, spec, commit="", force=False, dry_run=False):
     """真正落盘。返回 (目标目录, 备份目录或空串)。"""
     dest_root = skills_home()
@@ -655,6 +755,8 @@ def install_one(info, spec, commit="", force=False, dry_run=False):
         # symlinks=False = **解引用**:见文件头铁律 4
         shutil.copytree(info["dir"], tmp, symlinks=False,
                         ignore=_ignore_factory(info["dir"], info.get("excludes")))
+        # 名字三方对齐:注入按 frontmatter、读取按目录名,改名只改目录会造出读不到的名字
+        renamed = _set_name_in_skill_md(os.path.join(tmp, "SKILL.md"), info["name"])
         meta = {
             "source": spec["url"],
             "ref": spec.get("ref") or "",
@@ -662,7 +764,12 @@ def install_one(info, spec, commit="", force=False, dry_run=False):
             "subdir": spec.get("subdir") or "",
             "installed_at": datetime.datetime.now().isoformat(timespec="seconds"),
             "bytes": info["bytes"],
-            "files": [{"path": rel, "sha256": _sha256(p)} for rel, p, _ in info["files"]],
+            # 装进来的 SKILL.md 可能被改过 name(见 `_set_name_in_skill_md`),
+            # 这里记原值,才能事后分清"来源写的是什么"与"我们改成了什么"。
+            "name": info["name"],
+            "name_in_source": info.get("name_raw", ""),
+            "name_rewritten": renamed,
+            "files": _tree_hashes(tmp),
         }
         with open(os.path.join(tmp, ".source.json"), "w", encoding="utf-8") as fh:
             json.dump(meta, fh, ensure_ascii=False, indent=2, sort_keys=True)
