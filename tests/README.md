@@ -1289,6 +1289,14 @@
 > `TUI功能`(`python3 tests/tui_test.py`,**89/89**)、`TUI终端`(`bash tests/tui_term_test.sh`,
 > **18/18**,需 tmux)。闸门数 **76 → 79**;全量 `run=79 pass=79 fail=0 skip=1`(skip 仍是主套件)。
 >
+> **过期测试清理 + 补上缺的闸门**:`tests/cli_repl_e2e.py` 已删除。它断言"管道 stdin 跑两轮交互",
+> 而那个能力在 `62f48c9 refactor!`(废弃非 TUI 交互)时就被删了 —— 于是它一直红/崩(FileNotFoundError),
+> 却因为**不在 run_gates 清单里**没人发现,正是"测试不在清单里会随架构悄悄漂红"的活例子。
+> 想测的进程级入口接线已由 `tests/py_entry_e2e.py` 覆盖(`-st` 单轮真子进程+真桩网关 rc=0、非 TTY 不带 `-st` rc=2),
+> 现把后者**并入 run_gates**(闸门名 `进程入口`),让这一层真正有闸门守。
+> 同时修 `py_entry_e2e` 的健壮性:两处 `subprocess.run` 兜 `TimeoutExpired/OSError`,变异时退化
+> **2 条 FAIL + 结论行**而不是 traceback 崩掉(崩了没有 RESULT,看起来像"测试坏了"而非"产品坏了")。
+>
 > **自举**(本轮关键设计):run_gates 用宿主 `python3`(本机 3.9,无 textual)跑这两道。
 > 它们开头自检 `import textual`,失败则**自动 `os.execv` 到带 textual 的解释器**重新执行
 > (`WCHAT_TUI_PY` → `~/.ct/venv/bin/python` → `.scratch/tui_venv/bin/python`);都找不到才

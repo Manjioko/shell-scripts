@@ -88,17 +88,27 @@ for k in ("AUTO_MODE", "WCHAT_AUTO_MODE", "MAX_TOOL_ROUNDS", "WCHAT_MODEL", "WCH
     env.pop(k, None)
 
 try:
+    # 两处 subprocess.run 都要兜住 TimeoutExpired/OSError:
+    # 交互一旦被误放行进非 TTY(比如有人删了"非 TTY 拒绝"),子进程会挂到超时。
+    # 那时**必须报成 FAIL + 结论行**,而不是抛 traceback 崩掉 —— 崩了就没有 RESULT,
+    # 看起来像"测试坏了"而不是"产品坏了",归因会被带偏(本项目反复强调:红要红得清楚)。
+    def _run(argv, timeout):
+        try:
+            return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, env=env, cwd=d, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return type("R", (), {"returncode": -9, "stdout": "",
+                                  "stderr": "超时(%ss,疑似误入交互)" % timeout})()
+        except OSError as e:
+            return type("R", (), {"returncode": -1, "stdout": "", "stderr": "启动失败:%s" % e})()
+
     # A. 单轮 -st:能跑通一轮,答案上屏,退出码 0
-    a = subprocess.run([PY, "-m", "wchat_py.cli", "-st", "hi"],
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                       env=env, cwd=d, timeout=60)
+    a = _run([PY, "-m", "wchat_py.cli", "-st", "hi"], 60)
     ck("-st 单轮 rc=0", a.returncode == 0, "rc=%r err=%r" % (a.returncode, a.stderr[-200:]))
     ck("-st 单轮答案出现在 stdout", "HELLO-PY" in (a.stdout or ""), repr((a.stdout or "")[-200:]))
 
     # B. 非 TTY 且不带 -st:不再进交互,清晰报错 + rc=2
-    b = subprocess.run([PY, "-m", "wchat_py.cli"],
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                       env=env, cwd=d, timeout=30)
+    b = _run([PY, "-m", "wchat_py.cli"], 30)
     _err = (b.stderr or "") + (b.stdout or "")
     ck("非 TTY 交互 rc=2", b.returncode == 2, "rc=%r" % (b.returncode,))
     ck("非 TTY 交互提示要求真终端并指 -st", ("TTY" in _err and "-st" in _err), repr(_err[-200:]))
@@ -107,4 +117,3 @@ finally:
 
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)
-

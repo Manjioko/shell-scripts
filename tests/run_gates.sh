@@ -210,6 +210,18 @@ GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('-simplest:隐藏思考/工具/输出箱,只留正文流式 + 状态行(跑马灯点1→2→3+渐变,逐段循环:正文出现→处理完成,工具轮边界→新等待行);默认不受影响')
 
+# 进程级入口接线:真子进程 + 真 SSE 桩网关。
+#   A. `-st "hi"` 单轮能跑通(rc=0、答案上屏)
+#   B. 非 TTY 且不带 -st 时**不再进交互**(rc=2 + 指 -st)
+# 为什么单独守:这层是"main → parse → 分支"的**跨进程**接线,任何 in-process 测试都盖不到
+# (它们直接 import 调函数,绕过了真实入口)。而 tests/cli_repl_e2e.py 就是因为这类断言的
+# 载体("管道 stdin 多轮交互")被 62f48c9 删除后,一直红着没人发现 —— 它不在本清单里。
+GATE_NAMES+=('进程入口')
+GATE_CMDS+=('python3 tests/py_entry_e2e.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('跨进程入口接线:真子进程+真 SSE 桩网关 —— -st 单轮 rc=0 且答案上屏;非 TTY 不带 -st 不进交互(rc=2 且提示用 -st)')
+
 # 字幕工具(音频转字幕):分句/字符级对齐/SRT·VTT·TXT 序列化 + e2e。全离线
 # (桩 subprocess / find_spec / model_present),不装重依赖、不下模型、不联网。
 GATE_NAMES+=('音频字幕')
