@@ -176,6 +176,16 @@ def _default_meta(action, arg, session=None):
         sess.msg_count = len(msgs)
         sess.chat_title = os.path.basename(path)
         os.environ["WCHAT_CHAT_TITLE"] = sess.chat_title
+        # 换了一份对话 = 上一次请求的 usage 已经**不属于**当前上下文,必须清掉:
+        # 否则 `/u` 与底栏会把旧对话的 prompt_tokens 当成这份历史的用量(数字看着像真的,其实张冠李戴)。
+        # 清成 0 后两边都退回"字节粗算",这才是这份历史的真实估算。
+        sess.last_prompt_tokens = 0
+        sess.last_cached_tokens = 0
+        sess.last_image_tokens = 0
+        for _k in ("WCHAT_LAST_PROMPT_TOKENS", "WCHAT_LAST_CACHED_TOKENS",
+                   "WCHAT_LAST_IMAGE_TOKENS", "WCHAT_LAST_COMPLETION_TOKENS",
+                   "WCHAT_LAST_USAGE_SEEN"):
+            os.environ.pop(_k, None)
         if isinstance(data, dict):
             if data.get("model"):
                 sess.model = data["model"]; os.environ["WCHAT_MODEL"] = data["model"]
@@ -305,7 +315,7 @@ def _default_meta(action, arg, session=None):
         s.model = os.environ.get("WCHAT_MODEL", "")
         s.flash_model = os.environ.get("FLASH_MODEL", s.model)
         s.pro_model = os.environ.get("PRO_MODEL", s.flash_model)
-        s.thinking = "disabled"
+        s.thinking = "enabled"
         s.web_provider = os.environ.get("WEB_SEARCH_PROVIDER", s.web_provider)
         inp_msg("✅ 已切换到厂商 %s(model=%s;对话上下文保留)"
                 % (name, s.model or "?"))
@@ -326,12 +336,12 @@ def _default_meta(action, arg, session=None):
             # 只关思考,**不动当前模型**(与 model_flash 的区别:那个会顺带把模型拉回 flash)。
             s.thinking = "disabled"
             os.environ["WCHAT_THINKING"] = "disabled"
-            inp_msg("✅ 已关闭思考模式 (default)")
+            inp_msg("✅ 已关闭思考模式 (off)")
         else:
             _m = set_flash(s)
             os.environ["WCHAT_MODEL"] = _m
-            os.environ["WCHAT_THINKING"] = "disabled"
-            inp_msg("✅ 已恢复默认 (model=%s, thinking=disabled)" % _m)
+            os.environ["WCHAT_THINKING"] = "enabled"
+            inp_msg("✅ 已恢复默认 (model=%s, thinking=enabled)" % _m)
         return True
     if action == "skill_save":
         import json as _json

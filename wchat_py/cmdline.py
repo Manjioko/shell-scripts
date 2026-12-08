@@ -45,7 +45,7 @@ SLASH_COMMANDS = [
     ("/skill",  "从当前对话提炼技能并保存", "run", None),
     ("/fs",     "立即保存当前对话历史", "run", None),
     ("/stp",    "切换到 pro 模型", "run", None),
-    ("/stf",    "恢复默认(flash 模型,关闭思考)", "run", None),
+    ("/stf",    "恢复默认(flash 模型,开启思考)", "run", None),
     ("/stt",    "开启思考模式", "run", None),
     ("/noauto", "关闭 auto,恢复逐次人工确认", "run", None),
     ("/mcp",    "立刻连接 MCP server(按需模式下平时不连接)", "run", None),

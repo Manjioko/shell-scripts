@@ -253,7 +253,8 @@ def _open_path_in_file_manager(path):
         return False, "打不开文件管理器(%s)" % e
 
 
-def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_change=None):
+def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_change=None,
+             token_info=None):
     """构造(不 run)WchatApp。handle_line(text, emit, stream, reason[, poll_pending]):
        emit(s)   -> log 通道(横幅/工具/错误)
        stream(s) -> live 区正文(普通亮度)
@@ -264,6 +265,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
     on_workdir_change(new_root) 在工作目录切换成功后调用(供 cli 侧按新根重建会话 system 提示;
     可选,缺省 None 则只改 cwd/env,不碰会话)。
     first_turn:非空时,进入后自动把这句话作为**第一轮**发出去(对应 `wchat "内容"`)。
+    token_info() -> (used, limit):底栏 token 的数字来源。**必须给**,否则底栏只读
+    `WCHAT_LAST_PROMPT_TOKENS` —— 那个变量被 `_call_llm` 在每轮开头清空(为记账准确),
+    于是运行中会闪 0;且 `/l` 载入历史后根本没发过请求,它会一直是 0(用户实报两例)。
+    由 cli 侧传入一个"真实 usage → 上次真值 → 字节粗算"的降级链(与 `/u` 同一套口径)。
     textual 缺失抛 RuntimeError。"""
     if not available():
         raise RuntimeError("textual 未安装")
@@ -1860,6 +1865,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._git_poll_timer = None
             # 切换工作目录成功后的回调(cli 侧用它按新根重建会话 system;可为 None)。
             self._on_workdir_change = on_workdir_change
+            # 底栏 token 的数字来源(见 make_app docstring)。None 时退回只读环境变量
+            # —— 那只在"刚发过请求且本轮还没开始"时才准,故 cli 侧总会传。
+            self._token_info = token_info
             # 底部状态行:厂商名(读配置文件,不能每 0.04s 读一次 → 缓存在这里,由 _foot_reload_vendor 刷)
             # 与右侧文案的上一版(避免每 tick 都 update 触发无谓重绘)。
             self._foot_vendor = ""
@@ -3546,14 +3554,23 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 model = os.environ.get("WCHAT_MODEL") or os.environ.get("FLASH_MODEL") or ""
                 think = "think" if (os.environ.get("WCHAT_THINKING") or "disabled") == "enabled" \
                     else "default"
-                try:
-                    used = int(os.environ.get("WCHAT_LAST_PROMPT_TOKENS") or 0)
-                except (TypeError, ValueError):
-                    used = 0
-                try:
-                    lim = int(os.environ.get("TOKEN_THRESHOLD") or 0)
-                except (TypeError, ValueError):
-                    lim = 0
+                # token 从 token_info 取(真实 usage → 上次真值 → 字节粗算 的降级链);
+                # 没传时退回只读环境变量(仅测试/独立跑 tui 的场景)。
+                used, lim = 0, 0
+                if self._token_info is not None:
+                    try:
+                        used, lim = self._token_info()
+                    except Exception:
+                        used, lim = 0, 0
+                else:
+                    try:
+                        used = int(os.environ.get("WCHAT_LAST_PROMPT_TOKENS") or 0)
+                    except (TypeError, ValueError):
+                        used = 0
+                    try:
+                        lim = int(os.environ.get("TOKEN_THRESHOLD") or 0)
+                    except (TypeError, ValueError):
+                        lim = 0
                 pct = int(used * 100 / lim) if lim > 0 else 0
                 # 窄屏(<60 列)缩写成"值 + ▾",省掉中文标签与 token 前缀:
                 # 40 列下完整文案会被容器裁掉最右的 token —— 而 token 恰恰是最该看见的。
@@ -3637,7 +3654,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 ("model_flash", "flash  — %s" % (flash or "?"), cur == flash),
                 ("model_pro", "pro  — %s" % (pro or "?"), (cur == pro) and (cur != flash)),
                 ("thinking_on", "开启思考 (think)", think_on),
-                ("thinking_off", "关闭思考 (default)", not think_on),
+                ("thinking_off", "关闭思考 (off)", not think_on),
             ]
             try:
                 self.push_screen(PickModal("切换模型 / 思考", items), self._on_foot_model_pick)
@@ -4077,10 +4094,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
     return WchatApp()
 
 
-def run_tui(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_change=None):
+def run_tui(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_change=None,
+            token_info=None):
     try:
         _app = make_app(handle_line, banner=banner, on_meta=on_meta, first_turn=first_turn,
-                        on_workdir_change=on_workdir_change)
+                        on_workdir_change=on_workdir_change, token_info=token_info)
         # 鼠标捕获开关:Textual 全屏默认开鼠标捕获(\x1b[?1000h 等),终端会把"文件拖拽"当
         # 鼠标事件(=拖了没反应),而非像非 TUI 那样当"粘贴"发路径。设 WCHAT_TUI_MOUSE=0 关掉
         # 捕获 → 拖拽恢复为粘贴路径(配合 App.on_event 的粘贴接管,路径落入输入框);代价是

@@ -2482,7 +2482,7 @@ async def _foot_check():
                   "WCHAT_LAST_PROMPT_TOKENS"):
             os.environ.pop(k, None)
         os.environ["FLASH_MODEL"] = "deepseek-flash"
-        os.environ["WCHAT_THINKING"] = "disabled"
+        os.environ["WCHAT_THINKING"] = "enabled"   # 默认档现在是 flash + thinking(见 session.set_flash)
         os.environ["TOKEN_THRESHOLD"] = "750000"
         os.environ["WEB_SEARCH_PROVIDER"] = "deepseek"
 
@@ -2498,7 +2498,14 @@ async def _foot_check():
         def _on_meta(a, g):
             return _repl._default_meta(a, g, session=sess)
 
-        app = tui.make_app(lambda *a: None, on_meta=_on_meta)
+        # 用**真实现**(cli.token_display),不在测试里抄一份降级链 ——
+        # 抄了就只能测到抄本,变异 cli 侧的实现时测试照样绿(已踩过)。
+        from wchat_py.cli import token_display as _token_display_impl
+
+        def _token_info():
+            return _token_display_impl(sess)
+
+        app = tui.make_app(lambda *a: None, on_meta=_on_meta, token_info=_token_info)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
 
@@ -2520,10 +2527,13 @@ async def _foot_check():
             ck("28 左块显示厂商名", "厂商: deepseek" in _txt("foot_vendor"), repr(_txt("foot_vendor")))
             ck("28 右块显示真实模型名(选项 A)",
                "model: deepseek-flash" in _txt("foot_model"), repr(_txt("foot_model")))
-            ck("28 思考态显示 default", _txt("foot_think").strip() == "default",
+            ck("28 思考态默认显示 think(默认档=flash+thinking)", _txt("foot_think").strip() == "think",
                repr(_txt("foot_think")))
-            ck("28 token 初始 0/750000 (0%)", _txt("foot_token").strip() == "token: 0/750000 (0%)",
-               repr(_txt("foot_token")))
+            # 初始没有真实 usage → 显示字节粗算(与 /u 同口径),**不是 0**
+            _est0 = len(sess.messages_json.encode("utf-8")) * 2 // 5
+            ck("28 token 初始显示字节估算(不是 0)",
+               _txt("foot_token").strip() == "token: %d/750000 (%d%%)" % (
+                   _est0, _est0 * 100 // 750000), repr(_txt("foot_token")))
 
             # --- token 随环境变化(纯内存读,不必等一轮) ---
             os.environ["WCHAT_LAST_PROMPT_TOKENS"] = "375000"
@@ -2531,6 +2541,24 @@ async def _foot_check():
             await pilot.pause()
             ck("28 token 随 usage 刷新并带百分比",
                _txt("foot_token").strip() == "token: 375000/750000 (50%)", repr(_txt("foot_token")))
+
+            # --- 回归:环境变量被清空时**不许闪 0**(_call_llm 每轮开头就清它) ---
+            sess.last_prompt_tokens = 300000      # 上一轮的真值
+            os.environ.pop("WCHAT_LAST_PROMPT_TOKENS", None)
+            app._foot_refresh()
+            await pilot.pause()
+            ck("28 usage 被清空时不闪 0,退回上次真值",
+               _txt("foot_token").strip() == "token: 300000/750000 (40%)", repr(_txt("foot_token")))
+
+            # --- 回归:/l 载入历史后没有 usage,但**不能是 0**(要显示字节粗算) ---
+            sess.last_prompt_tokens = 0
+            sess.messages_json = '[{"role":"system","content":"%s"}]' % ("x" * 4000)
+            app._foot_refresh()
+            await pilot.pause()
+            _expect = len(sess.messages_json.encode("utf-8")) * 2 // 5
+            ck("28 载入历史后显示字节估算(不是 0)",
+               _txt("foot_token").strip() == "token: %d/750000 (%d%%)" % (_expect, _expect * 100 // 750000),
+               repr(_txt("foot_token")))
 
             # --- 点 model:弹菜单,四项,当前项被标 ---
             await pilot.click("#foot_model")
@@ -2644,7 +2672,7 @@ async def _foot_check():
             ck("28 切厂商会话上下文未动", sess.messages_json == _msgs_before)
             ck("28 切厂商后底栏厂商名更新", "厂商: qwen" in _txt("foot_vendor"),
                repr(_txt("foot_vendor")))
-            ck("28 切厂商后思考态回到 default", _txt("foot_think").strip() == "default",
+            ck("28 切厂商后思考态回到默认(think)", _txt("foot_think").strip() == "think",
                repr(_txt("foot_think")))
 
             # --- 键盘等价物:敲 /stm、/stg 弹同一套菜单(否则只能鼠标点) ---

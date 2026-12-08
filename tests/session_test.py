@@ -260,7 +260,7 @@ ck("md auto 关", "auto: 关闭(权限逐次人工确认)" in jk)
 # 切换函数
 sw = Session.from_env({"PRO_MODEL": "pro-x", "FLASH_MODEL": "flash-y", "AUTO_TIERS": "sandbox full"})
 ck("set_pro", set_pro(sw) == "pro-x" and sw.model == "pro-x")
-ck("set_flash+thinking off", set_flash(sw) == "flash-y" and sw.thinking == "disabled")
+ck("set_flash = 默认档(flash + 思考开)", set_flash(sw) == "flash-y" and sw.thinking == "enabled")
 ck("thinking_on", thinking_on(sw) == "enabled" and sw.thinking == "enabled")
 ck("set_auto 合法", set_auto(sw, "full") == "full" and sw.auto_mode == "full")
 ck("set_auto 非法", set_auto(sw, "bogus") is None)

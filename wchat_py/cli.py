@@ -38,6 +38,34 @@ def help_user():
         inp_msg(ln)
 
 
+def token_display(session):
+    """底栏 token 的降级链:**本次真实 usage → 上次真值 → 字节粗算**(与 `/u` 同口径)。
+
+    返回 (used, limit)。为什么不能只读 `WCHAT_LAST_PROMPT_TOKENS`(用户实报两例):
+      ① 运行中会闪 0 —— `_call_llm` 每轮开头清空该变量(为记账准确,避免把上次的旧值
+         当本次),底栏每 0.04s 采一次就会看到 0;
+      ② `/l` 载入历史后永远是 0 —— 那条路径根本没发过请求,变量一直是空,
+         而 `/u` 能显示估算值(它本来就带字节粗算兜底)。
+    提到模块级是为了**可测**:逻辑只此一份,测试直接 import 这个函数(而不是在测试里
+    抄一份同样的链 —— 抄了就只能测到抄本,变异真实现时测试照样绿)。
+    """
+    def _i(k):
+        try:
+            return int(os.environ.get(k) or 0)
+        except (TypeError, ValueError):
+            return 0
+    lim = getattr(session, "token_threshold", 0) or _i("TOKEN_THRESHOLD")
+    # 直接用变量值:它和 WCHAT_LAST_USAGE_SEEN 在 _call_llm 里总是一起 pop / 一起 set,
+    # 所以"有值"就等于"这次请求真的拿到了 usage",不需要额外门控。
+    used = _i("WCHAT_LAST_PROMPT_TOKENS")
+    if used <= 0:
+        used = getattr(session, "last_prompt_tokens", 0) or 0   # 上次真值(稳定,不跳 0)
+    if used <= 0:
+        # 字节粗算:与 session.usage_lines 完全一致(同一公式,避免两处口径漂移)
+        used = len((getattr(session, "messages_json", "") or "").encode("utf-8")) * 2 // 5
+    return used, lim
+
+
 def parse(argv):
     """解析命令行 → 状态字典（**纯函数**，不设全局）。
 
@@ -46,7 +74,7 @@ def parse(argv):
     """
     content = ""
     model = ""
-    thinking = "disabled"
+    thinking = "enabled"
     forget_history = 0
     quick_mode = 0
     seen_help = 0
@@ -267,7 +295,7 @@ def _call_llm(msgs, model, on_text=None, on_reason=None):
     except Exception:
         _tlist = []
     _model = model or os.environ.get("WCHAT_MODEL") or os.environ.get("FLASH_MODEL", "")
-    _think = os.environ.get("WCHAT_THINKING", "disabled") or "disabled"
+    _think = os.environ.get("WCHAT_THINKING", "enabled") or "enabled"
     req = {"model": _model, "messages": msgs,
            "thinking": _think, "tools": _tlist}
     _ref_tmp = None
@@ -1048,6 +1076,24 @@ def main(argv):
             return 1
         from wchat_py.toolrun import _banner_text as _tui_banner
 
+        # 清掉**继承自父环境**的上次请求用量。这些变量是"上一次进程里最后一次请求"的快照,
+        # 对本会话毫无意义,但人会把它当成本次用量 —— 实测踩到:新开会话底栏直接显示
+        # 215402(上个进程留下的),而当时上下文其实只有 system 一两条。
+        # `_call_llm` 每次请求前也会清,但那次清发生在"第一次请求开始之后",挡不住
+        # "一启动就先显示一个别人的数字"。与 /n、/l 的处理保持同一口径。
+        for _k in ("WCHAT_LAST_PROMPT_TOKENS", "WCHAT_LAST_CACHED_TOKENS",
+                   "WCHAT_LAST_IMAGE_TOKENS", "WCHAT_LAST_COMPLETION_TOKENS",
+                   "WCHAT_LAST_USAGE_SEEN"):
+            os.environ.pop(_k, None)
+        # 光清环境不够:`_s = Session.from_env()` 在这一行**之前**就把污染值读进对象了,
+        # 底栏的降级链会退回 `_s.last_prompt_tokens` 读到那个旧数。会话字段一并归零。
+        try:
+            _s.last_prompt_tokens = 0
+            _s.last_cached_tokens = 0
+            _s.last_image_tokens = 0
+        except Exception:
+            pass
+
         def _tui_handle_line(_text, _emit, _stream, _reason, _poll_queue=None):
             # 一轮 turn,**流式**:正文→stream、思考→reason(暗色);工具横幅经 stdout shim 进 log。
             def _cl_stream_tui(_m):
@@ -1101,9 +1147,14 @@ def main(argv):
                 except Exception:
                     pass
 
+            # 底栏 token 数字:**逻辑只有一份**,在模块级 token_display()(便于测试直接打真实现)。
+            def _token_display():
+                return token_display(_s)
+
             _rc = _tui.run_tui(_tui_handle_line, on_meta=lambda _a, _g: _meta(_a, _g),
                                first_turn=os.environ.pop("WCHAT_FIRST_TURN", ""),
-                               on_workdir_change=_switch_session_system)
+                               on_workdir_change=_switch_session_system,
+                               token_info=_token_display)
         except Exception as _te:
             sys.stderr.write("⚠ TUI 运行失败(%r)\n" % (_te,)); sys.stderr.flush()
             _on_quit()

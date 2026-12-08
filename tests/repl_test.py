@@ -226,5 +226,43 @@ with _Restore(_repl, _is_wsl_env=lambda: False,
     _repl.open_in_file_manager("/tmp")
 ck("非 WSL 的 Linux 仍走 xdg-open", bool(_spawned) and _spawned[-1][0] == "xdg-open", repr(_spawned))
 
+# ── /l 载入历史:必须清掉"上一次请求"的用量快照 ────────────────────────────
+# 为什么不许留着:那是**上一份对话**的 prompt_tokens,留着会让 /u 和底栏把它当作
+# 这份历史的用量显示(数字看着像真的,其实张冠李戴)。清成 0 后两边都退回字节粗算。
+_tmpd = tempfile.mkdtemp(prefix="repl_l_")
+try:
+    _hp = os.path.join(_tmpd, "h.json")
+    with open(_hp, "w", encoding="utf-8") as _f:
+        _f.write('[{"role":"system","content":"S"},{"role":"user","content":"U"}]')
+    _s = Session(messages_json="[]", msg_count=0,
+                 last_prompt_tokens=987654, last_cached_tokens=1234, last_image_tokens=56)
+    os.environ["WCHAT_HISTORY_DIR"] = _tmpd
+    os.environ["WCHAT_LAST_PROMPT_TOKENS"] = "987654"
+    os.environ["WCHAT_LAST_CACHED_TOKENS"] = "1234"
+    os.environ["WCHAT_LAST_USAGE_SEEN"] = "1"
+    _line_hook_saved = getattr(_repl, "_render_history", None)
+    _repl._render_history = lambda *a, **k: None      # 不真渲染
+    try:
+        _repl._default_meta("list_history", "1", session=_s)
+    finally:
+        if _line_hook_saved is not None:
+            _repl._render_history = _line_hook_saved
+    ck("/l 之后 last_prompt_tokens 归零(不张冠李戴)",
+       _s.last_prompt_tokens == 0, repr(_s.last_prompt_tokens))
+    ck("/l 之后缓存/图片用量也归零", _s.last_cached_tokens == 0 and _s.last_image_tokens == 0,
+       "%r/%r" % (_s.last_cached_tokens, _s.last_image_tokens))
+    ck("/l 之后环境里的旧 usage 快照被清掉",
+       os.environ.get("WCHAT_LAST_PROMPT_TOKENS") is None
+       and os.environ.get("WCHAT_LAST_USAGE_SEEN") is None,
+       "%r/%r" % (os.environ.get("WCHAT_LAST_PROMPT_TOKENS"),
+                  os.environ.get("WCHAT_LAST_USAGE_SEEN")))
+    ck("/l 之后消息确实换成那份历史", _s.msg_count == 2, repr(_s.msg_count))
+finally:
+    import shutil as _sh
+    _sh.rmtree(_tmpd, ignore_errors=True)
+    for _k in ("WCHAT_HISTORY_DIR", "WCHAT_LAST_PROMPT_TOKENS",
+               "WCHAT_LAST_CACHED_TOKENS", "WCHAT_LAST_USAGE_SEEN"):
+        os.environ.pop(_k, None)
+
 print("RESULT total=%d pass=%d fail=%d" % (p + f, p, f))
 sys.exit(0 if f == 0 else 1)

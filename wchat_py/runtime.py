@@ -148,7 +148,7 @@ def reload_ct_config():
     # 模型归位到新组的 flash(与 set_flash 语义一致:切厂商=回到该家的默认档)。
     if applied.get("FLASH_MODEL"):
         os.environ["WCHAT_MODEL"] = applied["FLASH_MODEL"]
-        os.environ["WCHAT_THINKING"] = "disabled"
+        os.environ["WCHAT_THINKING"] = "enabled"
     return applied
 
 

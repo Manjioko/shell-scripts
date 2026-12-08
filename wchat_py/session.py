@@ -30,7 +30,7 @@ class Session:
     model: str = ""
     autocal: int = 1
     calib_count: int = 0
-    thinking: str = "disabled"
+    thinking: str = "enabled"
     think_full: str = ""          # 思考文本展示档位:1/on=整段,其余=两行(默认)
     web_provider: str = "none"
     web_timeout: int = 0
@@ -81,7 +81,7 @@ class Session:
             model=e.get("WCHAT_MODEL", ""),
             autocal=i("IMG_TOKENS_AUTOCAL", 1),
             calib_count=i("WCHAT_CALIB_COUNT", 0),
-            thinking=e.get("WCHAT_THINKING", "disabled"),
+            thinking=e.get("WCHAT_THINKING", "enabled"),
             think_full=e.get("WCHAT_THINK_FULL", ""),
             web_provider=e.get("WEB_SEARCH_PROVIDER", "none"),
             web_timeout=i("WEB_SEARCH_TIMEOUT", 0),
@@ -366,7 +366,7 @@ def set_pro(s):
 
 def set_flash(s):
     s.model = s.flash_model or s.model
-    s.thinking = "disabled"
+    s.thinking = "enabled"
     return s.model
 
 
