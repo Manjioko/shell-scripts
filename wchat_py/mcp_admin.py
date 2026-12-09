@@ -36,8 +36,19 @@ def _mb():
     return mb
 
 
-def _status_text():
-    """清单路径 + 声明的 server + 各自健康 + daemon pid/连接数。**全部只读**。"""
+def _status_text(probe=False):
+    """当前状态。**默认不探测**（毫秒级返回）；`probe=True` 才去真连一遍（数秒）。
+
+    为什么要区分(实测):我在实现时直接调了 `mb.list_json()` 取健康信息,
+    结果一次 `status` 花了 **35 秒**(daemon 冷启动 + 探测 5 个 server)。
+    诊断工具的第一要求是"随手就能查",让它一调就等半分钟等于没人会用 ——
+    模型也会因此放弃查、转头去扒 shell(正是本工具要消灭的行为)。
+
+    所以:
+      · 默认:只读文件 + 环境变量(0 次子进程调用)。告诉你**配置是什么、开没开、
+        daemon 有没有在跑**——这些足以判断 90% 的问题;
+      · `probe=True`:才真去连一遍拿健康(几秒),显式要求才付这个代价。
+    """
     mb = _mb()
     from wchat_py import mcp_boot as boot
 
@@ -52,7 +63,7 @@ def _status_text():
     en_env = os.environ.get("MCP_ENABLE") or ""
     if en_env == "0" or st_env in ("off", "denied"):
         out.append("**状态**: 本会话 MCP 已关闭(-mcp=off / -no-mcp / auto 档不予启用)")
-    elif st_env in ("ready", "busy"):
+    elif st_env in ("ready", "busy", "ok", "degraded"):
         out.append("**状态**: 本会话已连接(惰性模式:用到时才探测)")
     elif st_env in ("failed",):
         out.append("**状态**: 本会话探测失败 —— 跑 action=doctor 看根因")
@@ -64,11 +75,23 @@ def _status_text():
         return "\n".join(out)
     out.append("  声明的 server(%d): %s" % (len(declared), ", ".join(declared) or "(无)"))
 
-    # 健康:拿一次 list(有缓存,调用方 mcp_tools 也用它)
-    snap, err = mb.list_json(timeout=None)
-    if err:
-        out.append("  ⚠ 探测失败: %s" % err)
-    elif snap:
+    # 健康信息:优先用**本会话已探测的缓存**(不额外花时间);
+    # 没缓存且调用方没要求 probe → 明说"还没探测",并给出下一步。
+    snap = None
+    if probe:
+        snap, err = mb.list_json(timeout=None)
+        if err:
+            out.append("  ⚠ 探测失败: %s" % err)
+            snap = None
+    else:
+        try:
+            snap = boot._SNAP[0]
+        except Exception:
+            snap = None
+        if not snap:
+            out.append("  · 健康未测(本会话还没连过)。要现在连一遍:"
+                       "action=status 加 probe,或直接 action=retry(会花几秒)")
+    if snap:
         for s in snap:
             n = s.get("name") or "?"
             st = s.get("status") or "?"
@@ -81,17 +104,16 @@ def _status_text():
         cnt = mb.LAST_COUNTS or {}
         out.append("  上游 counts: %s" % (" ".join("%s=%s" % kv for kv in cnt.items()) or "无"))
 
-    # daemon 侧
-    pid = boot.daemon_pid()
-    out.append("**daemon**: %s" % (("pid %d" % pid) if pid else "未运行"))
-    if pid:
-        opid, _ts = boot._read_daemon_owner()
-        if opid == pid:
-            out.append("  归属: 本机 wchat 拉起的(pid 匹配)")
-        elif opid:
-            out.append("  归属: 标记是 pid %d,但活着的是 %d → **不是本会话的**" % (opid, pid))
-        else:
-            out.append("  归属: 无标记(可能是别家程序拉起的,如 Claude Desktop)")
+    # daemon 侧:**只读文件,不跑 npx**（daemon_pid() 要 4 秒）。
+    pid, _ts = boot._read_daemon_owner()
+    sock = mb.SOCK_PATH
+    out.append("**daemon**: %s"
+               % (("标记 pid %d" % pid) if pid else "无归属标记"))
+    try:
+        _sock_ok = os.path.exists(sock)
+    except Exception:
+        _sock_ok = False
+    out.append("  socket: %s" % ("存在(%s)" % sock if _sock_ok else "**不存在**(daemon 未跑)"))
     return "\n".join(out)
 
 
@@ -104,6 +126,9 @@ def _doctor_text():
     p = mb.config_path()
     home = os.environ.get("HOME") or ""
     legacy = os.path.join(home, ".mcporter", "mcporter.json")
+    # 提前说明"这次会慢" —— 它要跑 npx 问 daemon 连接数(约 4 秒)。
+    # 不说明的话,模型会以为工具卡住、转头去扒 shell(正是本工具要消灭的行为)。
+    out.append("(深度诊断,需几秒:会向 daemon 查询连接数)")
 
     # ① 清单唯一性 —— 这是上次误诊的根因
     out.append("1) **生效清单是否唯一**")
@@ -225,7 +250,9 @@ def run(action="", args=None):
     """
     a = str(action or "status").strip().lower()
     if a in ("status", "st"):
-        return _status_text()
+        # `probe=true` 才真去连一遍拿健康(几秒);默认只读文件,毫秒返回。
+        _pr = bool((args or {}).get("probe"))
+        return _status_text(probe=_pr)
     if a in ("doctor", "diag", "check"):
         return _doctor_text()
     if a in ("retry", "reconnect", "reload"):

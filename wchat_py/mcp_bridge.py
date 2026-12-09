@@ -142,7 +142,11 @@ def _base_specs():
             "parameters": {"type": "object",
                            "properties": {"action": {
                                "type": "string",
-                               "enum": ["status", "doctor", "retry", "restart_daemon"]}},
+                               "enum": ["status", "doctor", "retry", "restart_daemon"]},
+                               "probe": {
+                                   "type": "boolean",
+                                   "description": "仅 status 用:true 时真去连一遍拿健康"
+                                                  "(几秒);默认只读文件,毫秒返回"}},
                            "required": []}}},
     ]
 

@@ -166,6 +166,21 @@ _s = MA._status_text()
 ck("E5 status 明确说明当前状态(不需要显式『开启』)",
    "状态" in _s and ("惰性" in _s or "已连接" in _s or "已关闭" in _s or "失败" in _s), _s[:200])
 
+# ③ **status 默认必须秒回** —— 实测我第一版调了 list_json,一次 status 花 35 秒
+#    (daemon 冷启动 + 探测 5 个 server)。诊断工具一调就等半分钟等于没人会用,
+#    模型也会因此放弃查、转头去扒 shell(正是本工具要消灭的行为)。
+import time as _time
+_t0 = _time.time()
+_ = MA.run("status", {})
+_dt = _time.time() - _t0
+ck("E6 status 默认不探测、秒回(实测曾 35 秒)", _dt < 1.0, "%.2f s" % _dt)
+ck("E7 status 未探测时明说『健康未测』并给下一步",
+   "健康未测" in _ or "probe" in _, _[:200])
+# probe=true 才允许慢(这里不强制断言耗时,只验参数被接受且返回健康段)
+_p = MA.run("status", {"probe": True})
+ck("E8 status probe=true 才去真探测", ("✓" in _p) or ("✗" in _p) or ("探测失败" in _p),
+   _p[:200])
+
 # ─────────────────────────── F. shell 通道改道
 print("=== F. shell 通道改道(产品引导) ===")
 from wchat_py.toolrun import _is_mcp_cli_admin as IS_ADMIN  # noqa: E402
