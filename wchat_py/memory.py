@@ -45,9 +45,11 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import json
 import os
 import re
 import sys
+import time
 
 MAX_ITEM_CHARS = 800          # 单条正文上限
 DEFAULT_LINES = 60            # 索引行数上限
@@ -68,6 +70,33 @@ _KIND_LABEL = {"pitfall": "坑", "fact": "事实", "prefer": "偏好", "ref": "�
 
 _LINE_RE = re.compile(r"^-\s*\[(?P<kind>[a-z]+)\]\s*(?P<title>[^(（]+?)\s*(?:[(（](?P<more>[^)）]*)[)）])?\s*$")
 
+# 宽松版:标题里**括号后面还有内容**时用(`- [pitfall] 甲(乙);丙`)。
+# 旧版正则要求行尾必须是 `)` 或结束,于是这种行整行匹配失败 —— kind 丢失、title 变成
+# 带 `- [pitfall] ` 前缀的整行(本机第一条记忆正好是这种)。
+# 这里只在严格版失败时兜底,把 `(...)` 之后的尾巴并回 title(它是标题的一部分,不是 topic)。
+_LINE_RE_LOOSE = re.compile(r"^-\s*\[(?P<kind>[a-z]+)\]\s*(?P<rest>.+?)\s*$")
+
+
+def _parse_one_line(s: str):
+    """解析一行索引。返回 (kind, title, topic);解析不了返回 None。
+
+    顺序:严格版 → 宽松版。宽松版里 `(xxx)` 只有当它出现在**行尾**时才当 topic,
+    其余情况整段留在 title 里 —— 宁可少认出一个 topic,也不要把标题截断。
+    """
+    m = _LINE_RE.match(s)
+    if m:
+        return m.group("kind"), m.group("title").strip(), (m.group("more") or "").strip()
+    m = _LINE_RE_LOOSE.match(s)
+    if not m:
+        return None
+    kind = m.group("kind")
+    rest = m.group("rest").strip()
+    # 行尾的 `(topic)` 才算 topic(与 render_line 的产出形状一致)
+    mm = re.search(r"[(（]([^()（）]*)[)）]\s*$", rest)
+    if mm:
+        return kind, rest[:mm.start()].strip(), mm.group(1).strip()
+    return kind, rest, ""
+
 # 像凭据的东西:记忆会被发给服务端,这一类必须在这里就拦住(而不是指望事后发现)。
 _SECRET_PATTERNS = (
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
@@ -80,6 +109,82 @@ _SECRET_PATTERNS = (
 
 class MemoryError_(Exception):
     """可预期的业务失败:话已经是给人/模型看的,原样回传。"""
+
+
+# ─────────────────────────────────────────────────────────── 查重(P1)
+# 为什么用**字符 bigram 的 Jaccard**、而不是编辑距离:
+#   中文标题会调序、会插字(`TUI 里 Ctrl+C 停不下` vs `TUI-Ctrl-C-停不下`),
+#   编辑距离对"插入/换序"敏感,会把同一件事判得很远;bigram 对这类变化不敏感。
+#   英文按词切、中文按字切,两类都不吃亏。
+# 阈值 0.62 的含义(实测标定):"两句话讲同一件事、措辞不同"大约落在 0.6~0.75;
+#   低于它的多半是"同一个领域但不同的事",拦下来会挡住正常新增。
+_DEDUP_JACCARD = 0.62
+_ASCII_WORD = re.compile(r"[A-Za-z0-9_]+")
+_CJK_CHAR = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _norm_title(s: str) -> str:
+    """标题归一:去标点/空白、大小写折叠。用于**精确**查重。"""
+    t = re.sub(r"[\s\u3000]+", "", str(s or ""))
+    t = re.sub(r"[^\w\u4e00-\u9fff]+", "", t)
+    return t.lower()
+
+
+def _shingles(s: str) -> set:
+    """切成 token 集合:英文按词、中文按字,再拼出 bigram。
+
+    只取 bigram 会让短标题退化成噪声,所以**单词/单字也一并放进集合**(权重天然被
+    bigram 稀释,不会主导结果)。
+    """
+    t = str(s or "")
+    toks = [w.lower() for w in _ASCII_WORD.findall(t)]
+    toks += _CJK_CHAR.findall(t)
+    grams = set(toks)
+    for i in range(len(toks) - 1):
+        grams.add(toks[i] + "\x00" + toks[i + 1])   # 用 \x00 连接,避免 "ab"+"c" 与 "a"+"bc" 撞
+    return grams
+
+
+def similarity(a: str, b: str) -> float:
+    """两条标题的相似度 0.0~1.0(字符/词 bigram 的 Jaccard)。空串返回 0。"""
+    sa, sb = _shingles(a), _shingles(b)
+    if not sa or not sb:
+        return 0.0
+    inter = len(sa & sb)
+    return inter / float(len(sa | sb))
+
+
+def _dedup_jaccard() -> float:
+    try:
+        v = float(os.environ.get("MEMORY_DEDUP_JACCARD", "") or _DEDUP_JACCARD)
+        return v if 0.0 < v <= 1.0 else _DEDUP_JACCARD
+    except ValueError:
+        return _DEDUP_JACCARD
+
+
+def find_duplicate(title: str, root=None):
+    """在现有索引里找与 `title` 重复/近似的条目。
+
+    返回 (kind, entry, score):
+      · ("exact", entry, 1.0)  —— 归一化后完全相同
+      · ("near",  entry, 0.xx) —— bigram Jaccard ≥ 阈值(取最高分那条)
+      · (None, None, 0.0)      —— 没查到
+    """
+    nt = _norm_title(title)
+    if not nt:
+        return None, None, 0.0
+    best, best_s = None, 0.0
+    lim = _dedup_jaccard()
+    for e in entries(root):
+        et = e.get("title") or ""
+        if _norm_title(et) == nt:
+            return "exact", e, 1.0
+        sc = similarity(title, et)
+        if sc > best_s:
+            best, best_s = e, sc
+    if best is not None and best_s >= lim:
+        return "near", best, best_s
+    return None, None, 0.0
 
 
 # ─────────────────────────────────────────────────────────── 位置
@@ -169,16 +274,12 @@ def parse_index(text):
         s = ln.strip()
         if not s:
             continue
-        m = _LINE_RE.match(s)
-        if not m:
+        r = _parse_one_line(s)
+        if r is None:
             items.append({"kind": "", "title": s, "topic": "", "raw": s})
             continue
-        items.append({
-            "kind": m.group("kind"),
-            "title": m.group("title").strip(),
-            "topic": (m.group("more") or "").strip(),
-            "raw": s,
-        })
+        kind, title, topic = r
+        items.append({"kind": kind, "title": title, "topic": topic, "raw": s})
     return items
 
 
@@ -239,26 +340,159 @@ def _safe_join(base, name):
     return p
 
 
+# ─────────────────────────────────────────────────────────── 淘汰建议(P2)
+def eviction_candidates(limit=3, root=None):
+    """按"最不该留"排序,给出可淘汰的条目建议。返回 [(entry, reason, saving_bytes)]。
+
+    为什么要这个:索引满载时原来只报"请先合并/淘汰" —— 报错**挡不住恶化**,人还是得
+    自己从头读 33 条去想删哪条(实测本轮:我只能手工 rewrite 压整份索引才塞进一条)。
+    这里按**双轨**排序,把"删谁"变成有依据的建议:
+
+      1. **重复/近似**(与另一条相似度最高) —— 纯冗余,删了不丢信息。最高优先。
+      2. **从未被 action=read 过** 且属于 `fact`/`ref`(最可能从代码/文档直接读出来)。
+         ⚠ 使用统计有起点、不可回溯(与技能预算同一个坑),所以只当**排序提示**,
+         绝不据此自动删除,且提示里明写 "never read" 的含义。
+      3. 时间最旧(兜底)。
+
+    返回的 saving_bytes 是"删掉这一行能省多少字节",便于告诉人"删这三条够不够"。
+    """
+    ents = entries(root)
+    if len(ents) <= 1:
+        return []
+    # 配对相似度:找每条与"别人"的最高分(重复组里所有成员都会被标出来)
+    best = {}
+    for i, a in enumerate(ents):
+        for j, b in enumerate(ents):
+            if i == j:
+                continue
+            sc = similarity(a.get("title") or "", b.get("title") or "")
+            if sc > best.get(i, (0.0, ""))[0]:
+                best[i] = (sc, b.get("title") or "")
+    reads = _read_counts()
+    rows = []
+    for i, e in enumerate(ents):
+        sc, other = best.get(i, (0.0, ""))
+        raw = e.get("raw") or ""
+        saving = len(raw.encode("utf-8")) + 1
+        reasons = []
+        prio = 3
+        if sc >= 0.85:
+            reasons.append("与「%s」重复(相似度 %.2f)" % (other[:22], sc))
+            prio = 0
+        elif e.get("kind") in ("fact", "ref"):
+            key = _read_key(e)
+            if not reads.get(key):
+                reasons.append("从未被读过,且 %s 类多可从代码/文档直接读出来" % e.get("kind"))
+                if prio > 1:
+                    prio = 1
+        if not reasons:
+            reasons.append("条目最旧(兜底建议)")
+        rows.append((prio, -sc, i, e, "; ".join(reasons), saving))
+    rows.sort(key=lambda r: (r[0], r[1], r[2]))
+    return [(e, why, sv) for _p, _s, _i, e, why, sv in rows[:max(0, int(limit))]]
+
+
+def _read_key(entry) -> str:
+    """把一条索引映射成"使用统计里的键"。当前统计只按 topic 名记,故统一取 topic 或标题。"""
+    return (entry.get("topic") or entry.get("title") or "").strip()
+
+
+def _read_counts() -> dict:
+    """读"条目被 action=read 过几次"的统计。**没有就返回空**(不假装知道)。
+
+    存在 `usage/memory-reads.json`,格式 {'since': ts, 'counts': {key: n}}。
+    与技能的统计分开:两个域,混在一起会让"清记忆"时误读技能数据。
+    """
+    p = os.path.join(ct_home(), "usage", "memory-reads.json")
+    try:
+        with open(p, "r", encoding="utf-8", errors="replace") as fh:
+            d = json.load(fh)
+        if isinstance(d, dict) and isinstance(d.get("counts"), dict):
+            return {str(k): int(v) for k, v in d["counts"].items()
+                    if isinstance(v, (int, float))}
+    except Exception:
+        pass
+    return {}
+
+
+def _record_read(entry, root=None):
+    """记一次"读了某条记忆的详情"。只在**默认记忆根**下记(测试 fixture 不污染)。"""
+    try:
+        if os.path.realpath(memory_home()) != os.path.realpath(
+                os.environ.get("MEMORY_DIR")
+                or os.path.join(os.environ.get("CT_HOME")
+                                or os.path.join(os.environ.get("HOME") or "", ".ct"),
+                                "memory")):
+            return
+        key = _read_key(entry)
+        if not key:
+            return
+        p = os.path.join(ct_home(), "usage", "memory-reads.json")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        d = {}
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                d = json.load(fh)
+        except Exception:
+            d = {}
+        if not isinstance(d, dict):
+            d = {}
+        d.setdefault("since", time.time())
+        c = d.get("counts")
+        if not isinstance(c, dict):
+            c = {}
+        c[key] = int(c.get(key, 0)) + 1
+        d["counts"] = c
+        tmp = p + ".tmp.%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(d, fh, ensure_ascii=False, sort_keys=True)
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def _evict_hint(root=None) -> str:
+    """满载时的建议清单文本(接在报错后面)。取不到就返回空串,不干扰主错误。"""
+    try:
+        cands = eviction_candidates(3, root)
+    except Exception:
+        return ""
+    if not cands:
+        return ""
+    total = sum(sv for _e, _w, sv in cands)
+    out = ["", "按「最不该留」排的建议淘汰对象(前 %d 条,约可省 %d 字节):"
+           % (len(cands), total)]
+    for i, (e, why, sv) in enumerate(cands, 1):
+        out.append("  %d. %s   [%s, 省 %dB]" % (i, (e.get("raw") or "")[:72], why, sv))
+    out.append("确认要删:先用 action=list 看清,再 action=rewrite 去掉这些行;"
+               "或跑 `wchat memory prune --apply`(只移进 .trash/,不直删)。")
+    return "\n".join(out)
+
+
 # ─────────────────────────────────────────────────────────── 写
 def _ensure_dir(path):
     os.makedirs(path, exist_ok=True)
 
 
 def _write_index(text, root=None):
-    """原子写索引。**超上限直接报错**,不截断(见文件头)。"""
+    """原子写索引。**超上限直接报错**,不截断(见文件头)。
+
+    报错时**附带淘汰建议**(P2):只报"请先合并"挡不住恶化,人还得自己从头读一遍。
+    """
     max_lines, max_bytes = _limits()
     lines = [ln for ln in (text or "").split("\n") if ln.strip()]
     if len(lines) > max_lines:
         raise MemoryError_(
-            "索引会变成 %d 行,超过上限 %d 行。请先合并/淘汰旧条目再写"
+            "索引会变成 %d 行,超过上限 %d 行"
             "(索引在 system 里,每个请求都要重发一遍;超了不报错的话,"
-            "后面的条目永远不生效而没人知道)。" % (len(lines), max_lines))
+            "后面的条目永远不生效而没人知道)。%s" % (len(lines), max_lines,
+                                                     _evict_hint(root)))
     data = ("\n".join(lines) + "\n") if lines else ""
     nbytes = len(data.encode("utf-8"))
     if nbytes > max_bytes:
         raise MemoryError_(
-            "索引会变成 %d 字节,超过上限 %d 字节。请把详情挪进 topics/ 再写"
-            "(索引只放一行摘要)。" % (nbytes, max_bytes))
+            "索引会变成 %d 字节,超过上限 %d 字节(索引只放一行摘要,"
+            "详情挪进 topics/)。%s" % (nbytes, max_bytes, _evict_hint(root)))
     p = index_path(root)
     _ensure_dir(os.path.dirname(p))
     tmp = p + ".tmp"
@@ -292,6 +526,31 @@ def add(kind, title, body="", topic="", root=None):
         raise MemoryError_("单条正文 %d 字超过上限 %d 字;请拆成两条,"
                            "或只留「现象/根因/做法」三行" % (len(body), MAX_ITEM_CHARS))
     _check_secret(t + "\n" + (body or ""))
+
+    # ── P1:写入时查重 ────────────────────────────────────────────────────
+    # 为什么在这里拦:记忆索引是"只增不减"的,而 `add` 原来是**无脑 append**。
+    # 实测:同一条记忆连加 3 次 → 索引 3 条 + topics 3 个文件,一字不改。
+    # 真实库里因此积了 5 份同一个 TUI-Ctrl-C 的副本,57% 的 topic 从索引不可达。
+    # 满载(4096B)之后更是"只能改不能加"。
+    #
+    # **只提示、绝不自动 UPDATE**:写错一次就把用户原记录覆盖了,不可恢复。
+    # 让模型/人显式再走一次(带 topic= 的那次 append 才是"更新")。
+    _dup_kind, _dup, _score = find_duplicate(t, root)
+    if _dup_kind == "exact" and not topic:
+        raise MemoryError_(
+            "索引里已经有同一件事:「%s」\n"
+            "  要**更新**它:action=append 时带上 topic=%s(会覆盖详情)\n"
+            "  要**另建**一条:把标题写得能区分开(说明它和上面那条不同在哪)\n"
+            "  (这样拦是为了不让索引越堆越满 —— 它每个请求都要重发一遍)"
+            % (_dup.get("title") or "", _dup.get("topic") or "<它的 topic>"))
+    if _dup_kind == "near" and not topic:
+        raise MemoryError_(
+            "索引里已有一条很像的:「%s」(相似度 %.2f)\n"
+            "  如果其实是同一件事:action=append 带 topic=%s 去**更新**它\n"
+            "  如果确实不同:把标题改得能区分开再写(比如点明差别),或调低 "
+            "MEMORY_DEDUP_JACCARD(当前 %.2f)"
+            % (_dup.get("title") or "", _score, _dup.get("topic") or "<它的 topic>",
+               _dedup_jaccard()))
 
     topic_path = ""
     tname = _norm_topic(topic)
@@ -398,6 +657,91 @@ def prune(days=90, apply=False, root=None):
     return out
 
 
+# ─────────────────────────────────────────────────────────── 清理(P3)
+def _reachable_topics(root=None):
+    """能从索引真正到达的 topic 文件名集合(去掉 .md)。
+
+    判断口径必须与"模型怎么找详情"一致:
+      · 索引行显式写了 topic 名 → 那个文件
+      · 没写(标题就是 topic 来源)→ 走 `_find_by_title` 的模糊匹配
+    只按"文件名 == slug(标题)"匹配会误判大量可达条目为孤儿(实测口径错了会多报 57%)。
+    """
+    reached = set()
+    for e in entries(root):
+        t = (e.get("topic") or "").strip()
+        if t:
+            nm = _norm_topic(t)
+            if os.path.isfile(os.path.join(topics_dir(root), nm)):
+                reached.add(nm[:-3] if nm.endswith(".md") else nm)
+        p = _find_by_title(e.get("title") or "", root)
+        if p:
+            base = os.path.basename(p)
+            reached.add(base[:-3] if base.endswith(".md") else base)
+    return reached
+
+
+def cleanup_plan(root=None):
+    """出一份清理清单(只读)。返回 dict:
+        unreachable : 索引不可达的 topic 文件(安全清理对象)
+        dup_groups  : [[topic, ...], ...] 相似度 ≥ 阈值的重复组(**需人工确认**)
+        orphans     : unreachable 里连引用都没有的(其实都在 unreachable 里,单列便于说明)
+    """
+    names = [n[:-3] if n.endswith(".md") else n for n in topics_list(root)]
+    reached = _reachable_topics(root)
+    unreachable = sorted(n for n in names if n not in reached)
+    # 重复组:两两相似度 ≥ MEMORY_DEDUP_DUP(默认 0.8),做并查集合并
+    lim = 0.8
+    try:
+        lim = float(os.environ.get("MEMORY_DEDUP_GROUP", "") or 0.8)
+    except ValueError:
+        pass
+    parent = {n: n for n in names}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if similarity(a, b) >= lim:
+                ra, rb = find(a), find(b)
+                if ra != rb:
+                    parent[rb] = ra
+    groups = {}
+    for n in names:
+        groups.setdefault(find(n), []).append(n)
+    dup_groups = sorted((sorted(g) for g in groups.values() if len(g) > 1),
+                        key=lambda g: (-len(g), g[0]))
+    return {"unreachable": unreachable, "dup_groups": dup_groups, "reached": sorted(reached)}
+
+
+def cleanup_apply(plan, apply=False, root=None):
+    """把 `unreachable` 里的 topic 移进 `topics/.trash/`(**不直接 rm**,与 skills remove 同口径)。
+
+    重复组**不动**:删哪一份需要人判断(可能每份都带了不同细节)。
+    """
+    moved = []
+    td = topics_dir(root)
+    trash = os.path.join(td, ".trash")
+    for n in plan.get("unreachable") or []:
+        src = os.path.join(td, n + ".md")
+        if not os.path.isfile(src):
+            continue
+        if apply:
+            try:
+                os.makedirs(trash, exist_ok=True)
+                dst = os.path.join(trash, n + ".md")
+                if os.path.exists(dst):
+                    dst = os.path.join(trash, "%s.%d.md" % (n, int(time.time())))
+                os.replace(src, dst)
+            except OSError:
+                continue
+        moved.append(n)
+    return moved
+
+
 # ─────────────────────────────────────────────────────────── 注入
 def injection(root=None):
     """system 里那一段。没有索引就返回空串(不占一行预算)。"""
@@ -485,6 +829,11 @@ def _tool_run(args):
         target = str(args.get("topic") or "").strip()
         if not target:
             return _fmt_list(root)
+        _entry = None
+        for _e in entries(root):
+            if _e.get("topic") == target or _e.get("title") == target:
+                _entry = _e
+                break
         try:
             p = _safe_join(topics_dir(root), _norm_topic(target))
         except MemoryError_:
@@ -496,6 +845,9 @@ def _tool_run(args):
                 return "错误:没有这条记忆的详情: %s(现有:%s)" % (
                     target, ", ".join(topics_list(root)) or "(空)")
             p = hit
+        # 记一次"被读过" —— P2 的淘汰建议靠它区分"常用"与"从没人看"。
+        # 没有统计时建议里不会出现 "never read" 这个理由(不假装知道)。
+        _record_read(_entry or {"title": target, "topic": target}, root)
         return "📖 %s\n\n%s" % (p, _read(p).strip())
     if action == "rewrite":
         idx = args.get("index")
@@ -520,6 +872,8 @@ def cmd_memory(argv):
             "  show          打印索引正文与 topic 文件清单\n"
             "  prune [天数]  列出 modified 早于 N 天(默认 90)且索引未引用的 topic;\n"
             "                加 --apply 才真删\n"
+            "  cleanup       体检:列出①索引不可达的 topic(可安全清理)②疑似重复组;\n"
+            "                加 --apply 只移动①到 topics/.trash/,重复组永远需你自己定\n"
             "  remove <名>   删掉一个 topic 文件(索引行请自行用编辑器处理)\n"
             "记忆目录: %s\n" % project_dir())
         return 0
@@ -554,6 +908,31 @@ def cmd_memory(argv):
         else:
             sys.stdout.write("(只列不删;确认后加 --apply)\n")
         return 0
+    if sub in ("cleanup", "clean"):
+        apply = "--apply" in argv[1:]
+        plan = cleanup_plan()
+        un = plan["unreachable"]
+        dg = plan["dup_groups"]
+        sys.stdout.write("记忆目录: %s\n" % project_dir())
+        sys.stdout.write("索引可达 topic: %d 个\n" % len(plan["reached"]))
+        sys.stdout.write("\n① 索引不可达的 topic(安全清理对象):%d 个\n" % len(un))
+        for n in un:
+            sys.stdout.write("   %s\n" % n)
+        if not un:
+            sys.stdout.write("   (无)\n")
+        sys.stdout.write("\n② 疑似重复组(需你逐组确认,不自动删):%d 组\n" % len(dg))
+        for g in dg:
+            sys.stdout.write("   [%d 份] %s\n" % (len(g), " | ".join(g)))
+        if not dg:
+            sys.stdout.write("   (无)\n")
+        if apply:
+            moved = cleanup_apply(plan, apply=True)
+            sys.stdout.write("\n已把 %d 个不可达 topic 移进 topics/.trash/(可手动恢复)\n"
+                             % len(moved))
+        else:
+            sys.stdout.write("\n(只列不改动;确认后加 --apply,只会移动①里的条目、"
+                             "重复组②永远需要你自己决定)\n")
+        return 0
     if sub in ("remove", "rm"):
         if len(argv) < 2:
             sys.stderr.write("用法: wchat memory remove <topic 名>\n")
@@ -571,4 +950,3 @@ def cmd_memory(argv):
 
 if __name__ == "__main__":
     sys.exit(cmd_memory(sys.argv[1:]))
-

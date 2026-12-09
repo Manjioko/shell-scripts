@@ -135,6 +135,15 @@ GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('项目记忆:按 git 根隔离/索引超限报错不静默截断/拒收凭据/注入带边界声明/工具四动作/CLI')
 
+# 记忆改进(docs/memory-review.md)。守四条行为不变量:
+#   写入去重(同标题/近似不再堆积) / 满载报错必须附淘汰建议 / 索引行解析健壮 /
+#   清理只移"索引不可达"的、重复组永远只列不删
+GATE_NAMES+=('记忆改进')
+GATE_CMDS+=('python3 tests/memory_review_test.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('记忆改进:写入去重(精确+bigram Jaccard 0.62)/满载报错附具体淘汰候选与可省字节/索引行括号后有内容也能解析/清理只移不可达进.trash且重复组只列不删')
+
 GATE_NAMES+=('MCP加删')
 GATE_CMDS+=('python3 tests/mcp_cmd_test.py')
 GATE_MODE+=('c')
