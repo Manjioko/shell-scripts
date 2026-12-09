@@ -30,6 +30,57 @@ from wchat_py.render import args_preview, dim, dim_after, ellipsis, tool_banner
 from wchat_py.runtime import _trunc_int
 
 
+# MCP 管理类 CLI 的判定。**故意窄**:只认"操作 MCP 状态"的动词,
+# 不拦业务命令(例如跑测试时命令里恰好出现 `mcporter` 字样不该被拦)。
+#
+# 为什么需要它:MCP 已经有正规入口 `mcp_admin`,而 shell 那条野路会出两类事故(实测):
+#   ① 模型跑 `mcporter list`,mcporter 自己去读 `~/.mcporter/mcporter.json` 那份
+#      **过期副本**(没有 wechat-devtools),于是误诊成"server 启动失败被过滤";
+#   ② 模型 `daemon stop/restart` 会把**全机共享**的 daemon 停掉,打断别家程序。
+# 它属于**产品引导**(不是硬墙红线),所以落在审批层而不是 hardwall。
+_MCP_CLI_ADMIN_RE = None
+
+
+def _mcp_cli_admin_re():
+    """懒编译:匹配 `mcporter … daemon/list/…` 这类**管理动作**,以及针对它的 pkill。"""
+    global _MCP_CLI_ADMIN_RE
+    if _MCP_CLI_ADMIN_RE is None:
+        import re as _re
+        _MCP_CLI_ADMIN_RE = _re.compile(
+            # mcporter 子命令里属于"管理/观测"的那些
+            r"\bmcporter\b[^\n|;&]*\b(daemon|list|status|inspect|config|call|logs?)\b"
+            # 直接跑 dist/cli.js 的形态(npx 展开后常见)
+            r"|\bmcporter/dist/cli\.js\b[^\n|;&]*\b(daemon|list|status)\b"
+            # 针对 mcporter / daemon 的杀进程
+            r"|\bpkill\b[^\n|;&]*\bmcporter\b"
+            r"|\bkillall\b[^\n|;&]*\bmcporter\b"
+        )
+    return _MCP_CLI_ADMIN_RE
+
+
+def _is_mcp_cli_admin(cmd):
+    """这条 shell 命令是不是在"用命令行管理 MCP"?是则返回 True(调用方改道到 mcp_admin)。"""
+    try:
+        c = cmd or ""
+        if "mcporter" not in c:
+            return False          # 快路径:绝大多数命令直接过
+        # 先把引号/heredoc 里的**文字内容**剥掉:`echo "mcporter daemon restart" > x.md`
+        # 只是写文档,不是在操作 MCP(实测误判过一次)。
+        # 剥法保守:只去掉成对引号包裹的整段,剥坏了大不了漏判(下面 fail-open)。
+        import re as _re
+        stripped = _re.sub(r'"[^"\n]*"', '""', c)
+        stripped = _re.sub(r"'[^'\n]*'", "''", stripped)
+        # heredoc 正文(`<<'EOF' … EOF`)整段跳过
+        stripped = _re.sub(r"<<-?\s*['\"]?\w+['\"]?.*", "", stripped, flags=_re.S)
+        if "mcporter" not in stripped:
+            return False
+        return bool(_mcp_cli_admin_re().search(stripped))
+    except Exception:
+        # 判定本身出错时**放行**(fail-open):这条是产品引导不是红线,
+        # 判不出来就当没命中,别把正常命令卡死。
+        return False
+
+
 def _seam():
     """取"留在 cli 的审批/记账入口"——**每次调用都重新取**,不要提到模块级。
 
@@ -925,6 +976,39 @@ def _run_tool(name, args_json):
                           rule=_r, verdict="human_yes", cmd=cmd)
             # 人工批过的命令同样要把外部路径落账,否则随后对同一目录的读还要再问
             _note_path_grants(cmd, "rw")
+
+        # ── MCP 走工具,不走 shell(产品引导,不是硬墙红线)──────────────
+        # 为什么放在硬墙**之后**、审批/auto 裁决**之前**:
+        #   · 硬墙是"代码级红线"(如 pkill 主进程),该拦的仍由它拦;
+        #   · 这条是**产品引导**:MCP 的状态/启停已经有正规入口 mcp_admin,
+        #     让模型用 shell 去跑 `npx mcporter` / `pkill` 只会出两类事故(都是实测):
+        #       ① 它读 `~/.mcporter` 那份过期副本 → 误诊成"server 启动失败被过滤";
+        #       ② 它 `daemon stop` 会把全机共享的 daemon 停掉,打断别家程序。
+        #   · 放在审批之前,是为了**不去花一次审批模型调用**(那也算钱),
+        #     而且理由在本地就能说准。
+        # 判定故意**窄**:只认"MCP 管理动词",不拦业务命令(如跑测试时 grep 到 mcporter 字样)。
+        if not _auto and _is_mcp_cli_admin(cmd):
+            _audit.record(os.environ.get("AUTO_AUDIT_LOG", ""), "shell",
+                          rule="MCP_ADMIN", verdict="human_no", cmd=cmd)
+            return ("不要用 shell 操作 MCP。MCP 的状态/诊断/启停**只有一个正规入口**:"
+                    "`mcp_admin` 工具。\n"
+                    "  · 想知道哪里坏了 → mcp_admin action=doctor\n"
+                    "  · 想看当前 server 与健康 → mcp_admin action=status\n"
+                    "  · 连不上想重连 → mcp_admin action=retry\n"
+                    "  · 怀疑 daemon 卡住 → mcp_admin action=restart_daemon"
+                    "(它会先检查这个 daemon 是不是本会话的,不是就拒绝)\n"
+                    "原因:mcporter 自己会去读 `~/.mcporter/mcporter.json` 那份**过期副本**"
+                    "(里面没有 wechat-devtools),照着它排查会得出错误结论;"
+                    "而且 daemon 是全机共享的,贸然 stop/restart 会打断别的程序。")
+        if _is_mcp_cli_admin(cmd):
+            # auto/无人值守档:同样改道。这里不弹确认(无人值守没人回答),
+            # 直接给模型一句可执行的替代动作,让它自己换路。
+            _audit.record(os.environ.get("AUTO_AUDIT_LOG", ""), "shell",
+                          rule="MCP_ADMIN", verdict="auto_deny", cmd=cmd)
+            return ("[MCP_ADMIN] 不要用 shell 操作 MCP:请改用 mcp_admin 工具"
+                    "(action=doctor 看根因 / status 看现状 / retry 重连 / "
+                    "restart_daemon 重启,后者会检查归属)。"
+                    "用 shell 会读到过期的 ~/.mcporter 副本,导致误诊。")
         if _auto:
             from wchat_py.render import STATUS_PREFIX as _SP
             _av, _ars = _seam()._auth_think(cmd)

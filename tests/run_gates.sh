@@ -114,6 +114,14 @@ GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('shell 输出箱跟随 -tf:默认只留收尾行(-tf=on 展开)/上下文仍全量/-sf 已并入且会明说')
 # (输入框形状闸门 inputbox_layout_test.py 已删除)
 
+# MCP 的**唯一**管理入口。守四条:MCP 坏了也能诊断 / restart 有归属门 /
+# 不给改配置(安全边界) / 用 shell 管 MCP 要被改道到本工具。
+GATE_NAMES+=('MCP管理')
+GATE_CMDS+=('python3 tests/mcp_admin_test.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('mcp_admin:MCP不可用时仍可诊断/restart查归属(不是本会话的拒绝)/不给改配置/shell管MCP被改道/描述写明只走本工具')
+
 GATE_NAMES+=('装技能')
 GATE_CMDS+=('python3 tests/skill_install_test.py')
 GATE_MODE+=('c')

@@ -61,7 +61,7 @@ _PATCHED = [False]
 
 # 三个通用 MCP 工具名。集中一处:执行层、schema 层、横幅层都必须用同一份,
 # 分开写三份字面量正是上一轮漏登记的原因。
-MCP_TOOL_NAMES = ("mcp_tools", "mcp_schema", "mcp_call")
+MCP_TOOL_NAMES = ("mcp_tools", "mcp_schema", "mcp_call", "mcp_admin")
 
 
 # ------------------------------------------------------------------ 基础
@@ -452,6 +452,13 @@ def _dispatch(name, args_json):
         a = json.loads(args_json or "{}")
     except ValueError:
         a = {}
+
+    # `mcp_admin` 必须**先于** ensure_ready 处理:MCP 坏了的时候恰恰最需要它
+    # (doctor/status 是"为什么坏了"的唯一正规入口)。若也走下面那个失败即返回,
+    # 就变成"诊断工具在出事时正好不可用" —— 那模型只能又回去扒 shell 和 JSON。
+    if name == "mcp_admin":
+        from wchat_py import mcp_admin as _ma
+        return _ma.run(a.get("action") or "status", a)
 
     # 惰性:第一次进来才探测。ready/failed/denied 都是幂等的,不会重复探测。
     ok, why = ensure_ready()

@@ -1628,3 +1628,110 @@ chrome 形（desc 由用户写，含浏览器语汇）与 figma 形（无 desc�
   收益（不再有两份漂移）大于风险，但需要知道。
 - `daemon status` 里 `configPath: ""` / `servers: []` 看着吓人，其实无害：
   读源码确认 server 定义是**客户端读、经 `registerView` 发给 daemon** 的，daemon 只是进程池。
+
+---
+
+# 附二：MCP 的启停入口（2026-12 事故后新增 `mcp_admin`）
+
+## 事故经过
+
+用户问"wechatide mcp 拉不起来"。模型手里只有三个工具：
+
+```
+mcp_tools   params=[server]                只读
+mcp_schema  params=[server, tool]          只读
+mcp_call    params=[server, tool, args]    只调用
+```
+
+**没有任何"看状态/启停"的入口**，而 `helptext.py` 明确写着"模型仍可用
+run_shell_command 自行调用 mcporter"。于是它：
+
+1. `run_shell_command` 跑 `npx mcporter list` → 看到 **4 个**（因为裸跑读的是
+   `~/.mcporter` 那份过期副本）→ 得出"wechat-devtools 不见了"
+2. 自己 `cat` 两份 JSON、自己判断哪份对 → 判断错
+3. 编了个原因"配置里有但 list 没列出来 → **启动失败被过滤**"
+
+而真相是：那个 server **一直是健康的**（`47 tools / 0.4s`、`counts.ok=5 / error=0`）。
+"被过滤"这句话在我们代码里**一个字都没有**，代码里反而明写"三种措辞不能合并"。
+
+## 根因（不是模型笨）
+
+**我们把方向盘拆了，却把 shell 那条野路留着。** 模型要完成"查 MCP 状态"这个任务，
+正规入口不存在，它只能走野路；而野路通向一份会误导它的文件。
+
+## 处置
+
+### 1. 新增 `mcp_admin`（唯一管理入口）
+
+| action | 做什么 | 安全设计 |
+|---|---|---|
+| `status` | 清单路径 + 声明/健康 + daemon pid/归属 | 只读 |
+| `doctor` | 清单唯一性、`imports` 收口、`~/.mcporter` 残留、连接数超配 | 只读，**治误诊的关键** |
+| `retry` | 本会话重探测 | 只影响本会话 |
+| `restart_daemon` | 重启 daemon | **过归属门**：不是本会话拉起的、或有别的 wchat 在用 → 拒绝并给人话 |
+
+三条硬约束：
+
+- **不给改配置**（无 add/remove/edit）。改清单是 `wchat mcp add`（人跑的命令）。
+- **`restart_daemon` 必须复用 `_remember_daemon_owner`**：daemon 全机共享，无脑重启
+  会打断 Claude Desktop 等别家程序（项目记忆「座位是假保护」）。
+- **必须绕过 `ensure_ready()`**：MCP 坏的时侯恰恰最需要 doctor，不能让它一起失效
+  —— 否则又是"诊断工具在出事时正好不可用"。
+
+### 2. 收紧 shell 通道（产品引导，落在审批层）
+
+判定函数 `toolrun._is_mcp_cli_admin(cmd)`，**故意窄**：只认 `mcporter … daemon/list/…`
+与针对它的 `pkill/killall`。命中则改道到 `mcp_admin`，并说明理由。
+
+**为什么不放硬墙**：硬墙是"代码级红线"（H1–H14 有 405 条冻结基线 + 覆盖率守卫），
+而"MCP 该走工具"是**产品引导**，性质更接近审批；且放在审批之前能省一次审批模型调用。
+
+**误判防护**（实测踩过）：`echo "mcporter daemon restart" > doc.md` 只是写文档，
+必须剥离引号内文本与 heredoc 正文后再判。
+
+### 3. H9 补漏
+
+旧正则只认一份进程名清单：
+
+```
+(pkill|killall).*(wchat|bash|zsh|node|python|Terminal|iTerm|loginwindow|Finder|Dock)
+```
+
+实测：`pkill node` 拦、`pkill -f wchat` 拦、**`pkill -f mcporter` 放行** —— 判据形同虚设。
+
+改为**任何 `pkill`/`killall` 都判**：pkill 的本质就是"按模式批量杀"，误伤面无法在
+字符串层面判断；精确杀单个进程有 `kill`，不需要 pkill。
+
+语料加 4 条向量（`H9-2/3` 正、`H9-4/5` 反锁），基线只新增 4 行、未改既有条目。
+
+### 4. `~/.mcporter/mcporter.json`：**不删，只报告**
+
+原计划是启动时备份并删除它。**用户纠正后改为不动**，理由：
+
+- shell 通道封死后，**模型这条路已经堵住**（不再需要靠删文件防误诊）
+- `~/.mcporter/` 是 mcporter 的 **canonical 目录**，别的程序（Claude Desktop 等）
+  有权往那写；我们删了是越界，还可能"我们删 → 它写"循环
+- 上游 `canonicalUserConfiguration()` **只认 canonical 路径、忽略 `MCPORTER_CONFIG`**，
+  所以 daemon 级设置（如 `daemonIdleTimeoutMs`）确实只读那份 —— 删了会改变 daemon 行为
+
+保留**可观测性**：`mcp_admin action=doctor` 里只读报告它的存在与差异。
+
+## 顺带发现的隐患：`imports` 没有任何运行时校验
+
+`helptext.py` 写着「**必须**在该文件里写 `imports": []`」，但代码里**没有检查**。
+实测去掉 `imports` 后：
+
+```
+7 个 server（多出 codex 的 node_repl / computer-use）
+```
+
+`DEFAULT_IMPORTS` 会扫 **cursor / claude-code / claude-desktop / codex / windsurf /
+opencode / vscode** 七家的配置 —— 也就是说**能力面被外部文件控制**。
+现在 `doctor` 会明确报告这一点，但**启动时仍未硬拦**（待定）。
+
+## 闸门与变异
+
+新增 `MCP管理` 27/27。变异 3 个全被杀：
+- 去掉归属门 → 3 红（且必须打桩 `daemon_stop`，否则测试会真的停掉用户机器上的共享 daemon）
+- 去掉 shell 改道（两处分支都要禁，只禁一处 auto 分支仍会拦）→ 1 红
+- 描述里不写"只走这个工具" → 1 红

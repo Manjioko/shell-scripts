@@ -123,6 +123,27 @@ def _base_specs():
                                           "tool": {"type": "string"},
                                           "args": {"type": "object", "additionalProperties": True}},
                            "required": ["server", "tool"]}}},
+        {"type": "function", "function": {
+            "name": "mcp_admin",
+            "description":
+                "MCP 的**唯一**管理入口(状态/诊断/重试/重启)。"
+                "**MCP 的启停与排障只走这个工具,不要用 run_shell_command 去跑 "
+                "`npx mcporter` / `pkill` / `ps` 之类** —— 你会读到错的配置文件、"
+                "误杀别家程序的 daemon,而且那份清单不是我们的。\n"
+                "action=status:清单路径 + 声明的 server + 各自健康 + daemon pid/连接数。\n"
+                "action=doctor:**遇到『server 不见了/连不上』先跑这个**。它会检查"
+                "生效清单是否唯一、有没有 `~/.mcporter/mcporter.json` 残留(那是旧副本,"
+                "会误导排查)、`imports` 是否收口(否则会混进别的程序的 server)、"
+                "daemon 连接数是否超配。\n"
+                "action=retry:本会话重新探测一次(等价重新连接)。\n"
+                "action=restart_daemon:重启 daemon。**只有确认这个 daemon 是本会话"
+                "拉起的、且没有别的 wchat 在用才会执行**,否则会拒绝并说明原因"
+                "(daemon 全机共享,贸然重启会打断别家程序)。",
+            "parameters": {"type": "object",
+                           "properties": {"action": {
+                               "type": "string",
+                               "enum": ["status", "doctor", "retry", "restart_daemon"]}},
+                           "required": []}}},
     ]
 
 

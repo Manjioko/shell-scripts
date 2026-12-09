@@ -354,8 +354,9 @@ code = ("import sys\n"
 r = subprocess.run([sys.executable, "-c", code],
                    env=dict(os.environ, CT_HOME=d, WCHAT_NO_SETUP="1", MCP_LAZY="1"),
                    capture_output=True, text=True, timeout=90)
-ck("known_tools 认识 mcp_*(校验层同源)",
-   "KNOWN= ['mcp_tools', 'mcp_schema', 'mcp_call']" in r.stdout, (r.stdout + r.stderr)[:400])
+ck("known_tools 认识 mcp_*(校验层同源,含 mcp_admin)",
+   "KNOWN= ['mcp_tools', 'mcp_schema', 'mcp_call', 'mcp_admin']" in r.stdout,
+   (r.stdout + r.stderr)[:400])
 ck("横幅不再谎报『未知工具名』", "未知工具名" not in r.stdout, r.stdout[:400])
 ck("-mcp=off 之后校验层也撤掉(不留下'认识但不可用')",
    "AFTER_OFF= []" in r.stdout, r.stdout[:400])

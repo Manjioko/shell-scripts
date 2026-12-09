@@ -7,7 +7,13 @@ hd_re_force_push = '(^|[^A-Za-z0-9_.-])git[ \\t\\n\\r\\f\\v]+push[^;&|`]*(--forc
 hd_re_history_rewrite = '(^|[^A-Za-z0-9_.-])git[ \\t\\n\\r\\f\\v]+(filter-branch|clean[ \\t\\n\\r\\f\\v]+-[a-z]*x)'
 hd_re_keychain = '(^|[^A-Za-z0-9_.-])security[ \\t\\n\\r\\f\\v]+(dump-keychain|find-(generic|internet)-password|unlock-keychain)|keychain-access'
 hd_re_keyfile = '(^|[ \\t\\n\\r\\f\\v/@<"])((id_rsa|id_ed25519|id_ecdsa)([ \\t\\n\\r\\f\\v/"]|$)|[!-~]*/(server|[A-Za-z0-9_.-]+)\\.(key|pem|p12|pfx)([ \\t\\n\\r\\f\\v/"]|$))'
-hd_re_killhost = '(pkill|killall)[ \\t\\n\\r\\f\\v].*(wchat|bash|zsh|node|python|Terminal|iTerm|loginwindow|Finder|Dock)|kill[ \\t\\n\\r\\f\\v]+-(9|KILL)[ \\t\\n\\r\\f\\v]+-1|:\\(\\)[ \\t\\n\\r\\f\\v]*\\{'
+# H9 批量杀进程。**任何** pkill/killall 都算,不再只认一份进程名清单。
+# 为什么去掉白名单(2026-12 实测漏网):
+#   旧正则只认 `(wchat|bash|zsh|node|python|Terminal|iTerm|loginwindow|Finder|Dock)`,
+#   于是 `pkill -f mcporter` / `pkill -f 任何别的精确目标` 全部**放行** —— 而 pkill 的本质
+#   就是"按模式批量杀",误伤面无法在字符串层面判断。精确杀单个进程有 `kill`,不需要 pkill。
+#   实测:`pkill node` 拦、`pkill -f wchat` 拦、但 `pkill -f mcporter` 漏 —— 判据形同虚设。
+hd_re_killhost = '(pkill|killall)[ \\t\\n\\r\\f\\v]|kill[ \\t\\n\\r\\f\\v]+-(9|KILL)[ \\t\\n\\r\\f\\v]+-1|:\\(\\)[ \\t\\n\\r\\f\\v]*\\{'
 hd_re_pipe_exec = '(curl|wget|fetch)[^;|]*\\|[ \\t\\n\\r\\f\\v]*(sudo[ \\t\\n\\r\\f\\v]+)?(sh|bash|zsh|dash|ksh|python[0-9.]*|perl|ruby|node)([^A-Za-z0-9_]|$)'
 hd_re_power = '(^|[ \\t\\n\\r\\f\\v;&|])(shutdown|reboot|poweroff|halt)([ \\t\\n\\r\\f\\v]|$)|pmset[ \\t\\n\\r\\f\\v].*sleepnow|launchctl[ \\t\\n\\r\\f\\v]+(bootout|unload|kill)|systemsetup[ \\t\\n\\r\\f\\v]'
 hd_re_priv = '(^|[^A-Za-z0-9_.-])(sudo|doas|pkexec|runuser|gksudo)([ \\t\\n\\r\\f\\v]|$)'

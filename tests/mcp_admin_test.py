@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""mcp_admin 闸门 —— MCP 的**唯一**管理入口(状态/诊断/重试/重启)。
+
+## 为什么要有这个工具(实测事故)
+
+2026-12 用户问"wechatide mcp 拉不起来"。当时模型手里只有 mcp_tools/mcp_schema/mcp_call
+三个只读/只调用的工具,**没有任何启停/诊断入口**,于是它自己 run_shell_command 去跑
+`npx mcporter list`、自己 cat 两份 JSON、自己判断哪份对 —— 结论是错的:
+它读的是 `~/.mcporter` 那份过期副本(没有 wechat-devtools),然后编了个
+"启动失败被过滤"的原因,而那个 server 一直是健康的(47 tools)。
+
+本闸门钉四条不变量:
+  A. **MCP 不可用时也能用** —— doctor/status 恰恰是"坏了"时最需要的,不能也一起失效;
+  B. **restart 有归属门** —— daemon 全机共享,不是本会话的必须拒绝(否则打断别家程序);
+  C. **不给改配置** —— 动作枚举里没有 add/remove/edit;
+  D. **shell 通道改道** —— 用 shell 管 MCP 的命令要被拦下并指向本工具。
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+
+P = F = 0
+
+
+def ck(name, ok, detail=""):
+    global P, F
+    if ok:
+        P += 1
+        print("  ok   %s" % name)
+    else:
+        F += 1
+        print("  FAIL %s%s" % (name, (": " + detail) if detail else ""))
+
+
+W = tempfile.mkdtemp(prefix="mcpadmin_")
+os.environ["CT_HOME"] = W
+os.environ["WCHAT_NO_SETUP"] = "1"
+os.environ.pop("MCP_ENABLE", None)
+os.environ.pop("MCP_STATE", None)
+
+from wchat_py import mcp_admin as MA  # noqa: E402
+from wchat_py import mcp_bridge as MB  # noqa: E402
+from wchat_py import mcp_boot as BOOT  # noqa: E402
+
+# ─────────────────────────── A. 工具定义
+print("=== A. 工具定义 ===")
+_specs = {s["function"]["name"]: s["function"] for s in MB._base_specs()}
+ck("A1 有 mcp_admin 工具", "mcp_admin" in _specs, repr(list(_specs)))
+_adm = _specs.get("mcp_admin") or {}
+_acts = (((_adm.get("parameters") or {}).get("properties") or {}).get("action") or {}).get("enum")
+ck("A2 action 枚举 = status/doctor/retry/restart_daemon",
+   _acts == ["status", "doctor", "retry", "restart_daemon"], repr(_acts))
+# C: 不给改配置 —— 这是刻意的安全设计
+ck("A3 **不给改配置**(没有 add/remove/edit)",
+   not any(a in (_acts or []) for a in ("add", "remove", "edit", "write")), repr(_acts))
+_desc = _adm.get("description") or ""
+ck("A4 描述里明确写了「MCP 启停只走这个工具、不要用 shell」",
+   "不要用 run_shell_command" in _desc and "只走这个工具" in _desc, _desc[:200])
+ck("A5 描述里点了 doctor 是排障入口", "doctor" in _desc)
+
+# ─────────────────────────── B. MCP 不可用时也能用
+print("=== B. MCP 未就绪时 mcp_admin 仍可用 ===")
+# 让 ensure_ready 必然失败(清单是空的)
+os.makedirs(os.path.join(W), exist_ok=True)
+with open(os.path.join(W, "mcporter.json"), "w", encoding="utf-8") as f:
+    json.dump({"imports": [], "mcpServers": {}}, f)
+os.environ["MCP_CONFIG"] = os.path.join(W, "mcporter.json")
+_r = BOOT._dispatch("mcp_admin", json.dumps({"action": "status"}))
+ck("B1 空清单时 status 仍能返回(不报'MCP 不可用'就退出)",
+   "清单" in _r and "不可用" not in _r[:20], _r[:160])
+ck("B2 status 说出了唯一生效路径", "唯一生效" in _r, _r[:120])
+_d = BOOT._dispatch("mcp_admin", json.dumps({"action": "doctor"}))
+ck("B3 doctor 也能跑(不被 ensure_ready 挡住)", "体检" in _d, _d[:120])
+ck("B4 doctor 报告 imports 是否收口", "imports" in _d)
+ck("B5 doctor 报告 ~/.mcporter 残留状态", ".mcporter" in _d)
+
+# ─────────────────────────── C. impports 检查
+print("=== C. imports 收口检查(安全隐患) ===")
+with open(os.path.join(W, "mcporter.json"), "w", encoding="utf-8") as f:
+    json.dump({"mcpServers": {"x": {"command": "y"}}}, f)   # 故意不写 imports
+_d2 = MA._doctor_text()
+ck("C1 imports 缺失时**明确警告**(会混进别家程序的 server)",
+   "imports 字段缺失" in _d2, _d2[:400])
+with open(os.path.join(W, "mcporter.json"), "w", encoding="utf-8") as f:
+    json.dump({"imports": [], "mcpServers": {"x": {"command": "y"}}}, f)
+_d3 = MA._doctor_text()
+ck("C2 imports=[] 时判定为已收口", "只用自己的清单" in _d3, _d3[:300])
+
+# ─────────────────────────── D. restart 归属门
+print("=== D. restart_daemon 的归属门 ===")
+# 伪造:daemon pid 与标记不一致 → 必须拒绝
+_orig_pid, _orig_owner = BOOT.daemon_pid, BOOT._read_daemon_owner
+_orig_owners, _orig_alive = BOOT._owners_read, BOOT._alive
+_orig_stop = MB.daemon_stop
+try:
+    # 兜住"归属门被删掉"的变异:那样代码会一路走到真的 daemon_stop()。
+    # 必须打桩,**否则测试会去真的停掉用户机器上的共享 daemon** —— 比崩更糟。
+    MB.daemon_stop = lambda *a, **k: False
+    BOOT.daemon_pid = lambda: 99999
+    BOOT._read_daemon_owner = lambda: (11111, 0)
+    _r1 = MA._restart_text()
+    ck("D1 daemon 不是本会话的 → **拒绝重启**", "拒绝重启" in _r1, _r1[:160])
+    ck("D2 拒绝时说明了原因(全机共享会打断别家)", "全机共享" in _r1 or "打断" in _r1, _r1[:200])
+    ck("D3 拒绝时给了人的出路", "wchat mcp restart" in _r1, _r1[:200])
+
+    # 有别的 wchat 会话在用 → 也要拒绝
+    BOOT.daemon_pid = lambda: 11111
+    BOOT._read_daemon_owner = lambda: (11111, 0)
+    BOOT._owners_read = lambda: [(12345, 0)]
+    BOOT._alive = lambda p: True
+    _r2 = MA._restart_text()
+    ck("D4 有别的 wchat 会话在用 → 拒绝", "拒绝重启" in _r2 and "别的 wchat" in _r2, _r2[:200])
+finally:
+    BOOT.daemon_pid, BOOT._read_daemon_owner = _orig_pid, _orig_owner
+    BOOT._owners_read, BOOT._alive = _orig_owners, _orig_alive
+    MB.daemon_stop = _orig_stop
+    import importlib
+    importlib.reload(BOOT)
+
+# ─────────────────────────── E. 非法 action
+print("=== E. 非法 action ===")
+_bad = MA.run("delete_everything")
+ck("E1 未知 action 给出可用列表(不静默)", "action 只能是" in _bad, _bad[:120])
+ck("E2 未知 action 不会误执行任何写操作",
+   not any(k in _bad for k in ("已重启", "已重新探测")), _bad[:120])
+
+# ─────────────────────────── F. shell 通道改道
+print("=== F. shell 通道改道(产品引导) ===")
+from wchat_py.toolrun import _is_mcp_cli_admin as IS_ADMIN  # noqa: E402
+
+for cmd in ("npx -y mcporter@0.14.1 daemon restart",
+            "npx -y mcporter@0.14.1 list",
+            "mcporter daemon stop",
+            "pkill -f mcporter"):
+    ck("F 要改道: %s" % cmd[:34], IS_ADMIN(cmd) is True, repr(IS_ADMIN(cmd)))
+for cmd in ('grep -rn mcporter wchat_py/',
+            'echo "mcporter daemon restart" >> notes.md',
+            "ls ~/.mcporter/",
+            "git log --grep mcporter"):
+    ck("F 不该拦: %s" % cmd[:34], IS_ADMIN(cmd) is False, repr(IS_ADMIN(cmd)))
+
+# 端到端:非 auto 档跑一条 shell 管理命令,必须被拦并指向 mcp_admin
+_code = r'''
+import os, sys
+sys.path.insert(0, %r)
+os.environ["CT_HOME"] = %r
+os.environ["WCHAT_NO_SETUP"] = "1"
+os.environ.pop("MCP_ENABLE", None); os.environ.pop("MCP_STATE", None)
+from wchat_py import toolrun
+out = toolrun._run_tool("run_shell_command",
+                        '{"command": "npx -y mcporter@0.14.1 daemon restart", "reason": "t"}')
+print("OUT=" + (out or "")[:200].replace("\n", " "))
+''' % (REPO, W)
+_proc = subprocess.run([sys.executable, "-c", _code],
+                       env=dict(os.environ, CT_HOME=W, WCHAT_NO_SETUP="1"),
+                       capture_output=True, text=True, timeout=90)
+_out = _proc.stdout + _proc.stderr
+ck("F 端到端:shell 管 MCP 被拦下并指向 mcp_admin",
+   "mcp_admin" in _out and "不要用 shell 操作 MCP" in _out, _out[:300])
+
+print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
+import shutil
+shutil.rmtree(W, ignore_errors=True)
+sys.exit(0 if F == 0 else 1)
