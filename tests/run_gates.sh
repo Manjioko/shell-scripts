@@ -120,6 +120,15 @@ GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('第三方技能安装:四形态发现/落盘前校验/解引用软链/逃逸拒绝/记账/dry-run/只备份不删')
 
+# 技能清单预算(docs/skills-budget.md)。守四条设计不变量:
+#   按字符不按字节 / 截断保头尾且切在句子边界 / 超预算必须说出来(不许静默少注入) /
+#   改用率排序必须有**可信**统计(本版才开始记账,历史使用无从回溯 —— 空统计不许当"从没读过")
+GATE_NAMES+=('技能预算')
+GATE_CMDS+=('python3 tests/skill_budget_test.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('技能清单预算:按字符计(非字节,消除中文3倍歧视)/截断保留头尾且切句子边界/超总预算显式降级并写入注入文本/统计不credible时退回mtime/SKILL_MAX_INJECT=0不再静默丢光')
+
 GATE_NAMES+=('项目记忆')
 GATE_CMDS+=('python3 tests/memory_test.py')
 GATE_MODE+=('c')

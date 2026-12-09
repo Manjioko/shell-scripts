@@ -721,9 +721,25 @@ def _system_prompt_text():
         pass
     try:
         from wchat_py import skill as _sk
-        _extra = _sk.injection()
+        _rep = _sk.injection_report()
+        _extra = _rep["text"]
         if _extra:
             base += "\n\n" + _extra
+        # 降级/省略必须**在启动时说出来**(只写进 system 里模型知道,但人不知道)。
+        # 静默少注入一个技能 = 用户以为装了、其实永远不触发 —— 本方案要消灭的就是这个。
+        # 只在非静默模式下打(stderr 不影响管道输出),且每行都指到可操作的动作。
+        if _rep["degraded"]:
+            sys.stderr.write(
+                "⚠ 技能清单超预算(%d/%d tokens):%d 个只注入了名字、没有描述,"
+                "它们不会按描述自动触发 —— %s\n"
+                "  要全部生效:精简技能,或调大 SKILL_LIST_BUDGET_TOKENS\n"
+                % (_rep["used"], _rep["budget"], len(_rep["degraded"]),
+                   ", ".join(_rep["degraded"])))
+        if _rep["dropped"]:
+            sys.stderr.write(
+                "⚠ 技能清单超预算(%d/%d tokens):%d 个技能**完全没有列出** —— %s\n"
+                % (_rep["used"], _rep["budget"], len(_rep["dropped"]),
+                   ", ".join(_rep["dropped"])))
     except Exception:
         pass
     _mcp = os.environ.get("MCP_MANIFEST", "")

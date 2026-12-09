@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import threading
+import time
 
 
 @dataclass
@@ -716,4 +717,34 @@ def usage_lines(s):
                    % s.last_image_tokens)
     out.append("  单价自标定: %d 条样本(model=%s，AUTOCAL=%d)"
                % (s.calib_count, s.model if s.model else "?", s.autocal))
+    # ── 技能:让"装了白装"可见 ────────────────────────────────────────────
+    # 为什么要有这一段:装了 20 个技能、哪几个从没被读过,以前完全无从得知。
+    # 没有观测就无法判断"这个方案有没有用",也无法决定该删谁(业界建议"两周没用就停用")。
+    try:
+        from wchat_py import skill as _sk
+        _rep = _sk.injection_report()
+        _meta = _sk.read_stats_meta()
+        if _rep["total"] > 0:
+            _head = "技能: 装了 %d 个 · 清单占 %d/%d tokens" % (
+                _rep["total"], _rep["used"], _rep["budget"])
+            if _rep["degraded"] or _rep["dropped"]:
+                _head += " · ⚠ 降级 %d / 省略 %d" % (len(_rep["degraded"]), len(_rep["dropped"]))
+            out.append(_head)
+            _names = [n for n in _sk.read_counts()]
+            _read_n = len(_names)
+            out.append("  本机读过: %d 个%s"
+                       % (_read_n, ("(%s)" % ", ".join(sorted(_names)[:6])) if _names else ""))
+            if not _meta["trusted"]:
+                _since = _meta.get("since") or 0
+                out.append(
+                    "  ⚠ 使用统计自 %s 起才有记录,历史使用无从回溯"
+                    " —— 所以「从没读过」暂不用于降级(按最近修改排序)"
+                    % (time.strftime("%Y-%m-%d", time.localtime(_since))
+                       if _since > 0 else "本次启动"))
+            if _rep["degraded"]:
+                out.append("  被降级(只给名字): %s" % ", ".join(_rep["degraded"]))
+            if _rep["dropped"]:
+                out.append("  被省略(完全没列出): %s" % ", ".join(_rep["dropped"]))
+    except Exception:
+        pass
     return out

@@ -597,11 +597,14 @@ def inspect_skill(d, root, max_bytes=MAX_BYTES, max_files=MAX_FILES, excludes=()
             "技能 %s 的 SKILL.md 没有 description。description 是**唯一的触发面**"
             "(系统提示里常驻的就这一行),缺了它技能永远不会被读到 —— 装了等于没装,"
             "所以这里直接拒" % name)
-    # description 预算:与 scan_skills 同一条口径(SKILL_DESC_MAX 按字节算,汉字 3 字节)
+    # description 预算:与 scan_skills 同一条口径(**按字符**,不是字节;见 docs/skills-budget.md)
+    # 旧名 SKILL_DESC_MAX 仍认,但单位语义已改为字符。
     try:
-        dmax = int(os.environ.get("SKILL_DESC_MAX", "200"))
+        dmax = int(os.environ.get("SKILL_DESC_CHARS",
+                                  os.environ.get("SKILL_DESC_MAX", "1024")))
     except ValueError:
-        dmax = 200
+        dmax = 1024
+    desc_chars = len(desc)
     desc_bytes = len(desc.encode("utf-8"))
     deps = [x for x in _DEPS if os.path.isfile(os.path.join(d, x))]
     return {
@@ -609,9 +612,10 @@ def inspect_skill(d, root, max_bytes=MAX_BYTES, max_files=MAX_FILES, excludes=()
         "name_raw": name_raw,
         "name_note": note,
         "description": desc,
+        "desc_chars": desc_chars,
         "desc_bytes": desc_bytes,
         "desc_budget": dmax,
-        "desc_truncated": desc_bytes > dmax,
+        "desc_truncated": desc_chars > dmax,
         "dir": d,
         "files": files,
         "count": len(files),
@@ -643,8 +647,8 @@ def plan(spec, info, commit=""):
     lines.append("描述: %s" % info["description"])
     tag = "共 %d 字 / %d 字节" % (len(info["description"]), info["desc_bytes"])
     if info["desc_truncated"]:
-        tag += " —— ⚠ 超过 SKILL_DESC_MAX=%d,注入时**尾部会被截断**," \
-               "触发词请放在前 30 个字内" % info["desc_budget"]
+        tag += (" —— ⚠ 超过单条上限 %d 字,注入时会保留头尾、截掉中间"
+                % info["desc_budget"])
     lines.append("      %s" % tag)
     scripts = [f[0] for f in info["files"] if f[0].endswith((".py", ".sh", ".js"))]
     lines.append("文件: %d 个 / %.1f MB%s"
@@ -862,7 +866,7 @@ def _menu_choose(cands, root):
         groups[cat].append((num, leaf or label))
     sys.stdout.write(
         "这个来源里有 %d 个技能。技能会常驻系统提示,启动时默认只注入最新 %s 个"
-        "(SKILL_MAX_INJECT)。装哪些?\n" % (len(idx), os.environ.get("SKILL_MAX_INJECT", "30")))
+        "(SKILL_MAX_INJECT)。装哪些?\n" % (len(idx), os.environ.get("SKILL_MAX_INJECT", "15")))
     for cat in order:
         sys.stdout.write("  [%s]\n" % cat)
         for num, leaf in groups[cat]:
@@ -953,9 +957,9 @@ def _install_many(chosen, spec, commit, root, excludes, force, dry, yes):
                          % "\n".join("    %s:%s" % (l, m) for l, m in failed))
 
     try:
-        mi = int(os.environ.get("SKILL_MAX_INJECT", "30"))
+        mi = int(os.environ.get("SKILL_MAX_INJECT", "15"))
     except (TypeError, ValueError):
-        mi = 30
+        mi = 15
     tot_files = sum(i["count"] for _, _, i in valid)
     tot_bytes = sum(i["bytes"] for _, _, i in valid)
     sys.stdout.write("\n来源: %s  %s\n本次安装 %d 个技能(共 %d 文件 / %.1f MB):\n"
@@ -975,7 +979,7 @@ def _install_many(chosen, spec, commit, root, excludes, force, dry, yes):
     for label, msg in failed:
         sys.stdout.write("  ✗ %-44s 跳过:%s\n" % (label, msg))
     if trunc:
-        sys.stdout.write("⚠ %d 个技能的 description 超出 SKILL_DESC_MAX,注入时尾部会被截断\n"
+        sys.stdout.write("⚠ %d 个技能的 description 超过单条上限,注入时会保留头尾、截掉中间\n"
                          % trunc)
     if deps_all:
         sys.stdout.write("⚠ 检测到依赖: %s —— 不会自动安装,装完请自己跑一次\n"
@@ -1115,7 +1119,7 @@ def cmd_add(argv):
                         "  · --subdir <分类目录>  只装某一类\n"
                         "  · 直接交互运行(别在脚本里加 --yes)会弹出编号菜单\n"
                         "候选(前 20 个):\n%s"
-                        % (len(cands), summary, os.environ.get("SKILL_MAX_INJECT", "30"),
+                        % (len(cands), summary, os.environ.get("SKILL_MAX_INJECT", "15"),
                            "\n".join("    " + _skill_label(c[0], root) for c in cands[:20])))
                 if not chosen:
                     sys.stdout.write("已取消,未改动任何文件\n")
