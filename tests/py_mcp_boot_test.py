@@ -599,7 +599,8 @@ mcp_boot._STOPPED[0] = False
 mcp_boot._atexit_stop()
 """)
 ck("非本会话拉起的 daemon:明说没停 + 给手工命令",
-   "daemon 未停止" in _e and "不是本会话启动的" in _e and "daemon stop" in _e, _e.strip())
+   "仍在运行" in _e and "不是本会话启动的" in _e and "本会话没有动它" in _e
+   and "daemon stop" in _e, _e.strip())
 ck("  · 带上 pid(用户能自己认领/清理)", "4321" in _e, _e.strip())
 
 _, _o, _e = py("""
@@ -612,7 +613,8 @@ mcp_boot._owners_write([(1, 0)])
 mcp_boot._STOPPED[0] = False
 mcp_boot._atexit_stop()
 """)
-ck("另有会话在用时:明说没停 + 几个会话 + pid", "daemon 未停止" in _e and "仍在用" in _e and "1" in _e, _e.strip())
+ck("另有会话在用时:明说没停 + 几个会话 + pid",
+   "仍在运行" in _e and "在用" in _e and "本会话没有动它" in _e and "1" in _e, _e.strip())
 
 _, _o, _e = py("""
 os.environ["MCP_ENABLE"] = "1"
@@ -632,6 +634,45 @@ mcp_boot._STOPPED[0] = False
 mcp_boot._atexit_stop()
 """)
 ck("本会话没开 MCP 时**闭嘴**(不制造噪音)", _e.strip() == "", repr(_e))
+
+# ── 文案两档契约(2026-12 用户实测:那条"已随本会话优雅停止"看着像故障)──────────
+# 约定:`✓` = 本会话真的做了清理动作;`·` = 只说明现状、没做动作。
+# 目的:让用户一眼区分"我做完了"和"我只是告诉你情况",不必逐字读。
+print("=== 18c. 退出播报的两档标记(✓ 做了 / · 只是说明) ===")
+_, _o, _e = py("""
+os.environ["MCP_ENABLE"] = "1"
+mb.sock_state = lambda: 0
+mb.daemon_stop = lambda timeout=20: True
+mcp_boot._OWN[0] = True
+mcp_boot._owners_write([])
+mcp_boot._STOPPED[0] = False
+mcp_boot._atexit_stop()
+""")
+ck("本会话真的停了 daemon → 用 ✓ 且说『下次会自动再拉起』(消除'是不是坏了'的疑虑)",
+   "✓" in _e and "已停止" in _e and "自动再拉起" in _e, _e.strip())
+ck("  · 不再出现旧措辞『优雅停止』(它容易被读成故障)", "优雅停止" not in _e, _e.strip())
+
+_, _o, _e = py("""
+os.environ["MCP_ENABLE"] = "1"
+mb.sock_state = lambda: 0
+mcp_boot.daemon_pid = lambda: 4321
+mcp_boot._OWN[0] = False
+mcp_boot._STOPPED[0] = False
+mcp_boot._atexit_stop()
+""")
+ck("只是说明现状(没做动作) → 用 · 不用 ✓",
+   "·" in _e and "✓" not in _e and "没有动它" in _e, _e.strip())
+
+_, _o, _e = py("""
+os.environ["MCP_ENABLE"] = "1"
+mb.sock_state = lambda: 0
+mb.daemon_stop = lambda timeout=20: False
+mcp_boot._OWN[0] = True
+mcp_boot._owners_write([])
+mcp_boot._STOPPED[0] = False
+mcp_boot._atexit_stop()
+""")
+ck("stop 失败也是 · 档(没做成,不能标 ✓)", "·" in _e and "✓" not in _e, _e.strip())
 
 print("=== 18c. _alive 必须把『无权发信号』算活着(否则账本保护失效) ===")
 # 顺序要点:判存活是为了保护"别的会话还在用 daemon"。把 EPERM 判成死 ⇒ 账本行被清 ⇒

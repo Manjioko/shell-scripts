@@ -632,32 +632,40 @@ def _atexit_stop():
     from wchat_py import mcp_bridge as mb
     _mcp_on = os.environ.get("MCP_ENABLE") == "1"
     rows = _release_daemon()
+    # 文案统一成两档(2026-12 用户实测反馈:原来四条分支措辞各异,而
+    # "daemon 已随本会话优雅停止"看着像出错了 —— 其实它是**正常无害的收尾动作**)。
+    #   ✓ = 本会话真的做了清理动作
+    #   · = 只是说明现状,没做动作(用户不需要为此做任何事)
+    #
+    # 背景:惰性模式默认开 MCP,但**只有真调用过 mcp_* 才会把 daemon 拉起来**。
+    # 所以"用过 MCP 的会话退出多一行、没用过的不出声"是必然的,那条播报本身是对的
+    # (本会话启动了它,就该说一声我关掉了)。这里只把它说得不像故障。
     if not _OWN[0]:
         # 不是本会话拉起的 daemon。**绝不停**:socket 全机一个,别家程序(Claude Desktop
         # 等)或另一个 wchat 会话可能正在用,旧版就是在这里把别人的 MCP 掐死的。
         # 但要如实说一句,并给出想停时的命令。
         if _mcp_on and mb.sock_state() == 0:
             _pid = daemon_pid()
-            _say("  [mcp] daemon 未停止:它不是本会话启动的(%s),可能还有别的会话或程序在用\n"
-                 "        确实要停: npx -y %s daemon stop\n"
+            _say("  · [mcp] daemon 仍在运行(%s),它不是本会话启动的 —— 本会话没有动它\n"
+                 "      (可能还有别的会话或程序在用;确实要停: npx -y %s daemon stop)\n"
                  % (("pid %d" % _pid) if _pid else "已有实例", mb.PKG))
         return
     if rows:
         # 还有别的 wchat 会话在用:绝不停(旧版就是这里把别人的 MCP 掐死的)
         if _mcp_on:
-            _say("  [mcp] daemon 未停止:另有 %d 个 wchat 会话仍在用(pid %s)\n"
+            _say("  · [mcp] daemon 仍在运行 —— 另有 %d 个 wchat 会话在用(pid %s),本会话没有动它\n"
                  % (len(rows), ", ".join(str(r[0]) for r in rows)))
         return
     if mb.sock_state() != 0:
         _forget_daemon_owner()
         if _mcp_on:
-            _say("  [mcp] daemon 已不在(自己退了或已被停),本会话账本已清\n")
+            _say("  · [mcp] daemon 已不在(自己退了或已被停),本会话账本已清\n")
         return
     if mb.daemon_stop():
         _forget_daemon_owner()
-        _say("  [mcp] daemon 已随本会话优雅停止(它忙时会自己拒绝,那种情况会保留)\n")
+        _say("  ✓ [mcp] 本会话拉起的 daemon 已停止(下次用到会自动再拉起)\n")
     else:
-        _say("  [mcp] daemon 未停止(可能仍有活跃调用)。手工: npx -y %s daemon stop\n"
+        _say("  · [mcp] daemon 未停止(可能仍有活跃调用;手工: npx -y %s daemon stop)\n"
              % mb.PKG)
 
 
