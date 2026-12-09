@@ -129,6 +129,43 @@ ck("E1 未知 action 给出可用列表(不静默)", "action 只能是" in _bad,
 ck("E2 未知 action 不会误执行任何写操作",
    not any(k in _bad for k in ("已重启", "已重新探测")), _bad[:120])
 
+# ─────────────────────────── E2. 用户实测撞到的两个回归
+print("=== E2. 实测回归(必须钉死) ===")
+# ① restart 路径曾把 `_retry_text()`(返回**字符串**)当 (ok, why) 解包 →
+#    `ValueError: too many values to unpack (expected 2)`,用户从 TUI 让模型重启时直接炸。
+#
+# ⚠ **绝不能真跑 daemon_stop**:daemon 是全机共享的,测试会停掉用户机器上正在用的那个
+# (我自己手动验证时就这么误伤过一次)。所以三个依赖全部打桩,让它走"归属通过 → 假 stop →
+# 假 retry"的纯逻辑路径。
+_keep = (BOOT.daemon_pid, BOOT._read_daemon_owner, BOOT._owners_read,
+         BOOT._forget_daemon_owner, MB.daemon_stop, MA._retry_text)
+try:
+    BOOT.daemon_pid = lambda: 11111
+    BOOT._read_daemon_owner = lambda: (11111, 0)     # pid 匹配 → 归属通过
+    BOOT._owners_read = lambda: []
+    BOOT._forget_daemon_owner = lambda: None
+    MB.daemon_stop = lambda *a, **k: True            # 假装停成功,**不真的停**
+    MA._retry_text = lambda: "✅ 重新探测成功,当前可用 server(5): a, b"
+    try:
+        _rt = MA.run("restart_daemon")
+    except Exception as e:
+        # 用户实测就是这条路径直接吐 `处理失败: ValueError(...)`(TUI 里只会显示
+        # "处理失败: <repr>",模型拿不到可行动的信息)。这里把它转成可读的失败,
+        # 不让测试崩 —— "崩"没有结论行,比"红"更难归因(本项目反复强调)。
+        _rt = "!!EXC!! %r" % (e,)
+finally:
+    (BOOT.daemon_pid, BOOT._read_daemon_owner, BOOT._owners_read,
+     BOOT._forget_daemon_owner, MB.daemon_stop, MA._retry_text) = _keep
+ck("E3 restart_daemon **不抛异常**(曾 ValueError 解包字符串)",
+   isinstance(_rt, str) and not _rt.startswith("!!EXC!!"), _rt[:120])
+ck("E4 restart 成功时把 retry 结果拼进去了(不再解包)",
+   "已重启" in _rt and "重新探测成功" in _rt, _rt[:160])
+
+# ② status 必须说清"当前开没开",否则用户以为漏了一步
+_s = MA._status_text()
+ck("E5 status 明确说明当前状态(不需要显式『开启』)",
+   "状态" in _s and ("惰性" in _s or "已连接" in _s or "已关闭" in _s or "失败" in _s), _s[:200])
+
 # ─────────────────────────── F. shell 通道改道
 print("=== F. shell 通道改道(产品引导) ===")
 from wchat_py.toolrun import _is_mcp_cli_admin as IS_ADMIN  # noqa: E402

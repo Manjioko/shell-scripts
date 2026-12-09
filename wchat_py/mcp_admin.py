@@ -44,6 +44,21 @@ def _status_text():
     p = mb.config_path()
     declared = mb.config_servers()
     out = ["**清单(唯一生效)**: %s" % p]
+    # 明确说清"开没开" —— 用户实测后的困惑:"模型没调 mcp_admin 开启 MCP,为什么直接能用?"
+    # 因为**它在真终端交互模式下默认就开**(惰性:只注册工具,首次调用才探测),
+    # 不需要任何显式"开启"动作。这里必须写明,否则会让人以为要么漏了一步、
+    # 要么 mcp_admin 的"启停"是摆设。
+    st_env = os.environ.get("MCP_STATE") or ""
+    en_env = os.environ.get("MCP_ENABLE") or ""
+    if en_env == "0" or st_env in ("off", "denied"):
+        out.append("**状态**: 本会话 MCP 已关闭(-mcp=off / -no-mcp / auto 档不予启用)")
+    elif st_env in ("ready", "busy"):
+        out.append("**状态**: 本会话已连接(惰性模式:用到时才探测)")
+    elif st_env in ("failed",):
+        out.append("**状态**: 本会话探测失败 —— 跑 action=doctor 看根因")
+    else:
+        out.append("**状态**: 惰性待用(工具已登记,首次调用才探测;"
+                   "真终端交互下默认开,不需要额外『开启』)")
     if not os.path.isfile(p):
         out.append("  ⚠ 这个文件不存在 —— MCP 没有可用配置。让用户跑 `wchat mcp` 或重开 wchat。")
         return "\n".join(out)
@@ -196,8 +211,11 @@ def _restart_text():
     if not mb.daemon_stop():
         return "⚠ 停止 daemon 失败(可能它已经在退出)。可以再试一次 action=status 看现状。"
     boot._forget_daemon_owner()
-    ok, why = _retry_text()
-    return "✅ 已重启 daemon。\n" + ok
+    # ⚠ `_retry_text()` 返回的是**一句人话字符串**,不是 (ok, why) 元组 ——
+    # 之前在这里写成 `ok, why = _retry_text()` 直接抛
+    # `ValueError: too many values to unpack (expected 2)`,用户实测撞到。
+    _retry = _retry_text()
+    return "✅ 已重启 daemon。\n" + _retry
 
 
 def run(action="", args=None):
