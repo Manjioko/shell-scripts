@@ -9,6 +9,7 @@
 """
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -150,9 +151,74 @@ ck("E1 读了详情会记账", _after.get("会被索引引用的条目", 0) == _
     "会被索引引用的条目", 0) + 1, repr(_after))
 ck("E2 没有统计时不假装知道(空 dict)", isinstance(_before, dict))
 
+# ─────────────────────────── F. 悬空引用兜底(用户追问)
+print("=== F. 悬空引用:入口拦 + 不撒谎 + 自检可修 ===")
+W4 = tempfile.mkdtemp(prefix="memrev4_")
+os.environ["CT_HOME"] = W4
+os.environ.pop("MEMORY_LINES", None)
+
+# F1 入口拦:给了 topic 却没给 body → 必须报错(这是悬空引用的唯一来源)
+_r = M.tool_run({"action": "append", "kind": "pitfall",
+                 "title": "某个坑", "topic": "不存在的详情名"})
+ck("F1 有 topic 无 body → 被拦住(不产生悬空引用)",
+   _r.startswith("错误") and "没有给 body" in _r, _r[:80])
+ck("F2 拦住后索引为空(没写进去)", len(M.entries()) == 0, "%d" % len(M.entries()))
+ck("F3 拦住后没有留下悬空引用", len(M.dangling_refs()) == 0, repr(M.dangling_refs()))
+
+# F4 不撒谎:正常写入时详情路径必须真实存在
+_r = M.tool_run({"action": "append", "kind": "pitfall",
+                 "title": "有详情的坑", "body": "现象/根因/做法"})
+_m = re.search(r"详情: (\S+)", _r)
+ck("F4 返回的详情路径真实存在(不撒谎)",
+   bool(_m) and os.path.isfile(_m.group(1)), repr(_r[:120]))
+
+# F5 检测:手工制造悬空(模拟 rewrite 手写索引),必须能查出来
+_ent = M.entries()[0]
+M.save_index(_ent["raw"] + "\n- [fact] 手写的悬空行(不存在的文件名)\n")
+ck("F5 手写索引造出的悬空引用能被查出", len(M.dangling_refs()) >= 1,
+   repr(M.dangling_refs()))
+
+# F6 rewrite 的返回值必须**说出来**(不能假装成功)
+_rw = M.tool_run({"action": "rewrite",
+                  "index": _ent["raw"] + "\n- [fact] 另一条悬空(xxx-不存在)\n"})
+ck("F6 rewrite 后告知悬空存在(不静默)", "不存在" in _rw and "topic" in _rw, _rw[:160])
+
+# F7 修复:--fix-stub 等价物 fill_stubs 能补齐,且 read 不再报错
+_made = M.fill_stubs([e.get("title") for e in M.unreadable_entries()])
+ck("F7 fill_stubs 补齐了占位文件", len(_made) >= 1, repr(_made))
+ck("F8 补齐后读不到详情的条目归零", len(M.unreadable_entries()) == 0,
+   repr([e['title'] for e in M.unreadable_entries()]))
+_bad = [e for e in M.entries() if "错误" in M.tool_run(
+    {"action": "read", "topic": e["title"]})[:8]]
+ck("F9 补齐后逐条 read 都不报错", not _bad, repr([e['title'][:30] for e in _bad]))
+
+# F10 无 topic 名、按标题也找不到的条目也要算"读不到"(旧 dangling 漏掉这一类)
+M.save_index("- [fact] 只有摘要没有详情的一条\n")
+ck("F10 topic 为空且找不到详情的也算读不到(旧 dangling 会漏)",
+   len(M.unreadable_entries()) == 1 and M.dangling_refs() == [],
+   "unreadable=%d dangling=%d" % (len(M.unreadable_entries()), len(M.dangling_refs())))
+
+# F11 stub 的 title 必须与索引**标题逐字一致**。
+# 这里刻意用一个"slug 会变"的标题(含标点/空格):若 stub 拿 slug 当 title,
+# 反查就匹配不上 —— 实测踩过这个坑(补了 5 个 stub 仍读不到)。
+_tricky = "标点:会被 slug 改写(括号)/还有空格 的标题"
+M.save_index("- [fact] %s\n" % _tricky)
+M.fill_stubs([e.get("title") for e in M.unreadable_entries()])
+ck("F11 stub 的 title 与索引逐字一致(不是 slug)",
+   M._find_by_title(_tricky) != "" and M._slug(_tricky) != _tricky,
+   "slug=%r" % (M._slug(_tricky),))
+
+# F12 结构锁:append 的返回消息**必须**先验证文件存在才敢报详情路径。
+# 行为层面测不到(入口已拦住"无 body 却给 topic"的情形,正常路径下 tp 一定存在),
+# 所以这里钉结构 —— 否则"无条件报 tp"这种撒谎写法会悄悄活下来(变异实测)。
+import inspect as _insp
+_src = _insp.getsource(M._tool_run)
+ck("F12 append 返回前校验详情文件存在(防撒谎)",
+   "os.path.isfile(tp)" in _src, _src[:0] or "缺少 isfile(tp) 校验")
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 shutil.rmtree(W, ignore_errors=True)
 shutil.rmtree(W2, ignore_errors=True)
 shutil.rmtree(W3, ignore_errors=True)
+shutil.rmtree(W4, ignore_errors=True)
 sys.exit(0 if F == 0 else 1)
-

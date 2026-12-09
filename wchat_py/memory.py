@@ -574,7 +574,21 @@ def add(kind, title, body="", topic="", root=None):
             fh.write("---\ntype: %s\nmodified: %s\ntitle: %s\n---\n\n%s\n"
                      % (kind, now, t, body.strip()))
     elif tname:
-        topic_path = _safe_join(topics_dir(root), tname)
+        # ⚠ **这是"悬空引用"的唯一来源,必须在这里堵住**。
+        # 原实现:给了 topic 但没给 body → 只算出路径、**不创建文件**,却照样把
+        # `(topic)` 写进索引。于是索引指向一个不存在的文件,`action=read` 必然报
+        # "没有这条记忆的详情"。实测真实库里 5 个悬空引用全是这么来的
+        # (模型把 topic 当成"给详情起个名",而不知道它同时意味着"必须写 body")。
+        # 更糟的是原返回讯息还说 "✅ 已记下 … 详情: <不存在的路径>",等于撒谎。
+        _tp = _safe_join(topics_dir(root), tname)
+        if not os.path.isfile(_tp):
+            raise MemoryError_(
+                "你给了 topic=%r 但没有给 body —— 那会造出一个**指向不存在文件**的索引行"
+                "(之后 action=read 必然报'没有这条记忆的详情')。二选一:\n"
+                "  · 想记详情:把内容放进 body(action=append … body=…)\n"
+                "  · 只记一行摘要:不要传 topic(标题就是摘要)"
+                % (tname[:-3] if tname.endswith(".md") else tname))
+        topic_path = _tp
 
     # 索引行只在 topic 名**不等于**标题 slug 时才写出名字:自动生成的名字写出来
     # 只是把标题重复一遍,而索引每一行都要在每个请求里重发。
@@ -680,6 +694,106 @@ def _reachable_topics(root=None):
     return reached
 
 
+def dangling_refs(root=None):
+    """索引里写了 `(topic)`,但对应文件**不存在**的 topic 名列表。
+
+    这是"悬空引用"的判定口。为什么会存在:①历史上 `add` 给了 topic 却没给 body
+    (现已拦);②`rewrite` 手写索引时写了不存在的 topic 名。
+    后果不是崩溃,而是 `action=read` 必然报"没有这条记忆的详情" —— 模型会以为记忆丢了。
+    """
+    out = []
+    td = topics_dir(root)
+    for e in entries(root):
+        t = (e.get("topic") or "").strip()
+        if not t:
+            continue
+        nm = _norm_topic(t)
+        if not os.path.isfile(os.path.join(td, nm)):
+            out.append(nm[:-3] if nm.endswith(".md") else nm)
+    return out
+
+
+def unreadable_entries(root=None):
+    """**逐条**判断"按这条索引去 read,会不会报错"。返回读不到的条目列表。
+
+    为什么需要它(比 dangling_refs 更根本):dangling 只看"有 topic 名但文件没了";
+    而**topic 为空**的条目是靠标题模糊匹配找文件的,匹配不到时同样是"点不进详情"。
+    实测真实库:6 条这种 —— 索引有摘要、却没有对应详情文件,既不算 dangling
+    也不算"不可达"(模糊匹配可能命中别的文件),于是被两类检查同时漏掉。
+
+    判定方式与 `read` 动作**走同一条路径**,所以结论就是用户/模型实际会看到的。
+    """
+    bad = []
+    td = topics_dir(root)
+    for e in entries(root):
+        title = (e.get("title") or "").strip()
+        if not title:
+            continue
+        t = (e.get("topic") or "").strip()
+        ok = False
+        if t:
+            nm = _norm_topic(t)
+            ok = os.path.isfile(os.path.join(td, nm))
+        if not ok:
+            ok = bool(_find_by_title(title, root))
+        if not ok:
+            bad.append(e)
+    return bad
+
+
+def fill_stubs(names, root=None):
+    """给"读不到详情"的条目**补占位文件**(stub)。返回补上的标题列表。
+
+    为什么补 stub 而不是删索引行:那些条目的标题里往往**已经带着结论**
+    (如"Python版本扫.scratch…是环境问题"),是有价值的内容,删了就丢了。
+    补一个只有标题+说明的 stub,至少让 `read` 不报错,并明确告诉人"详情待补"。
+    用 `x` 模式写入,绝不覆盖已有文件。
+
+    `names` 可以是 topic 名,也可以是索引标题(后者按标题反查 topic 名)。
+    """
+    td = topics_dir(root)
+    _ensure_dir(td)
+    made = []
+    # topic 名 → 索引里的**真实标题**(stub 的 title 必须与索引一致,否则
+    # `_find_by_title` 按标题反查会匹配不到,等于补了也白补)
+    by_topic = {}
+    by_title = {}
+    for e in entries(root):
+        ttl = (e.get("title") or "").strip()
+        t = (e.get("topic") or "").strip()
+        if t:
+            nm = _norm_topic(t)
+            stem = nm[:-3] if nm.endswith(".md") else nm
+            by_topic[stem] = ttl
+            by_title[ttl] = stem
+        elif ttl:
+            by_title[ttl] = _slug(ttl)
+    for n in names or []:
+        n = str(n or "").strip()
+        if not n:
+            continue
+        if n in by_title:                       # 传的是标题
+            stem, title = by_title[n], n
+        else:                                   # 传的是 topic 名
+            stem = _norm_topic(n)
+            stem = stem[:-3] if stem.endswith(".md") else stem
+            title = by_topic.get(stem) or stem
+        p = _safe_join(td, stem + ".md")
+        if os.path.exists(p):
+            continue
+        try:
+            with open(p, "x", encoding="utf-8") as fh:
+                fh.write("---\ntype: fact\nmodified: %s\ntitle: %s\n---\n\n"
+                         "(详情待补充:这条索引原本没有可读的详情文件,已自动补占位。"
+                         "请用 action=append … body=… 且 topic=%s 覆盖它。)\n"
+                         % (datetime.datetime.now().isoformat(timespec="seconds"),
+                            title, stem))
+            made.append(title)
+        except OSError:
+            continue
+    return made
+
+
 def cleanup_plan(root=None):
     """出一份清理清单(只读)。返回 dict:
         unreachable : 索引不可达的 topic 文件(安全清理对象)
@@ -714,7 +828,8 @@ def cleanup_plan(root=None):
         groups.setdefault(find(n), []).append(n)
     dup_groups = sorted((sorted(g) for g in groups.values() if len(g) > 1),
                         key=lambda g: (-len(g), g[0]))
-    return {"unreachable": unreachable, "dup_groups": dup_groups, "reached": sorted(reached)}
+    return {"unreachable": unreachable, "dup_groups": dup_groups,
+            "reached": sorted(reached), "dangling": dangling_refs(root)}
 
 
 def cleanup_apply(plan, apply=False, root=None):
@@ -822,8 +937,12 @@ def _tool_run(args):
         p, tp = add(args.get("kind") or "fact", args.get("title") or "",
                     args.get("body") or "", args.get("topic") or "", root)
         msg = "✅ 已记下: %s" % p
-        if tp:
+        # 只在**文件真的存在**时才报详情路径。原实现无条件报 tp(可能是个不存在的路径),
+        # 等于对模型撒谎 —— 它会以为详情写成功了,之后再也不补。
+        if tp and os.path.isfile(tp):
             msg += "\n   详情: %s" % tp
+        elif tp:
+            msg += "\n   ⚠ 详情文件不存在(未写入): %s" % tp
         return msg
     if action == "read":
         target = str(args.get("topic") or "").strip()
@@ -855,7 +974,17 @@ def _tool_run(args):
             return "错误:rewrite 需要 index 参数(完整的新索引正文,一行一条)"
         p = save_index(idx, root)
         st = index_stats(root)
-        return "✅ 索引已重写: %s(%d 行 / %d 字节)" % (p, st["lines"], st["bytes"])
+        msg = "✅ 索引已重写: %s(%d 行 / %d 字节)" % (p, st["lines"], st["bytes"])
+        # rewrite 是**手写全文**,同样能造出悬空引用(引用了不存在的 topic 文件)。
+        # rewrite 本身不好一刀拒掉(人可能在整理索引),但必须**立刻说出来**,
+        # 否则模型以为写对了,下次 read 才炸。给出可执行的修法。
+        dan = dangling_refs(root)
+        if dan:
+            msg += ("\n   ⚠ 有 %d 条索引指向**不存在**的 topic 文件(之后 read 会报错):%s\n"
+                    "     修法:补上详情(action=append … body=… 且 topic=<该名>),"
+                    "或去掉索引行里的 (topic) 让标题自己指路"
+                    % (len(dan), ", ".join(dan[:3]) + (" …" if len(dan) > 3 else "")))
+        return msg
     return ("错误:action 只能是 list / append / read / rewrite(收到 %r)。"
             "list 看现状;append 记一条(kind/title/body);read 看某条详情;"
             "rewrite 整份重写索引(条目太多要合并时用)。" % action)
@@ -910,9 +1039,12 @@ def cmd_memory(argv):
         return 0
     if sub in ("cleanup", "clean"):
         apply = "--apply" in argv[1:]
+        fix_stub = "--fix-stub" in argv[1:]
         plan = cleanup_plan()
         un = plan["unreachable"]
         dg = plan["dup_groups"]
+        dan = plan.get("dangling") or []
+        unread = unreadable_entries()
         sys.stdout.write("记忆目录: %s\n" % project_dir())
         sys.stdout.write("索引可达 topic: %d 个\n" % len(plan["reached"]))
         sys.stdout.write("\n① 索引不可达的 topic(安全清理对象):%d 个\n" % len(un))
@@ -925,12 +1057,26 @@ def cmd_memory(argv):
             sys.stdout.write("   [%d 份] %s\n" % (len(g), " | ".join(g)))
         if not dg:
             sys.stdout.write("   (无)\n")
+        # ③ 悬空/读不到详情:索引写了 topic 名但文件不存在,或(无 topic 名时)
+        #    按标题也找不到详情文件 —— 两种都会让 read 报错,统一列在这里。
+        sys.stdout.write("\n③ 读不到详情的条目(read 会报错):%d 个\n" % len(unread))
+        for e in unread:
+            sys.stdout.write("   [topic=%s] %s\n"
+                             % (e.get("topic") or "-", (e.get("raw") or "")[:76]))
+        if not unread:
+            sys.stdout.write("   (无)\n")
+        if fix_stub and unread:
+            made = fill_stubs([e.get("title") or "" for e in unread])
+            sys.stdout.write("\n已给 %d 个条目补上占位详情(stub),read 不再报错\n"
+                             % len(made))
+        elif unread:
+            sys.stdout.write("   → 加 --fix-stub 可给它们补占位详情(不删内容)\n")
         if apply:
             moved = cleanup_apply(plan, apply=True)
             sys.stdout.write("\n已把 %d 个不可达 topic 移进 topics/.trash/(可手动恢复)\n"
                              % len(moved))
         else:
-            sys.stdout.write("\n(只列不改动;确认后加 --apply,只会移动①里的条目、"
+            sys.stdout.write("\n(只列不改动;--apply 只移动①的条目、--fix-stub 只补③的占位;"
                              "重复组②永远需要你自己决定)\n")
         return 0
     if sub in ("remove", "rm"):
