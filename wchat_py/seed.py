@@ -313,12 +313,28 @@ def _insert_args_item(text, server_name, item):
     return text[:line_start] + item_indent + quoted + "\n" + text[line_start:]
 
 
+def _valid_manifest(path):
+    """这个文件是不是一份**能用**的清单(JSON 合法且 mcpServers 是对象)。"""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            d = json.load(f)
+        return isinstance(d.get("mcpServers"), dict)
+    except Exception:
+        return False
+
+
 def ensure_manifest():
     """首次启动时让 `~/.ct/mcporter.json` 就位。**只有一个入口、一条路径**。
 
-    顺序(目标已存在就什么都不做):
-      1. 老位置有清单 → 复制过来(老用户升级后不会突然"server 全没了");
-      2. 否则 → 用随包模板生成(新用户开箱就有一份能用的,默认只开 chrome)。
+    源的选择顺序(目标已存在就什么都不做):
+      1. **`dest.bak`(主清单的最近一份备份)** —— 优先级最高。
+         为什么:主清单被删过 3 次(实测),每次都从"老位置那份过期的"重建,于是
+         新加的 server(wechat-devtools)一次次消失。`.bak` 是 `mcp add/remove`
+         每次改动前的快照,内容是**我们的、且最新的**,比老位置可靠。
+      2. 老位置 `~/.mcporter/mcporter.json` —— 老用户升级迁移用。
+         **必须是真实文件**:现在它通常是指向我们的软链,悬空时 `isfile` 为假,
+         会自然跳到下一档(否则会把"指向自己"当成源,复制出空文件)。
+      3. 随包模板 —— 新用户开箱可用(默认只开 chrome)。
 
     为什么不保留 `wchat mcp init`:有了这一步,init 永远是空操作或重复机制。
     少一个命令就少一个"到底该跑哪个"的问题 —— 用户不必知道清单是怎么来的。
@@ -331,7 +347,10 @@ def ensure_manifest():
         return None, "已存在"
     home = os.environ.get("HOME") or ""
     legacy = os.path.join(home, ".mcporter", "mcporter.json")
-    if os.path.isfile(legacy):
+    bak = dest + ".bak"
+    if os.path.isfile(bak) and _valid_manifest(bak):
+        src, why = bak, "从主清单备份恢复(主清单丢失)"
+    elif os.path.isfile(legacy) and _valid_manifest(legacy):
         src, why = legacy, "从老位置复制(升级迁移)"
     else:
         src, why = mcp_template(), "从随包模板生成"

@@ -107,6 +107,41 @@ _p2, _why2 = seed.ensure_manifest()
 ck("再 ensure 不覆盖", _p2 is None and _why2 == "已存在", repr((_p2, _why2)))
 ck("再 ensure 一个字都没改",
    open(seed.mcp_dest(), encoding="utf-8").read() == _before)
+
+# ── 恢复顺序:.bak > 老位置 > 模板 ─────────────────────────────────────────
+# 为什么需要这条:主清单被删过 3 次,每次都从"老位置那份过期的 4-server"重建,
+# 于是新加的 wechat-devtools 一次次消失(实测)。.bak 是我们自己的最近快照,更可靠。
+# 另外:老位置现在常是指向本文件的**软链**,悬空时 isfile 为假 —— 必须不被当成源,
+# 否则会"复制自己"得到空文件。
+_d = fresh()
+_bak = seed.mcp_dest() + ".bak"
+os.makedirs(os.path.dirname(_bak), exist_ok=True)
+with open(_bak, "w", encoding="utf-8") as _f:
+    json.dump({"imports": [], "mcpServers": {"chrome": {"command": "a"},
+                                             "wechat-devtools": {"command": "z"}}}, _f)
+_p4, _why4 = seed.ensure_manifest()
+ck("主清单丢失时优先从 .bak 恢复(不退回过期老位置)",
+   _p4 == seed.mcp_dest() and "备份" in _why4, repr((_p4, _why4)))
+ck("从 .bak 恢复后 server 齐全(wechat-devtools 没丢)",
+   "wechat-devtools" in (seed_cfg := mcp_bridge.config_servers()), repr(seed_cfg))
+
+# 老位置是**悬空软链**时不能被当成源
+_d2 = fresh()
+_lg = os.path.join(os.environ.get("HOME", ""), ".mcporter", "mcporter.json")
+try:
+    os.makedirs(os.path.dirname(_lg), exist_ok=True)
+    if os.path.lexists(_lg):
+        os.remove(_lg)
+    os.symlink(seed.mcp_dest(), _lg)     # 指向尚不存在的目标 → 悬空
+    _p5, _why5 = seed.ensure_manifest()
+    ck("悬空软链不被当成源(会退到模板而不是复制出空文件)",
+       _p5 == seed.mcp_dest() and "模板" in _why5, repr((_p5, _why5)))
+finally:
+    try:
+        if os.path.islink(_lg):
+            os.remove(_lg)
+    except OSError:
+        pass
 # 模板缺失(装包不完整)时必须说"生成不了",而不是"下次启动会自动补" ——
 # v0.3.2 的 brew 包就是这个形状:libexec/configs 里没有模板,那句承诺永远不成立。
 d = fresh()

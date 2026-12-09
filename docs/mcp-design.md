@@ -1566,3 +1566,65 @@ chrome 形（desc 由用户写，含浏览器语汇）与 figma 形（无 desc�
 >    标记也默认**惰性**开(只注册 mcp_*,首调才探测,启动不变慢;清单空则不注册)。auto 仍关(无人值守纪律)。
 >    `WCHAT_MCP_DEFAULT=0` 一键回退。**代价**:交互会话每轮多约 300 token 的 mcp_* 工具定义(用户已接受)。
 > **验证**:`MCP启动` 100→107、`MCP通道` 133/133;全量 79/79。真 tty(pty)实测默认开、管道不开、-st/-auto/-no-mcp 不开。
+---
+
+# 附：`~/.mcporter/mcporter.json` 为什么没废弃（2026-12 排查）
+
+## 现象
+
+用户报"wechat-devtools 拉不起来"。上一轮排查得出两个结论，**一真一假**：
+
+- ❌ 假：「配置里有 wechat-devtools，但 list 没列出来 → **启动失败被过滤**」
+- ✅ 真：「daemon 实际读的是 `~/.mcporter/mcporter.json`，里面只有 4 个 server」
+
+## 假结论错在哪
+
+1. **"被过滤"这句话不在我们任何代码里**。全仓 grep 为 0；反过来 `tests/legacy_wchat.sh:2617`
+   明写「在线但一个工具都没给：不是启动失败，是 server 自己没提供 —— **三种措辞不能合并**」。
+2. **真去调会看到什么**（实测）：清单里没有它时，报错是
+   `{"error": "Unknown MCP server 'wechat-devtools'."}` —— **"没配"，不是"启动失败"**。
+3. **它其实一直是健康的**：`wechatide` 在 `/usr/local/bin`、配置 `command=wechatide args=[mcp]`、
+   实测 `mcporter list` 显示 `wechat-devtools 47 tools 0.4s`、`counts.ok=5 / error=0`。
+
+所以"拉不起来"是**误诊**：去看"配置"时读的是 `~/.mcporter`，发现没有，就编了个原因。
+
+## 真问题：两份配置会漂移
+
+`~/.ct/mcporter.json`（wchat 维护）与 `~/.mcporter/mcporter.json`（老位置残留）实测差异：
+
+| | `~/.ct` | `~/.mcporter` |
+|---|---|---|
+| wechat-devtools | 有 | **没有** |
+| chrome | 带 `--isolated` | **没有**（会抢全局 profile 锁） |
+| figma key | 新 | **旧** |
+
+`seed.migrate_chrome_profile()` 的注释写着"重启 daemon 也治不好"，可它只改 `~/.ct` ——
+**修复被 daemon 读的那份绕过去了**。
+
+## 还有一条更硬的证据：`~/.ct` 被删过 3 次
+
+`~/.ct/.seeded.json.mcp` 记着：
+
+```json
+{"source": "/Users/jwan/.mcporter/mcporter.json", "why": "从老位置复制(升级迁移)"}
+```
+
+说明 `~/.ct/mcporter.json` 曾经**不存在**（被删），seed 就从**过期的那份**重建 →
+新加的 server 消失。这就是"wechat-devtools 三次不见"的机制。
+
+## 处理
+
+1. **canonical 路径改成软链**（实测）：
+   `~/.mcporter/mcporter.json -> ~/.ct/mcporter.json`
+   裸跑 `mcporter list` 立刻变 5 个；wchat 写入后软链不被打断、两边自动一致。
+2. **`ensure_manifest` 恢复顺序改为 `.bak` > 老位置 > 模板**。
+   为什么必须有：主清单被删时优先用**我们自己的最近快照**，而不是过期老位置；
+   且老位置现在是软链，悬空时 `isfile` 为假，必须不被当成源（否则"复制自己"得到空文件）。
+
+## 仍未解决 / 已知风险
+
+- **谁删的 `~/.ct/mcporter.json`，没定位到**。加了 `.bak` 兜底后，删了也能自动恢复全部 server。
+- 软链的副作用：别的程序若写 `~/.mcporter/mcporter.json`，会**穿透**写到我们的文件。
+  收益（不再有两份漂移）大于风险，但需要知道。
+- `daemon status` 里 `configPath: ""` / `servers: []` 看着吓人，其实无害：
+  读源码确认 server 定义是**客户端读、经 `registerView` 发给 daemon** 的，daemon 只是进程池。
