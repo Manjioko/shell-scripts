@@ -293,5 +293,56 @@ try:
 finally:
     restore(old_k)
 
+print("=== L /l 跨进程加载历史:图不生效,但不许把 [[IMGREF:]] 字面量发给模型 ===")
+old_l = setenv()
+try:
+    # 造一份"上一进程留下的历史":里有标记,但本进程账本里根本没有这些 ref
+    imgstate.reset_image_refs()
+    hist = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "帮我看这张图 [[IMGREF:r9000011]]"},
+        {"role": "tool", "content": "已读取图片 #1: /tmp/x/panel.png(档位 900 px)\n[[IMGREF:r9000011]]"},
+    ]
+    ck("先确认这是脏标记(账本里没有)",
+       "r9000011" not in imgstate._IMG_URLS and "r9000011" not in imgstate._IMG_GONE)
+
+    # **只走真实建体入口**,不显式调用 adopt —— 否则下面就是自证
+    req = {"messages": hist}
+    rp = imgstate.attach_ref_map(req)
+    ck("建体时把历史遗留标记认领为已回收(不是只在 /l 里做)",
+       "r9000011" in imgstate._IMG_GONE)
+    _msgs, _ = request.resolve_inputs(req)
+    sent = json.dumps(_msgs, ensure_ascii=False)
+    ck("请求里不再出现 [[IMGREF: 字面量", "[[IMGREF:" not in sent, sent[:160])
+    ck("历史那条转成『已回收』文本", "图片已回收" in sent, sent[:160])
+    ck("并带重看指引(模型能自愈)", "read_image" in sent)
+    ck("图片部件数是 0(如实:图本体没随历史保存)", request.image_parts(_msgs) == 0,
+       str(request.image_parts(_msgs)))
+    if rp:
+        os.unlink(rp)
+
+    # 3) 负对照:同进程里**活着**的图绝不能被误判成已回收
+    imgstate.reset_image_refs()
+    live_req = {"messages": [{"role": "user", "content": "x"}]}
+    imgstate.attach_ref_map(live_req)
+    r1, _ = call(path="a.png")
+    live_ref = json.loads(r1[len("IMGJSON:"):])["ref"]
+    hist2 = [{"role": "user", "content": "看图 [[IMGREF:%s]]" % live_ref}]
+    req2 = {"messages": hist2}
+    rp2 = imgstate.attach_ref_map(req2)
+    ck("负对照:活图的 ref 不被 adopt 误标",
+       imgstate.ref_map().get(live_ref, {}).get("url", "") != "")
+    _m2, _ = request.resolve_inputs(req2)
+    ck("负对照:活图仍展开成 1 个部件", request.image_parts(_m2) == 1,
+       str(request.image_parts(_m2)))
+    if rp2:
+        os.unlink(rp2)
+
+    # 4) 加载时给出张数(用户端出声)
+    ck("count_history_refs 数出去重后的张数",
+       imgstate.count_history_refs(hist) == 1, str(imgstate.count_history_refs(hist)))
+finally:
+    restore(old_l)
+
 print("\nRESULT total=%d pass=%d fail=%d" % (p + f, p, f))
 sys.exit(0 if f == 0 else 1)

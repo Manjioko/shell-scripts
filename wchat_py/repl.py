@@ -206,6 +206,20 @@ def _default_meta(action, arg, session=None):
             _reset_image_refs()
         except Exception:
             pass
+        # 历史里的图**不随历史保存**(只存 [[IMGREF:x]] 标记,存 base64 会让文件涨到几十 MB),
+        # 而图本体是进程内存里的 data URL —— 加载后必然"看不见了"。必须当场说清楚,
+        # 否则用户以为模型还看得见图(文档 §十六 F-3:回收/失效必须自己说出口)。
+        try:
+            from wchat_py import imgstate as _ist
+            _n_img = _ist.count_history_refs(msgs)
+            if _n_img:
+                _img_note = ("🖼 这份历史含 %d 张图片;**图本体不随历史保存**(只留引用标记,"
+                             "否则历史文件会涨到几十 MB)。模型需要时会自己重新读取原路径,"
+                             "上一轮里都写着路径。" % _n_img)
+            else:
+                _img_note = ""
+        except Exception:
+            _img_note = ""
         _switch = "切换到 %s(共 %d 条消息)" % (path, len(msgs))
         # 模型/思考若与当前不同,**只提示不切换**(见上面那段注释:切了就会用 A 家的模型名打 B 家端点)。
         # 提示拼进抬头:非 TUI 直接打到 stdout;TUI 由 _mount_history 拆成"首行粗体 + 其余暗色",
@@ -218,6 +232,8 @@ def _default_meta(action, arg, session=None):
                           % (_h_model, _cur_model))
         if _h_think and _h_think != _cur_think:
             _notes.append("ℹ 该历史的思考档为 %s;当前为 %s(未改动)" % (_h_think, _cur_think))
+        if _img_note:
+            _notes.append(_img_note)
         if _notes:
             _switch = _switch + "\n" + "\n".join(_notes)
         # TUI 有 history hook 时由它原生渲染(含抬头);此时不往 shim 打清屏/切换行(会被原生清屏覆盖)。

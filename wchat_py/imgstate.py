@@ -31,6 +31,10 @@ import os
 import re
 
 
+# `[[IMGREF:x]]` —— 与 request.py 同一个形状(那边负责展开,这边负责认领历史遗留)
+_REF_RE = re.compile(r"\[\[IMGREF:([A-Za-z0-9_]+)\]\]")
+
+
 # 内容指纹 -> 状态 dict
 #   id      自增序号(回收排序用:越小越旧)
 #   ref     引用号(出现在 messages 的 [[IMGREF:ref]] 里)
@@ -319,11 +323,75 @@ def write_ref_map_file():
     return path
 
 
+def count_history_refs(messages):
+    """历史里有多少处图片引用(去重后的 ref 数)。给 `/l` 加载时出声用。"""
+    refs = set()
+    if isinstance(messages, list):
+        for m in messages:
+            c = m.get("content") if isinstance(m, dict) else None
+            texts = []
+            if isinstance(c, str):
+                texts.append(c)
+            elif isinstance(c, list):
+                for part in c:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                        texts.append(part["text"])
+            for t in texts:
+                refs.update(_REF_RE.findall(t))
+    return len(refs)
+
+
+def adopt_history_refs(messages):
+    """把历史里出现、但账本里不认识的 `[[IMGREF:x]]` 登记为"已回收"。
+
+    **为什么必须在建体时做,而不是只在 `/l` 里做**:任何路径都可能把历史塞进
+    session(交互 `/l`、TUI 载入、进程重启后恢复)。图本体是**进程内存里的 data URL**,
+    历史文件只存 `[[IMGREF:x]]` 标记(存 base64 会让历史文件涨到几十 MB)。所以换了进程、
+    或重置过账本,标记还在、url 必然没了。
+
+    不登记会怎样(已实测):`ref_map()` 里没有这个键 → `expand_refs` 里 `known` 为空 →
+    **原样返回**,于是 `看图 [[IMGREF:r116298]]` 这串**字面量直接发给模型**。模型看到
+    一串无意义字符,既不知道那是图、也不知道怎么拿回来。
+
+    登记之后:ref_map 给它空 url → `expand_refs` 走"已回收"文本分支 →
+    模型看到「[图片已回收] 原文 需要时重新调用 read_image 重看」,而路径就写在上一条
+    tool 结果里,它能自己重读。这是唯一诚实且可自愈的形状。
+
+    只登记**账本里真没有**的:同进程内活着的图(`ref in _IMG_URLS`)绝不能被误标。
+    """
+    refs = set()
+    if isinstance(messages, list):
+        for m in messages:
+            c = m.get("content") if isinstance(m, dict) else None
+            texts = []
+            if isinstance(c, str):
+                texts.append(c)
+            elif isinstance(c, list):
+                for part in c:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                        texts.append(part["text"])
+            for t in texts:
+                for ref in _REF_RE.findall(t):
+                    refs.add(ref)
+    adopted = []
+    for ref in refs:
+        if ref in _IMG_URLS or ref in _IMG_GONE:
+            continue
+        _IMG_GONE.add(ref)
+        adopted.append(ref)
+    return adopted
+
+
 def attach_ref_map(req):
     """把 ref_map(含已回收 ref 的空 url)挂进请求体;返回临时文件路径或 None。
 
     收在这里而不是 cli:`cli.py` 有行数上限(上帝模块禁令,见 layout_test)。
     """
+    # 先认领历史里"没有 url 的标记":否则它们会以字面量漏进 prompt(见 adopt_history_refs)
+    try:
+        adopt_history_refs(req.get("messages") or [])
+    except Exception:
+        pass
     path = write_ref_map_file()
     if path:
         req["ref_map_file"] = path
