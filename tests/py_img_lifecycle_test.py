@@ -262,5 +262,36 @@ try:
 finally:
     restore(old_j)
 
+print("=== K 轮边界钩子:orchestrate 开始时按预算回收(轮内不回收) ===")
+old_k = setenv(IMG_LIVE_BUDGET_TOKENS=1000, IMG_LIVE_FLOOR_TOKENS=0,
+               IMG_LIVE_KEEP_MIN=1, IMG_LIVE_MAX_BYTES=50 * 1024 * 1024,
+               WCHAT_LAST_PROMPT_TOKENS="0", TOKEN_THRESHOLD="999999")
+try:
+    from wchat_py import session as _sess
+    imgstate.reset_image_refs()
+    call(path="a.png")                      # tool 来源,约 810 token
+    _u2 = os.path.join(WORK, "u2.png")
+    make_png(_u2, 900, 600, (9, 9, 200))
+    imgstate.register_image_url(_u2, "data:image/png;base64,CCCC", 900, src="user")
+    ck("轮前 2 张活图", imgstate.live_stats()[0] == 2, str(imgstate.live_stats()))
+    _s = _sess.Session()
+    _s.messages_json = json.dumps([{"role": "user", "content": "hi"}], ensure_ascii=False)
+    _s.msg_count = 1
+    _buf = io.StringIO()
+
+    def _llm(msgs):
+        return "最终回答", [], None
+
+    with contextlib.redirect_stdout(_buf):
+        _sess.orchestrate(_s, "继续", _llm, lambda *a, **k: "noop")
+    _out = _buf.getvalue()
+    ck("轮边界真的回收了(降到 1 张)", imgstate.live_stats()[0] == 1,
+       str(imgstate.live_stats()))
+    ck("留下的是用户那张", imgstate.live_items()[0][1].get("src") == "user",
+       str([x.get("src") for _, x in imgstate.live_items()]))
+    ck("屏幕打了 ♻ 回收提示", "♻" in _out, _out.strip()[:80])
+finally:
+    restore(old_k)
+
 print("\nRESULT total=%d pass=%d fail=%d" % (p + f, p, f))
 sys.exit(0 if f == 0 else 1)
