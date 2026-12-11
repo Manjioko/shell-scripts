@@ -463,6 +463,16 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
     # 与 master 一致:轮次计数按"每次用户输入"复位(7894 行 tool_round=0)
     session.tool_round = 0
     session._retry_done = False   # 每轮最多自愈(压缩重发)一次
+    # 轮边界:预算化回收(docs §三 M2"轮内不回收")——轮内回收会让本轮后面的请求
+    # 反复断前缀缓存;只在一次完整对话开始前降到低水位。
+    try:
+        from wchat_py import imgstate as _ist
+        _n_drop = len(_ist.reclaim("budget"))
+        if _n_drop:
+            print(" ♻ 已回收 %d 张较早的图片(预算/字节护栏),活图剩 %d 张"
+                  % (_n_drop, _ist.live_stats()[0]))
+    except Exception:
+        pass
     _tried = -1          # 已经试过压缩的用量值(同一个值不重复试,见下面的注释)
     msgs = messages_list(session.messages_json)
     if session.input_images:
@@ -483,7 +493,8 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
                                              % (os.path.basename(_p), _actual)) + "\n")
                 _shrunk += 1
             from wchat_py.imgstate import register_image_url
-            _ref = register_image_url(_p, _url, _actual)
+            # src="user":回收时用户亲手粘的图最后才踢(docs §十六 F-2)
+            _ref = register_image_url(_p, _url, _actual, src="user")
             _markers.append("[[IMGREF:%s]]" % _ref)
         from wchat_py.render import dim_after as _dim
         sys.stdout.write(" " + _dim(" ", "🖼 %d/%d 张原图已随本轮消息交给主模型"
@@ -686,7 +697,8 @@ def refresh_usage(s):
         s.last_cached_tokens = _i("WCHAT_LAST_CACHED_TOKENS")
         s.last_image_tokens = _i("WCHAT_LAST_IMAGE_TOKENS")
     try:
-        s.img_ref_count = len(set(re.findall(r"\[\[IMGREF:([^\]\s]+)\]\]", s.messages_json or "")))
+        from wchat_py import imgstate as _ist
+        s.img_ref_count = _ist.live_image_part_count(messages_list(s.messages_json))
     except Exception:
         pass
     return s

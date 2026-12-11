@@ -172,6 +172,15 @@ GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('Session.from_env/usage/orchestrate(工具续发+Ctrl+C保留语义)/存盘命名/图片两层(会话标记→请求image_url)/auto状态(纯逻辑)')
 
+# 图片**生命周期**闸门。py_img_test.sh 只测 img.py 的纯函数;这条打在真实入口上,
+# 守"去重→回收→展开"整条链 + 压缩对账 + -u 口径。起因是 Python 版实测到
+# 同一张图 6 轮变 6 份、同路径换内容被去重墙挡住、压缩后仍指模型去看已不存在的消息。
+GATE_NAMES+=('图片生命周期')
+GATE_CMDS+=('python3 tests/py_img_lifecycle_test.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('去重(内容指纹,同路径换内容算新图)/真回收(url真删+旧消息转文本+不漏字面量)/两次原则发新号(I2)/预算回收(tool先踢user后踢+留底+预算0可回退)/字节护栏(压不动就拒绝)/压缩对账/-u数真实部件/detail·max_side·region选档/工具描述不教瞎话')
+
 GATE_NAMES+=('REPL循环')
 GATE_CMDS+=('python3 tests/repl_test.py')
 GATE_MODE+=('c')

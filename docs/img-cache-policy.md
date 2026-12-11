@@ -5,6 +5,32 @@
 > **本文不是什么**：它不是一次性的"计划"。读到本文请把它当约束来看——
 > §一 那三条不变量是判据，任何改动图片链路的人都要让它们仍然成立。
 >
+> ## ⚠ Python 版落地状态（2026-12，以代码为准，别信下表时序）
+>
+> 下表的"已落 `wchat.sh`"指的是 **bash 版**。Python 迁移曾只把纯函数搬过来、**产品接线没接**，
+> 造成过四个实测缺陷（同一张图 6 轮变 6 份、同路径换内容被去重墙挡住、压缩后仍指模型去看已
+> 不存在的消息、`-u` 活图数按 ref 去重而失真）。现已修，并由 `tests/py_img_lifecycle_test.py`
+> （**33/33**，进闸门「图片生命周期」）钉住：
+>
+> | 机制 | Python 版 | 落点 |
+> |---|---|---|
+> | M1 去重（**键=内容指纹**，不是路径） | ✅ 已落 | `imgstate.content_fp` + `toolrun._run_tool` |
+> | 回收真的回收（`url` 真删，旧消息转"已回收"文本，不漏字面量） | ✅ 已落 | `imgstate.drop_ref` / `ref_map` / `_IMG_GONE` |
+> | M3 重读发新号（I2 旧号不复活） | ✅ 已落 | `imgstate.new_state` |
+> | M2 预算化回收（轮边界 + 滞回 6000/3600 + 留底 + 来源分级） | ✅ 已落 | `imgstate.reclaim`（`session.orchestrate` 轮边界调用） |
+> | 字节护栏 + 降档阶梯（压不动就明确拒绝并点名旋钮） | ✅ 已落 | `toolrun._run_tool` + `img.inline_sides` |
+> | 压缩搭车 / 压缩后对账 | ✅ 已落（对账） | `imgstate.prune_to_history`（`compact_run.compact`） |
+> | `-u` 活图 = **真实展开部件数** | ✅ 已落 | `imgstate.live_image_part_count` |
+> | 按用途选档 `detail` / `max_side` / `region`（业界对齐的 P2） | ✅ 已落 | `tools_spec.json` + `toolrun` |
+> | 单价按 `usage.image_tokens` 自标定 | ⬜ 未接（`IMG_TOKENS_AUTOCAL` 只读未用） | — |
+> | 转述兜底（端点/模型不收图时自动转述） | ⬜ 未接（`vision.py` 无调用点） | — |
+> | 前缀指纹观测 / 断点计数 | ⬜ 未接（字段在，无写入） | — |
+>
+> **历史教训（值得单独记）**：纯函数迁过来 + 有测试，容易让人以为功能在。`img.inline_sides`
+> 有 25 条测试、却**从没被产品调用**；闸门全绿而图片链路是坏的。判据必须打在**真实入口**上
+> （`toolrun._run_tool` / `compact_run.compact` / `request.expand_refs`），不能只测内部小函数。
+
+>
 > **落地状态**（改动前请核对代码，别信本文的时序）：
 >
 > | 机制 | 状态 | 判据 |

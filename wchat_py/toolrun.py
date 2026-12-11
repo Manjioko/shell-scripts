@@ -374,6 +374,78 @@ def _trunc_for_context(text):
         return text
 
 
+def _encode_variant(path, max_side, region=None):
+    """裁剪/缩边/重编码交付件,返回 `(data, mime, w, h, ow, oh)`;失败 `(None,…)`。
+
+    三条与踩过的坑对齐的约束:
+      · **不需要动就原样交字节** —— 否则 JPEG 照片被重编码成 PNG,字节与画质双输;
+      · **绝不放大** —— sips 的 `-Z` 在目标更大时会放大(docs 刀8 实测过),所以只在
+        原图更大时才调它;PIL 侧用 `thumbnail`(只缩不放);
+      · `region` 只有 PIL 能做(sips 不做百分比裁剪),所以带 region 时不走 sips 兜底。
+    """
+    import mimetypes
+    _mime = mimetypes.guess_type(path)[0] or "image/png"
+    try:
+        import io
+        from PIL import Image
+        im = Image.open(path)
+        ow, oh = im.size
+        need = bool(region)
+        if max_side and max_side > 0 and max(im.size) > max_side:
+            need = True
+        if not need:
+            with open(path, "rb") as f:
+                return f.read(), _mime, ow, oh, ow, oh
+        if region:
+            x0, y0, x1, y1 = region
+            bx0, by0 = int(round(x0 * ow)), int(round(y0 * oh))
+            bx1, by1 = int(round(x1 * ow)), int(round(y1 * oh))
+            bx0, by0 = max(0, min(ow - 1, bx0)), max(0, min(oh - 1, by0))
+            bx1, by1 = max(bx0 + 1, min(ow, bx1)), max(by0 + 1, min(oh, by1))
+            im = im.crop((bx0, by0, bx1, by1))
+        if max_side and max_side > 0 and max(im.size) > max_side:
+            im.thumbnail((max_side, max_side))
+        w, h = im.size
+        buf = io.BytesIO()
+        im.convert("RGB").save(buf, format="PNG")
+        return buf.getvalue(), "image/png", w, h, ow, oh
+    except Exception:
+        pass
+    if region:
+        return None, "", 0, 0, 0, 0
+    try:
+        import shutil
+        import subprocess
+        import tempfile
+        if shutil.which("sips"):
+            g = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", path],
+                               capture_output=True, text=True)
+            nums = [int(x.split(":")[1]) for x in g.stdout.splitlines()
+                    if "pixel" in x and x.split(":")[1].strip().isdigit()]
+            if nums:
+                ow, oh = nums[0], nums[1]
+                if max_side and max(ow, oh) > max_side:
+                    tmp = tempfile.mktemp(suffix=".png")
+                    r = subprocess.run(["sips", "-Z", str(max_side), path, "--out", tmp],
+                                       capture_output=True, text=True)
+                    if r.returncode == 0 and os.path.isfile(tmp):
+                        with open(tmp, "rb") as f:
+                            data = f.read()
+                        os.unlink(tmp)
+                        ratio = float(max_side) / max(ow, oh)
+                        return (data, "image/png", max(1, round(ow * ratio)),
+                                max(1, round(oh * ratio)), ow, oh)
+                with open(path, "rb") as f:
+                    return f.read(), _mime, ow, oh, ow, oh
+    except Exception:
+        pass
+    try:
+        with open(path, "rb") as f:
+            return f.read(), _mime, 0, 0, 0, 0
+    except OSError:
+        return None, "", 0, 0, 0, 0
+
+
 def _run_tool(name, args_json):
     """执行一个工具。**先认出"不存在的工具名"**,再分发给各实现。"""
     import json as _json
@@ -499,7 +571,7 @@ def _run_tool(name, args_json):
     if name == "read_image":
         import base64 as _b64
         import json as _json
-        import mimetypes as _mt
+        from wchat_py import imgstate as _ist
         _p = os.path.expanduser(a.get("path") or "")
         if not os.path.isabs(_p):
             _p = os.path.join(os.environ.get("WORK_ROOT") or os.getcwd(), _p)
@@ -508,103 +580,100 @@ def _run_tool(name, args_json):
         _ext = os.path.splitext(_p)[1].lower()
         if _ext not in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"):
             return "错误:不是支持的图片格式(仅 JPEG/PNG/GIF/WebP/BMP): %s" % a.get("path")
+        # 授权必须先于哈希:content_fp 是一次完整的内容读取,挪到授权前面等于放水
         _deny = _path_guard(_p, "r")
         if _deny:
             return _deny
-        _rp = os.path.realpath(_p)
-        _st = _IMG_REFS.get(_rp)
-        if _st is not None:
-            # 刀2 同图去重:已挂过就不重挂;模型坚持"看不到"再给它一次(两次原则)
-            if not _st.get("gone"):
-                if not _st.get("recheck"):
-                    _st["recheck"] = True
-                    _rid = _st.get("ref") or ("r%d" % _st.get("id", 0))
-                    _status("🖼 同一张图已在上下文(引用号 %s),未重复挂载" % _rid)
-                    sys.stdout.flush()
-                    return ("read_image: %s —— 这张图本会话已经给过你了(见引用号 %s 所在的那条消息),"
-                            "本次不再重复挂载。请回看那条消息里的画面作答;若那里已看不到图片本体"
-                            "(例如它被回收过),再调用一次本工具,我会收回旧引用并重新挂载。"
-                            % (a.get("path") or _p, _rid))
-                _st["gone"] = True
-                _status("♻ 收回旧引用 #%d 并重新挂载(两次原则)" % _st["id"])
+
+        # ── 交付档位:默认 IMG_INLINE_MAX_SIDE;模型可按用途选档(P2)──
+        # 为什么要让模型选:同一张图"看丝印线号"要 2048,"看整体布局"768 就够。
+        # 这是唯一能同时省钱和保精度的维度(比调总预算更根本)。
+        _lim = _ist.env_int("IMG_INLINE_MAX_SIDE", 2048)
+        _detail = str(a.get("detail") or "").lower()
+        _DETAIL = {"low": 768, "mid": 1024, "medium": 1024, "high": 2048}
+        if a.get("max_side"):
+            try:
+                _lim = max(64, int(a.get("max_side")))
+            except (TypeError, ValueError):
+                pass
+        elif _detail in _DETAIL:
+            _lim = _DETAIL[_detail]
+        # 区域裁剪(P2):[x0,y0,x1,y1] 归一化 0..1;"只看左上角"不必重挂整张
+        _region = a.get("region")
+        _rg = None
+        if isinstance(_region, (list, tuple)) and len(_region) == 4:
+            try:
+                _rg = tuple(max(0.0, min(1.0, float(v))) for v in _region)
+                if _rg[2] <= _rg[0] or _rg[3] <= _rg[1]:
+                    _rg = None
+            except (TypeError, ValueError):
+                _rg = None
+        _tier = "%s@%s" % (_lim, ("%.3f,%.3f,%.3f,%.3f" % _rg) if _rg else "-")
+
+        # ── 去重:键 = 内容指纹 + 档位(不是路径),见 imgstate 文件头 ──
+        _fp = _ist.content_fp(_p, _tier)
+        _st = _ist.find_live(_fp)
+        if _st is not None and not _st.get("gone"):
+            if not _st.get("recheck"):
+                _st["recheck"] = True
+                _rid = _st.get("ref")
+                _status("🖼 同一张图已在上下文(引用号 %s),未重复挂载" % _rid)
                 sys.stdout.flush()
-        else:
-            _IMG_SEQ[0] += 1
-            _st = {"id": _IMG_SEQ[0], "ref": "r%d%d" % (_IMG_SEQ[0], os.getpid()),
-                   "gone": False, "recheck": False, "side": 0}
-            _IMG_REFS[_rp] = _st
-        # 刀1 inline 降档:超过 IMG_INLINE_MAX_SIDE 的图缩到该边长(控 token);
-        # 无 Pillow 时保持原图(降级但不崩)
-        _mime = _mt.guess_type(_p)[0] or "image/png"
-        _data = None
-        _side = 0
-        _ow = _oh = _w = _h = 0
-        try:
-            from PIL import Image as _Image
-            _im = _Image.open(_p)
-            _ow, _oh = _im.size
-            _w, _h = _ow, _oh
-            _side = max(_im.size)
-            _lim = int(os.environ.get("IMG_INLINE_MAX_SIDE", "2048"))
-            if _lim > 0 and _side > _lim:
-                _im.thumbnail((_lim, _lim))
-                _w, _h = _im.size
-                import io as _io
-                _buf = _io.BytesIO()
-                _im.convert("RGB").save(_buf, format="PNG")
-                _data = _buf.getvalue()
-                _mime = "image/png"
-                _side = max(_w, _h)
-        except Exception:
-            _data = None
-            _side = 0
+                return ("read_image: %s —— 这张图本会话已经给过你了(见引用号 %s 所在的那条消息),"
+                        "本次不再重复挂载。请回看那条消息里的画面作答;若那里已看不到图片本体"
+                        "(例如它被回收过),再调用一次本工具,我会收回旧引用并重新挂载。"
+                        % (a.get("path") or _p, _rid))
+            # 两次原则:第二次信模型的感知自述,收回旧引用并**发新号**重挂(I2 旧号不复活)
+            _ist.drop_ref(_st.get("ref"), "two-strikes")
+            _status("♻ 收回旧引用 #%d 并重新挂载(两次原则)" % (_st.get("id") or 0))
+            sys.stdout.flush()
+
+        _st = _ist.put_state(_fp, _ist.new_state("tool", _p))
+
+        # ── 编码交付件(裁剪 → 缩边 → 重编码;不需要动就原样交字节)──
+        _data, _mime, _w, _h, _ow, _oh = _encode_variant(_p, _lim, _rg)
         if _data is None:
-            # Pillow 不可用时的降档兜底:macOS sips(自带)
-            try:
-                import shutil as _sh
-                _lim = int(os.environ.get("IMG_INLINE_MAX_SIDE", "2048"))
-                if _lim > 0 and _sh.which("sips"):
-                    import subprocess as _sp
-                    _g = _sp.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", _p],
-                                 capture_output=True, text=True)
-                    _nums = [int(x.split(":")[1]) for x in _g.stdout.splitlines()
-                             if "pixel" in x and x.split(":")[1].strip().isdigit()]
-                    if _nums:
-                        _side = max(_nums)
-                        _ow, _oh = _nums[0], _nums[1]
-                        _w, _h = _ow, _oh
-                    if _nums and max(_nums) > _lim:
-                        import tempfile as _tf
-                        _tmp = _tf.mktemp(suffix=".png")
-                        _r2 = _sp.run(["sips", "-Z", str(_lim), _p, "--out", _tmp],
-                                      capture_output=True, text=True)
-                        if _r2.returncode == 0 and os.path.isfile(_tmp):
-                            with open(_tmp, "rb") as _f:
-                                _data = _f.read()
-                            os.unlink(_tmp)
-                            _mime = "image/png"
-                            _side = _lim
-                            if _ow and _oh:
-                                _ratio = float(_lim) / max(_ow, _oh)
-                                _w = max(1, round(_ow * _ratio))
-                                _h = max(1, round(_oh * _ratio))
-            except Exception:
-                _data = None
-        if _data is None:
-            try:
-                with open(_p, "rb") as _f:
-                    _data = _f.read()
-            except OSError as _e:
-                return "错误:读取图片失败: %s" % _e
+            _ist.drop_state(_st)
+            return "错误:读取图片失败: %s" % (a.get("path") or _p)
+
+        # ── 字节护栏(P1):单张交付件超 IMG_LIVE_MAX_BYTES 就沿降档阶梯再压;
+        # 压到最小档仍超上限才拒绝(带上旋钮名),绝不放一张超大图进请求 ──
+        _cap = _ist.env_int("IMG_LIVE_MAX_BYTES", 12 * 1024 * 1024)
+        if _cap > 0 and (len(_data) + 2) // 3 * 4 > _cap:
+            from wchat_py import img as _imgmod
+            _ladder = _imgmod.inline_sides(
+                str(_lim),
+                os.environ.get("IMG_INLINE_SHRINK", "1"),
+                os.environ.get("IMG_INLINE_SHRINK_LADDER", "1536 1024 768")).split()
+            _fitted = False
+            for _s in _ladder[1:]:
+                try:
+                    _si = int(_s)
+                except ValueError:
+                    continue
+                _d2, _m2, _w2, _h2, _o2w, _o2h = _encode_variant(_p, _si, _rg)
+                if _d2 is None:
+                    continue
+                if (len(_d2) + 2) // 3 * 4 <= _cap:
+                    _data, _mime, _w, _h, _ow, _oh, _lim = _d2, _m2, _w2, _h2, _o2w, _o2h, _si
+                    _fitted = True
+                    break
+            if not _fitted:
+                _ist.drop_state(_st)
+                return ("错误:图片过大,压到最长边 %spx 后 base64 仍超 IMG_LIVE_MAX_BYTES"
+                        "(%d 字节)。请先在本机缩小该图,或调小 IMG_INLINE_MAX_SIDE 后重试: %s"
+                        % ((_ladder[-1] if len(_ladder) > 1 else _lim), _cap, a.get("path") or _p))
+
+        _side = max(_w or 0, _h or 0)
         _st["side"] = _side
         _disp = a.get("path") or _p
-        if _ow and _oh and (_w < _ow or _h < _oh):
+        if _rg:
+            _status("🖼 已按区域裁剪 %s(交付 %dx%d,档位 %dpx)" % (_disp, _w, _h, _lim))
+        elif _ow and _oh and (_w < _ow or _h < _oh):
             _status("🖼 原图已交给主模型 %s(已缩到 %spx)" % (_disp, _side))
         else:
-            _dw = _w or _ow or _side
-            _dh = _h or _oh or _side
             _status("🖼 原图已交给主模型 %s(交付 %dx%d,与原文件同尺寸)"
-                    % (_disp, _dw, _dh))
+                    % (_disp, _w or _ow, _h or _oh))
         sys.stdout.flush()
         _url = "data:%s;base64,%s" % (_mime, _b64.b64encode(_data).decode())
         _IMG_URLS[_st["ref"]] = _url
@@ -612,6 +681,7 @@ def _run_tool(name, args_json):
             {"url": _url, "path": _p, "ref": _st["ref"],
              "text": "已读取图片 #%d: %s(档位 %d px)" % (_st["id"], _p, _side)},
             ensure_ascii=False)
+
     if name == "memory":
         # 项目记忆。写盘在**进程内**(见 memory.py 文件头):`~/.ct/memory` 在工作根
         # 之外,走 write_file 会在 auto 档被拒、非 auto 档每次弹确认 —— "存一条记忆

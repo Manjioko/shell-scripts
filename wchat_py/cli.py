@@ -299,12 +299,15 @@ def _call_llm(msgs, model, on_text=None, on_reason=None):
     req = {"model": _model, "messages": msgs,
            "thinking": _think, "tools": _tlist}
     _ref_tmp = None
-    if _IMG_URLS:
-        import tempfile as _tf
-        _fd, _ref_tmp = _tf.mkstemp(prefix="ct_refmap_")
-        with os.fdopen(_fd, "w", encoding="utf-8") as _rf:
-            _json.dump({k: {"url": v} for k, v in _IMG_URLS.items()}, _rf)
-        req["ref_map_file"] = _ref_tmp
+    try:
+        from wchat_py import imgstate as _ist
+        _ref_tmp = _ist.write_ref_map_file()
+        if _ref_tmp:
+            req["ref_map_file"] = _ref_tmp
+            req["gone_pre"] = _ist.GONE_PRE
+            req["gone_hint"] = _ist.GONE_HINT
+    except Exception:
+        _ref_tmp = None
     if os.environ.get("WCHAT_TRACE") == "1":
         sys.stderr.write("TRACE llm model=%r thinking=%r\n" % (_model, _think)); sys.stderr.flush()
     _runtime = _runtime_fallback()

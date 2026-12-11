@@ -64,13 +64,22 @@ try:
     s3 = Session()
     s3.messages_json = ('[{"role":"user","content":"看图 [[IMGREF:r11]] 和 [[IMGREF:r22]]"},'
                         '{"role":"user","content":"又见 [[IMGREF:r11]] 同一张"}]')
+    # 新口径:活图数 = **请求里真实展开的 image 部件数**,不是"按 ref 去重"。
+    # 同一 ref 出现在两条消息里就是 2 个部件(旧口径 set() 只算 1,会把泄漏藏起来)。
+    # 前提是先登记 url,否则这些标记根本不会展开成图片。
+    from wchat_py import imgstate as _ist
+    _ist.reset_image_refs()
+    _ist._IMG_URLS["r11"] = "data:image/png;base64,AA"
+    _ist._IMG_URLS["r22"] = "data:image/png;base64,BB"
     refresh_usage(s3)
     ck("refresh_usage 回填 prompt tokens", s3.last_prompt_tokens == 5000, str(s3.last_prompt_tokens))
     ck("refresh_usage 回填 cached tokens", s3.last_cached_tokens == 100, str(s3.last_cached_tokens))
     ck("refresh_usage 回填图片计费 tokens", s3.last_image_tokens == 800, str(s3.last_image_tokens))
-    ck("refresh_usage 算活图数(去重,=2)", s3.img_ref_count == 2, str(s3.img_ref_count))
-    # 消息里 2 张图 → usage 的"活图"行应显示 2(不再恒 0)
-    ck("usage 活图行反映真实张数(2)", "活图: 2 张在上下文" in "\n".join(usage_lines(s3)))
+    ck("refresh_usage 活图数 = 真实部件数(=3,不是按 ref 去重的 2)",
+       s3.img_ref_count == 3, str(s3.img_ref_count))
+    # 消息里 3 个部件 → usage 的"活图"行应显示 3
+    ck("usage 活图行反映真实张数(3)", "活图: 3 张在上下文" in "\n".join(usage_lines(s3)))
+    _ist.reset_image_refs()
     # 没有 USAGE_SEEN 时不动 token(避免把陈旧/粗算当真)
     _os.environ["WCHAT_LAST_USAGE_SEEN"] = "0"
     s4 = Session(); s4.last_prompt_tokens = 0; s4.messages_json = "[]"

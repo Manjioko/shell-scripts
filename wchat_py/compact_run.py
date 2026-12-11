@@ -109,6 +109,16 @@ def compact(sess, auto=False):
     new_json = compaction.apply(json.dumps(msgs, ensure_ascii=False), pin, summary, cut,
                                 SUMMARY_PREFIX)
     sess.messages_json = new_json
+    # 压缩会把带图消息换成摘要:账本必须同步对账,否则会对模型说
+    # "见引用号 X 所在的那条消息"——而那条消息已经不存在了。
+    try:
+        from wchat_py import imgstate as _ist
+        _gone = _ist.prune_to_history(new_json)
+        if _gone:
+            print(" ♻ 压缩后有 %d 张图片已不在历史里,对应引用已标记回收" % len(_gone),
+                  flush=True)
+    except Exception:
+        pass
     try:
         sess.msg_count = len(json.loads(new_json))
     except ValueError:
