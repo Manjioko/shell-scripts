@@ -99,10 +99,10 @@ def _base_specs():
         {"type": "function", "function": {
             "name": "mcp_tools",
             "description": "列出 MCP server 的工具名+一行摘要。"
-                           "不传 server = 看全部 server 及它们此刻是否可用(连不上的会带原因)。"
-                           "**被问到『能否/如何用 MCP』、或不确定此刻有哪些 server/工具时,"
-                           "先调本工具(不带参数)看本次真实可用性再据实回答;"
-                           "不要读文档、不要查 memory、不要凭记忆断言(那些是历史记录,不代表当前可用)。**",
+                           "**不传 server = 取本次会话的真实全貌**(哪些 server 可用、各有多少工具、"
+                           "连不上的原因)。server 清单与可用性**只在这里给**:不要查 memory、"
+                           "不要读文档、不要凭记忆断言(那些是历史记录,不代表当前可用)。"
+                           "被问到『能否/如何用 MCP』、或不确定有哪些 server/工具时,先调本工具再据实回答。",
             "parameters": {"type": "object",
                            "properties": {"server": {"type": "string"}},
                            "required": []}}},
@@ -155,17 +155,21 @@ TOOL_SPECS = _base_specs()
 
 
 def tool_specs(snap=None):
-    """工具定义 + 目录 + 路由提示(都写进 description)。
+    """mcp_* 工具定义 + 路由提示。
 
-    为什么这些不放 system 消息:惰性模式下探测发生在会话中途,而 system 是 messages[0],
-    开场就固化了 —— 想更新它就得重建整条 system,等于把 prompt 前缀缓存全废掉。
-    工具 schema 是**每轮**重新构建的(`cli._call_llm` 每次都调 tools.build),挂在这里
-    天然跟着状态走,还不多花一个字节。
+    ⚠ **这里绝不能写"会话状态"**(可用性/工具数/server 清单)。
 
-    ⚠ `ROUTE_HINT` 必须在这里出现。它原来由 `manifest()` 注入 system;改成惰性后
-    `MCP_MANIFEST` 置空,这块就两头落空了 —— 结果是模型手里有一把 mcp_* 工具却
-    **不知道什么时候该用**,只能靠用户提醒。实测确认过这个回退,断言在
-    `py_mcp_boot_test.py` 里钉着。
+    为什么(2026-12 实测,代价 314 万全价 token):
+      tools 参数在请求体**最前面**,它变一个字节 ⇒ 从第 0 个 token 起整段前缀缓存失效。
+      而本函数原来会把「本次会话可用的 server:chrome(30 个工具);git(14 个)…」
+      拼进 mcp_tools 的描述,那一行**随后端探测结果变**(server 连上/掉线/换错误原文)。
+      实录抓到 22 次请求「prompt 只涨 200 字节、未命中却 30~44 万」——正是这行字在抖。
+
+    所以:**描述恒定,状态走 mcp_tools 的输出**。模型要看实况就调 mcp_tools(不带参数),
+    那条路径本来就给全貌(`catalog_text`)。这也与 bash 版同构:它把清单放 system(开场固定),
+    从不中途改 tools。
+
+    `snap` 参数保留只为兼容老调用点,**不参与**输出 —— 传什么都返回同一份字节。
     """
     specs = _base_specs()
     # 路由提示挂在 mcp_call 上(模型是"想调工具"时才读它的描述)。
@@ -173,26 +177,7 @@ def tool_specs(snap=None):
         if _s["function"]["name"] == "mcp_call":
             _s["function"]["description"] = (
                 "调用一个 MCP 工具并取回结果。args 须符合该工具参数结构。\n" + ROUTE_HINT)
-    if not snap:
-        return specs
-    lines = []
-    usable = [s.get("name") for s in snap
-              if s.get("status") == "ok" and (s.get("tools") or [])]
-    for s in snap:
-        n = s.get("name") or "?"
-        tools_n = len(s.get("tools") or [])
-        if s.get("status") == "ok" and tools_n:
-            lines.append("%s(%d 个工具)" % (n, tools_n))
-        else:
-            issue = s.get("issue") or {}
-            raw = str(issue.get("rawMessage") or s.get("error") or "").replace("\n", " ")[:60]
-            lines.append("%s(不可用%s)" % (n, (" · " + raw) if raw else ""))
-    if lines:
-        specs[0]["function"]["description"] += (
-            "\n本次会话可用的 server:%s。"
-            "清单里标『不可用』的不要再试,原因已附在你看到的括号里。"
-            % ";".join(lines))
-        _ = usable
+    _ = snap   # 刻意不用:见上面的"绝不能写会话状态"
     return specs
 
 

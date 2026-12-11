@@ -216,6 +216,10 @@ print("AFTER_MORE_CALLS=", calls["n"])
 spec2 = json.loads(tools.build(provider="", mcp_enable=1))
 desc2 = [t["function"]["description"] for t in spec2 if t["function"]["name"] == "mcp_tools"]
 print("DESC_HAS_CATALOG_AFTER=", bool(desc2) and "本次会话可用的 server" in desc2[0])
+# 新契约(2026-12):tools 载荷**必须与会话状态无关**。目录写进描述会让
+# "prompt 只涨 200 字节、未命中 30~44 万"(tools 在最前,变一字节废整段前缀缓存)。
+print("TOOLS_STABLE_ACROSS_SNAP=", json.dumps(spec2, ensure_ascii=False) ==
+      json.dumps(json.loads(tools.build(provider="", mcp_enable=1)), ensure_ascii=False))
 print("MANIFEST_EMPTY=", os.environ.get("MCP_MANIFEST") == "")
 """)
 ck("惰性启动当场不探测(0 次)", "AFTER_INSTALL_CALLS= 0" in out, out.strip())
@@ -224,8 +228,9 @@ ck("惰性态仍登记 mcp_* 工具(模型看得见入口)", "HAS_MCP= True" in 
 ck("探测前描述里没有目录(不编造可用性)", "DESC_HAS_CATALOG_BEFORE= False" in out, out.strip())
 ck("首次调用触发且只触发一次探测", "AFTER_FIRST_CALL_CALLS= 1" in out, out.strip())
 ck("后续调用不再重复探测", "AFTER_MORE_CALLS= 1" in out, out.strip())
-ck("探测后目录进 mcp_tools 的描述(不动 system 前缀)",
-   "DESC_HAS_CATALOG_AFTER= True" in out, out.strip())
+ck("探测后目录**也不进** mcp_tools 描述(否则状态一抖就废整段缓存)",
+   "DESC_HAS_CATALOG_AFTER= False" in out, out.strip())
+ck("tools 载荷与快照无关(逐字节稳定)", "TOOLS_STABLE_ACROSS_SNAP= True" in out, out.strip())
 ck("目录不走 MCP_MANIFEST(否则要重建 system)", "MANIFEST_EMPTY= True" in out, out.strip())
 
 print("=== 6b. 路由提示必须到模型手里(否则有工具却不知道什么时候用) ===")

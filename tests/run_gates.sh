@@ -181,6 +181,14 @@ GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('去重(内容指纹,同路径换内容算新图)/真回收(url真删+旧消息转文本+不漏字面量)/两次原则发新号(I2)/预算回收(tool先踢user后踢+留底+预算0可回退)/字节护栏(压不动就拒绝)/压缩对账/-u数真实部件/detail·max_side·region选档/工具描述不教瞎话')
 
+# tools 载荷稳定性。tools 在请求体最前面,变一字节 ⇒ 从第 0 token 起整段前缀缓存失效,
+# 代价与上下文长度成正比(实测 22 次请求多付 ≈314 万全价 token)。
+GATE_NAMES+=('工具载荷稳定')
+GATE_CMDS+=('python3 tests/py_tools_stable_test.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('快照变化(可用↔掉线/工具数变/错误原文变/空/None)不许改变 tools 字节;反复构建哈希恒定;目录不进描述;负对照(把目录塞回去必须翻红)')
+
 GATE_NAMES+=('REPL循环')
 GATE_CMDS+=('python3 tests/repl_test.py')
 GATE_MODE+=('c')
