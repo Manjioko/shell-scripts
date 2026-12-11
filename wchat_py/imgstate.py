@@ -319,6 +319,19 @@ def write_ref_map_file():
     return path
 
 
+def attach_ref_map(req):
+    """把 ref_map(含已回收 ref 的空 url)挂进请求体;返回临时文件路径或 None。
+
+    收在这里而不是 cli:`cli.py` 有行数上限(上帝模块禁令,见 layout_test)。
+    """
+    path = write_ref_map_file()
+    if path:
+        req["ref_map_file"] = path
+        req["gone_pre"] = GONE_PRE
+        req["gone_hint"] = GONE_HINT
+    return path
+
+
 def reset_image_refs():
     """-n 新会话:历史被清空,图片引用登记也必须清零(否则首次读图会被误判"已在上下文")。"""
     _IMG_REFS.clear()

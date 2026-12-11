@@ -301,11 +301,7 @@ def _call_llm(msgs, model, on_text=None, on_reason=None):
     _ref_tmp = None
     try:
         from wchat_py import imgstate as _ist
-        _ref_tmp = _ist.write_ref_map_file()
-        if _ref_tmp:
-            req["ref_map_file"] = _ref_tmp
-            req["gone_pre"] = _ist.GONE_PRE
-            req["gone_hint"] = _ist.GONE_HINT
+        _ref_tmp = _ist.attach_ref_map(req)
     except Exception:
         _ref_tmp = None
     if os.environ.get("WCHAT_TRACE") == "1":
