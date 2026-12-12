@@ -85,6 +85,8 @@ def parse(argv):
     think_full = ""
     allow_ro = []
     allow_rw = []
+    allow_install = []
+    allow_sk = []
     unknown = []
     i = 0
     while i < len(argv):
@@ -127,6 +129,37 @@ def parse(argv):
         elif a == "-st":
             quick_mode = 1
             forget_history = 1
+        elif a == "--allow-install" or a.startswith("--allow-install=") \
+                or a == "--allow-skill-install" or a.startswith("--allow-skill-install="):
+            # 安装面授权,**启动时一次批好**。与 --allow-write 同一条原则:
+            # 让模型半路自己加名单 = 自己给自己发权限。
+            #
+            # ⚠ 2026-12 修:`--allow-install` 原本在 Python 侧**没有任何分支**,
+            # 于是 `hardwall.py` 读的 WCHAT_INSTALL_ALLOW 永远是空 —— 白名单分支是
+            # 死代码,而 `helptext` 与 H14 的拒绝文案都在向用户承诺"加这个参数就能装"。
+            # 用户照做、仍然被拒,且屏幕上没有任何线索。
+            #
+            # 两个参数是**不同的面**,不要混:
+            #   · --allow-install        → shell 里 brew/npm/pip 装包(过 H14 判据)
+            #   · --allow-skill-install  → 模型的 skill_install 工具落盘(不经 H14,走工具自己的授权)
+            _is_sk = "skill" in a
+            if "=" in a:
+                _raw = a.split("=", 1)[1]
+            else:
+                # 下一个参数必须是"值";`-st` 这类选项**不是值**(与 bash 的 `"$_v" != -*` 对齐,
+                # 否则 `--allow-install -st` 会把 -st 当包名吃掉,静默关掉 quick 模式)。
+                _raw = argv[i + 1] if i + 1 < len(argv) else ""
+                if _raw.startswith("-"):
+                    _raw = ""
+                if _raw:
+                    i += 1
+            # 裸参数 / 空值 = 全开(`*`);给了值就按逗号点名。
+            # 包名归一(lower)与 bash 的 `auto_install_allowed` 一致;
+            # 来源**不** lower —— git 的 ref/分支名可能含大小写,改了就对不上。
+            if _is_sk:
+                allow_sk = [x.strip() for x in _raw.split(",") if x.strip()] or ["*"]
+            else:
+                allow_install = [x.strip().lower() for x in _raw.split(",") if x.strip()] or ["*"]
         elif a == "--allow" or a == "--allow-write" or a.startswith("--allow=") \
                 or a.startswith("--allow-write="):
             _is_w = a.startswith("--allow-write")
@@ -147,7 +180,9 @@ def parse(argv):
             "quick_mode": str(quick_mode), "seen_help": str(seen_help), "action": action,
             "auto_mode": auto_mode, "unknown": " ".join(unknown),
             "think_full": think_full,
-            "allow_ro": "\n".join(allow_ro), "allow_rw": "\n".join(allow_rw)}
+            "allow_ro": "\n".join(allow_ro), "allow_rw": "\n".join(allow_rw),
+            "allow_install": "\n".join(allow_install),
+            "allow_skill_install": "\n".join(allow_sk)}
 
 
 def cmd_parse(argv):
@@ -1210,6 +1245,13 @@ def main(argv):
                 _GRANTED_PATHS.add(("rw", _p))
     if _ALLOW_RW:
         os.environ["WCHAT_ALLOW_WRITE"] = " ".join(_ALLOW_RW)
+    # 安装面授权落 env(名与消费方同源,不另立一份):
+    #   WCHAT_INSTALL_ALLOW       ← hardwall.py 的 H14 白名单(空白分隔)
+    #   WCHAT_ALLOW_SKILL_INSTALL ← skill_tool 的工具层授权(空白分隔)
+    if st.get("allow_install"):
+        os.environ["WCHAT_INSTALL_ALLOW"] = st["allow_install"].replace("\n", " ")
+    if st.get("allow_skill_install"):
+        os.environ["WCHAT_ALLOW_SKILL_INSTALL"] = st["allow_skill_install"].replace("\n", " ")
     if st.get("auto_mode"):
         os.environ["AUTO_MODE"] = st["auto_mode"]
         os.environ["WCHAT_AUTO_MODE"] = st["auto_mode"]

@@ -93,7 +93,26 @@ def enable(tier):
     w("    越界写(工作目录之外)按路径判据报 P1/P2/P3,与文件工具同一口径\n")
     w("  刹车: 单轮工具≤%s 次 · 单命令默认≤%ss(AI 可按需传 timeout 放宽,上限 %ss) · 自动放行配额 %s 次 · 连续拒 %s 次降级人工\n"
       % (max_rounds, cmd_to, cmd_to_max, quota, streak))
-    w("  安装面:   一律拒绝(H14)。要放行请退出重启加 --allow-install 包名1,包名2\n")
+    # 安装面**如实写**。以前这两行是写死的"一律拒绝",与实际授权无关 ——
+    # 档位/能力与横幅不符是本项目反复出事的形状(见 skills/wchat-auto-precheck)。
+    _inst = [x for x in install.split() if x]
+    if "*" in _inst:
+        w("  安装面:   **全开**(⚠ 任意包名 + postinstall 以你的 uid 跑任意代码;"
+          "建议改 --allow-install 点名)\n")
+    elif _inst:
+        w("  安装白名单: %s(只这些包名,配额 %s 次/会话;换源一律拒)\n"
+          % (", ".join(_inst), os.environ.get("AUTO_MAX_INSTALLS") or "5"))
+    else:
+        w("  安装面:   一律拒绝(H14)。要放行请退出重启加 --allow-install 包名1,包名2\n")
+    # 技能安装是**另一个面**:它走 skill_install 工具,不经过 shell 的 H14。
+    # 不写这一行,用户会以为"--allow-install 也管技能",而实际管不着。
+    _ski = [x for x in (os.environ.get("WCHAT_ALLOW_SKILL_INSTALL") or "").split() if x]
+    if "*" in _ski:
+        w("  技能安装: **全开**(模型可装任意来源;每次落盘仍逐字确认)⚠\n")
+    elif _ski:
+        w("  技能安装: 已授权来源 %s(点过名的免逐字确认;其余仍确认)\n" % ", ".join(_ski))
+    else:
+        w("  技能安装: 逐次人工确认(非交互 / auto 未点名 一律拒绝)\n")
     w("  MCP:      %s\n" % mcp)
     w("  回滚点:   git %s @ %s\n\n" % (_branch(), _git_rev()))
     sys.stdout.flush()

@@ -494,6 +494,10 @@ def rule(cmd, auto=False, work_root=None, home=None):
                 if _w:
                     _pkgs.append(_w)
             _al = set(x.strip().lower() for x in _allow.split() if x.strip())
+            # `*` = 全开(`--allow-install` 不带名单)。bash 侧用独立的 AUTO_INSTALL_ALL
+            # 布尔,Python 侧没有那个变量,统一用 `*` 表达 —— 避免同一件事两种表示。
+            if "*" in _al:
+                return "", ""
             if _pkgs and all(_pk in _al for _pk in _pkgs):
                 return "", ""
         return "H14", ""

@@ -128,6 +128,12 @@ GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('第三方技能安装:四形态发现/落盘前校验/解引用软链/逃逸拒绝/记账/dry-run/只备份不删')
 
+GATE_NAMES+=('装技能工具')
+GATE_CMDS+=('python3 tests/skill_install_tool_test.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('把 skills add 下放给模型:授权参数(--allow-install/--allow-skill-install)真落地/预览纯函数/工具层默认只预览+落盘要人确认/未授权拒绝并堵绕路/审计留痕')
+
 # 技能清单预算(docs/skills-budget.md)。守四条设计不变量:
 #   按字符不按字节 / 截断保头尾且切在句子边界 / 超预算必须说出来(不许静默少注入) /
 #   改用率排序必须有**可信**统计(本版才开始记账,历史使用无从回溯 —— 空统计不许当"从没读过")
