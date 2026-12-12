@@ -259,30 +259,47 @@ with open(os.path.join(dest, "my-own", "SKILL.md"), "w", encoding="utf-8") as f:
     f.write("---\nname: my-own\ndescription: 我自己写的\n---\n\n正文\n")
 _mine_before = open(os.path.join(dest, "my-own", "SKILL.md"), encoding="utf-8").read()
 
-added, skipped, msg = seed.seed_skills()
-ck("首次播种有新增", len(added) >= 7, msg)
-ck("播种保留了用户自己的技能",
-   open(os.path.join(dest, "my-own", "SKILL.md"), encoding="utf-8").read() == _mine_before)
-ck("播种不把用户技能算成自己的", "my-own" not in added)
+# 用**自己的夹具**当随包源,不用仓库里的 skills/:
+# 本节测的是**播种机制**(只补缺、不覆盖),与产品里到底带几个技能无关。
+# 2026-12 实测:仓库把随包技能删空之后,这一节直接 `added[0]` IndexError 崩掉 ——
+# 那不是"产品错了",是测试把内容当成了机制。
+_SRC = os.path.join(d, "pkg_skills")
+for _n, _desc in (("fix-alpha", "夹具甲"), ("fix-beta", "夹具乙")):
+    os.makedirs(os.path.join(_SRC, _n), exist_ok=True)
+    with open(os.path.join(_SRC, _n, "SKILL.md"), "w", encoding="utf-8") as f:
+        f.write("---\nname: %s\ndescription: %s\n---\n\n正文\n" % (_n, _desc))
+_real_src = seed.skills_src
+seed.skills_src = lambda: _SRC
+try:
+    added, skipped, msg = seed.seed_skills()
+    ck("首次播种把夹具技能全补进去", sorted(added) == ["fix-alpha", "fix-beta"], msg)
+    ck("播种保留了用户自己的技能",
+       open(os.path.join(dest, "my-own", "SKILL.md"), encoding="utf-8").read() == _mine_before)
+    ck("播种不把用户技能算成自己的", "my-own" not in added)
 
-# 改一个已播种的技能,再播一次:必须一个字都不改(这条是最硬的)
-_some = added[0]
-_target = os.path.join(dest, _some, "SKILL.md")
-with open(_target, "a", encoding="utf-8") as f:
-    f.write("\n## 我本地改的行\n")
-_edited = open(_target, encoding="utf-8").read()
-seed.seed_skills(force=True)
-ck("再次播种:改过的技能不被覆盖",
-   open(_target, encoding="utf-8").read() == _edited)
+    # 改一个已播种的技能,再播一次:必须一个字都不改(这条是最硬的)
+    _some = added[0]
+    _target = os.path.join(dest, _some, "SKILL.md")
+    with open(_target, "a", encoding="utf-8") as f:
+        f.write("\n## 我本地改的行\n")
+    _edited = open(_target, encoding="utf-8").read()
+    seed.seed_skills(force=True)
+    ck("再次播种:改过的技能不被覆盖",
+       open(_target, encoding="utf-8").read() == _edited)
 
-rows = dict((n, (src, dirty)) for n, src, dirty in seed.skills_status())
-ck("状态能认出本地改过的", rows.get(_some, ("", False))[1] is True, repr(rows.get(_some)))
-ck("状态能认出自己写的", rows.get("my-own", ("",))[0] == "local", repr(rows.get("my-own")))
-ck("播种留了 marker", os.path.isfile(os.path.join(os.environ["CT_HOME"], ".seeded.json.skills")))
+    rows = dict((n, (src, dirty)) for n, src, dirty in seed.skills_status())
+    ck("状态能认出本地改过的", rows.get(_some, ("", False))[1] is True, repr(rows.get(_some)))
+    ck("状态能认出自己写的", rows.get("my-own", ("",))[0] == "local", repr(rows.get("my-own")))
+    ck("播种留了 marker", os.path.isfile(os.path.join(os.environ["CT_HOME"], ".seeded.json.skills")))
+finally:
+    seed.skills_src = _real_src
 
-# 随包技能目录本身必须存在(否则发布包少东西,播种静默失效)
-ck("包里有 skills 源目录", os.path.isdir(seed.skills_src()), seed.skills_src())
-ck("源目录里技能数 > 0", len(os.listdir(seed.skills_src())) > 0)
+# 产品侧只钉"目录还在且为空时能安静返回":随包技能是**可选**资产(用户可能自己删空)。
+ck("包里有 skills 源目录(发布包里该目录必须在,否则播种静默失效)",
+   os.path.isdir(seed.skills_src()), seed.skills_src())
+_empty_added, _empty_skipped, _empty_msg = seed.seed_skills()
+ck("随包技能为空时不崩、明确说'空'(不静默假装播种成功)",
+   _empty_added == [] and "空" in _empty_msg, repr(_empty_msg))
 
 # 清理必须在**断言之后、打印结论之前**:以前只清了最后一节的目录,
 # 前面每节 fresh() 建的都留在仓库根,跑几次就是几十个 cmds_xxx 垃圾目录。
