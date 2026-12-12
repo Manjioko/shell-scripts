@@ -231,17 +231,19 @@
         {
             "type": "function",
             "function": {
-                "name": "skill_install",
-                "description": "从 URL / owner/repo / 本地目录 / .zip 安装第三方技能(下载→发现→校验→落盘),全程**不执行**仓库里的任何代码。**默认只预览**(dry_run 缺省 true):先拿来源/commit/技能清单/文件数/体积/依赖/描述预算,原样转述给用户并请他明确同意,同意后再传 dry_run=false。落盘前还会要人逐字确认;非交互环境、或 auto 档未点名的来源一律拒绝。装完本会话可直接 read_skill(按目录名找文件),可用技能列表**下次会话**生效。移除用 wchat skills remove,不要用 shell 删 ~/.ct/skills。",
+                "name": "skill",
+                "description": "技能的安装/更新/删除/查看(**一个工具 + action 枚举**,不是四个工具:工具定义在请求体最前面,多一个就多一份常驻 token)。全程**不执行**被装仓库里的任何代码。\n· action=list:看已装技能(名字/来源/commit/有无本地改动),不需要授权。\n· action=info:看单个技能详情与逐文件本地改动,不需要授权。\n· action=install:**默认只预览**(dry_run 缺省 true):先拿来源/commit/文件数/体积/依赖/描述,原样转述给用户请他确认,同意后再传 dry_run=false。\n· action=update:按安装时记的来源重拉。**本地有改动会先问人**(覆盖还是保留),旧版另存 .bak-*。\n· action=remove:移进 .trash(不真删,可恢复),需要**单独授权**。\n只能操作通过 install 装的技能(有 .source.json);随包/手写的技能一律拒绝,那些只能由用户手动处理。装完本会话可直接 read_skill(按目录名),可用技能列表下次会话生效。不要用 shell 跑 wchat skills / rm -rf ~/.ct/skills。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "source": {"type": "string", "description": "owner/repo | https://… | 本地目录 | .zip/.tar.gz;可接 #ref 或 #ref:子目录"},
-                        "skills": {"type": "array", "items": {"type": "string"}, "description": "多技能来源里只装这几个(用候选清单里的标签,如 分类/名字 或唯一 basename)。多技能来源省略会报错并列出候选,不猜"},
-                        "name": {"type": "string", "description": "安装名覆盖,只能用于单个技能"},
-                        "dry_run": {"type": "boolean", "description": "默认 true:只预览不落盘。用户明确同意后才传 false"}
+                        "action": {"type": "string", "enum": ["install", "update", "remove", "list", "info"], "description": "要做什么。list/info 只读;install 默认只预览;update 遇本地改动会问人;remove 需单独授权"},
+                        "source": {"type": "string", "description": "仅 install 用:owner/repo | https://… | 本地目录 | .zip/.tar.gz;可接 #ref 或 #ref:子目录"},
+                        "skills": {"type": "array", "items": {"type": "string"}, "description": "仅 install 用:多技能来源里只装这几个(用候选清单里的标签)。省略会报错并列出候选,不猜"},
+                        "name": {"type": "string", "description": "仅 install 用:安装名覆盖,只能用于单个技能"},
+                        "dry_run": {"type": "boolean", "description": "仅 install 用,默认 true:只预览不落盘。用户明确同意后才传 false"},
+                        "skill": {"type": "string", "description": "update/info/remove 用:目标技能名(安装后的目录名)。先用 action=list 查"}
                     },
-                    "required": ["source"]
+                    "required": ["action"]
                 }
             }
         }

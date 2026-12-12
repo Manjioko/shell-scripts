@@ -104,15 +104,22 @@ def enable(tier):
           % (", ".join(_inst), os.environ.get("AUTO_MAX_INSTALLS") or "5"))
     else:
         w("  安装面:   一律拒绝(H14)。要放行请退出重启加 --allow-install 包名1,包名2\n")
-    # 技能安装是**另一个面**:它走 skill_install 工具,不经过 shell 的 H14。
+    # 技能安装是**另一个面**:它走 skill 工具(install/update/remove),不经过 shell 的 H14。
     # 不写这一行,用户会以为"--allow-install 也管技能",而实际管不着。
     _ski = [x for x in (os.environ.get("WCHAT_ALLOW_SKILL_INSTALL") or "").split() if x]
     if "*" in _ski:
-        w("  技能安装: **全开**(模型可装任意来源;每次落盘仍逐字确认)⚠\n")
+        w("  技能安装: **全开**(模型可装/更新任意来源;每次落盘仍逐字确认)⚠\n")
     elif _ski:
         w("  技能安装: 已授权来源 %s(点过名的免逐字确认;其余仍确认)\n" % ", ".join(_ski))
     else:
         w("  技能安装: 逐次人工确认(非交互 / auto 未点名 一律拒绝)\n")
+    _skr = [x for x in (os.environ.get("WCHAT_ALLOW_SKILL_REMOVE") or "").split() if x]
+    if "*" in _skr:
+        w("  技能删除: **全开**(模型可删已装技能,移进 .trash 可恢复)⚠\n")
+    elif _skr:
+        w("  技能删除: 已授权 %s\n" % ", ".join(_skr))
+    else:
+        w("  技能删除: 关闭(模型不能用 skill 工具删技能;随包/手写技能一律不许模型动)\n")
     w("  MCP:      %s\n" % mcp)
     w("  回滚点:   git %s @ %s\n\n" % (_branch(), _git_rev()))
     sys.stdout.flush()

@@ -87,6 +87,7 @@ def parse(argv):
     allow_rw = []
     allow_install = []
     allow_sk = []
+    allow_skrm = []
     unknown = []
     i = 0
     while i < len(argv):
@@ -130,7 +131,8 @@ def parse(argv):
             quick_mode = 1
             forget_history = 1
         elif a == "--allow-install" or a.startswith("--allow-install=") \
-                or a == "--allow-skill-install" or a.startswith("--allow-skill-install="):
+                or a == "--allow-skill-install" or a.startswith("--allow-skill-install=") \
+                or a == "--allow-skill-remove" or a.startswith("--allow-skill-remove="):
             # 安装面授权,**启动时一次批好**。与 --allow-write 同一条原则:
             # 让模型半路自己加名单 = 自己给自己发权限。
             #
@@ -141,8 +143,11 @@ def parse(argv):
             #
             # 两个参数是**不同的面**,不要混:
             #   · --allow-install        → shell 里 brew/npm/pip 装包(过 H14 判据)
-            #   · --allow-skill-install  → 模型的 skill_install 工具落盘(不经 H14,走工具自己的授权)
-            _is_sk = "skill" in a
+            #   · --allow-skill-install  → 模型的 skill 工具 install/update(落盘)
+            #   · --allow-skill-remove   → 模型的 skill 工具 remove(破坏性,**默认关**)
+            # 装与删分开是刻意的:破坏性动作不该跟"装"共用一个授权。
+            _is_skrm = "skill-remove" in a
+            _is_sk = (not _is_skrm) and "skill" in a
             if "=" in a:
                 _raw = a.split("=", 1)[1]
             else:
@@ -156,10 +161,13 @@ def parse(argv):
             # 裸参数 / 空值 = 全开(`*`);给了值就按逗号点名。
             # 包名归一(lower)与 bash 的 `auto_install_allowed` 一致;
             # 来源**不** lower —— git 的 ref/分支名可能含大小写,改了就对不上。
-            if _is_sk:
-                allow_sk = [x.strip() for x in _raw.split(",") if x.strip()] or ["*"]
+            _vals = [x.strip() for x in _raw.split(",") if x.strip()] or ["*"]
+            if _is_skrm:
+                allow_skrm = _vals
+            elif _is_sk:
+                allow_sk = _vals
             else:
-                allow_install = [x.strip().lower() for x in _raw.split(",") if x.strip()] or ["*"]
+                allow_install = [x.lower() for x in _vals]
         elif a == "--allow" or a == "--allow-write" or a.startswith("--allow=") \
                 or a.startswith("--allow-write="):
             _is_w = a.startswith("--allow-write")
@@ -182,7 +190,8 @@ def parse(argv):
             "think_full": think_full,
             "allow_ro": "\n".join(allow_ro), "allow_rw": "\n".join(allow_rw),
             "allow_install": "\n".join(allow_install),
-            "allow_skill_install": "\n".join(allow_sk)}
+            "allow_skill_install": "\n".join(allow_sk),
+            "allow_skill_remove": "\n".join(allow_skrm)}
 
 
 def cmd_parse(argv):
@@ -1252,6 +1261,8 @@ def main(argv):
         os.environ["WCHAT_INSTALL_ALLOW"] = st["allow_install"].replace("\n", " ")
     if st.get("allow_skill_install"):
         os.environ["WCHAT_ALLOW_SKILL_INSTALL"] = st["allow_skill_install"].replace("\n", " ")
+    if st.get("allow_skill_remove"):
+        os.environ["WCHAT_ALLOW_SKILL_REMOVE"] = st["allow_skill_remove"].replace("\n", " ")
     if st.get("auto_mode"):
         os.environ["AUTO_MODE"] = st["auto_mode"]
         os.environ["WCHAT_AUTO_MODE"] = st["auto_mode"]

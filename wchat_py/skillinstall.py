@@ -752,7 +752,17 @@ def install_one(info, spec, commit="", force=False, dry_run=False):
         # 以 "." 开头是**必须的**:`scan_skills` 用 `<dir>/*/SKILL.md` 扫,而 glob 不匹配
         # 点开头的名字。写成 `name.bak-ts` 会让备份目录被当成第二个同名技能一起注入 ——
         # 表现为"技能列表里同一个技能出现两次",而两行描述一模一样,极难发现。
+        #
+        # ⚠ 时间戳精确到**秒**,同一秒内跑两次 update/--force 就会撞名。而
+        # `os.rename(src_dir, dst_dir)` 在 dst 是**非空目录**时报
+        # `OSError: [Errno 66] Directory not empty` —— 于是第二次更新直接失败。
+        # (2026-12 实测:闸门里连续两次 update 就是这么红的。)
+        # 撞名就加序号,绝不覆盖已有备份。
         backup = os.path.join(dest_root, ".bak-%s-%s" % (info["name"], ts))
+        _n = 1
+        while os.path.exists(backup):
+            backup = os.path.join(dest_root, ".bak-%s-%s-%d" % (info["name"], ts, _n))
+            _n += 1
         os.rename(dest, backup)      # 只改名,不删
     tmp = os.path.join(dest_root, ".%s.tmp-%d" % (info["name"], os.getpid()))
     try:
@@ -1028,7 +1038,7 @@ def _format_installed(ok, bad):
 
 
 def preview_and_install(source, skills=None, name_override="", dry_run=True,
-                        force=False, excludes=(), confirm=None):
+                        force=False, excludes=(), confirm=None, only_names=None):
     """**工具层与 CLI 共用的纯函数安装入口。**
 
     返回 dict(任何业务失败都走返回值,不抛、不 print、不读 stdin):
@@ -1083,6 +1093,15 @@ def preview_and_install(source, skills=None, name_override="", dry_run=True,
             return base
 
         valid, failed = _collect_valid(chosen, root, excludes, name_override)
+        # `only_names`:只保留**安装名**在这里面的技能。update 用 —— 多技能来源里
+        # 只更新目标那一个,不能把同来源的其余技能一起覆盖(那会静默改掉用户别的技能)。
+        if only_names:
+            _want = {str(x).strip().lower() for x in only_names if str(x).strip()}
+            valid = [v for v in valid if v[2]["name"] in _want]
+            if not valid:
+                base["text"] = ("来源里没有名为 %s 的技能(要更新的话,可能是它已改名或"
+                                "来源变了)。" % ", ".join(sorted(_want)))
+                return base
         base.update({"spec": spec, "commit": commit})
         if len(chosen) == 1 and valid:
             text = plan(spec, valid[0][2], commit)
