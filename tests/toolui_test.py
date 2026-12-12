@@ -565,6 +565,7 @@ _VERBS = {
     "repl.py": ('ask="是否保存"',),
     "mcp_boot.py": ('ask="是否授权"',),
     "skillinstall.py": ('ask="是否继续"',),
+    "skill_tool.py": ('ask="是否安装"',),
     "mcp_cmd.py": ('ask="是否添加"', 'ask="是否写入"'),
     "approve.py": ('ask="是否放行"',),
 }

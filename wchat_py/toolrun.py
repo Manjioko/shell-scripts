@@ -691,6 +691,11 @@ def _run_tool(name, args_json):
             return _mem.tool_run(a)
         except _mem.MemoryError_ as _e:
             return "错误: %s" % _e
+    if name == "skill_install":
+        # 把 `skills add` 下放给模型。护栏全在 skill_tool 自己身上(授权/确认/审计/配额)——
+        # 硬墙只在 run_shell_command 与文件工具里跑,工具路线**绕过**它,不能指望兜底。
+        from wchat_py import skill_tool as _st
+        return _st.run(a)
     if name == "read_skill":
         from wchat_py import skill as _sk
         _sd = os.environ.get("SKILLS_DIR_DEFAULT") or os.path.join(

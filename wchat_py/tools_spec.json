@@ -227,5 +227,22 @@
                     "required": ["audio_path"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "skill_install",
+                "description": "从 URL / owner/repo / 本地目录 / .zip 安装第三方技能(下载→发现→校验→落盘),全程**不执行**仓库里的任何代码。**默认只预览**(dry_run 缺省 true):先拿来源/commit/技能清单/文件数/体积/依赖/描述预算,原样转述给用户并请他明确同意,同意后再传 dry_run=false。落盘前还会要人逐字确认;非交互环境、或 auto 档未点名的来源一律拒绝。装完本会话可直接 read_skill(按目录名找文件),可用技能列表**下次会话**生效。移除用 wchat skills remove,不要用 shell 删 ~/.ct/skills。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "source": {"type": "string", "description": "owner/repo | https://… | 本地目录 | .zip/.tar.gz;可接 #ref 或 #ref:子目录"},
+                        "skills": {"type": "array", "items": {"type": "string"}, "description": "多技能来源里只装这几个(用候选清单里的标签,如 分类/名字 或唯一 basename)。多技能来源省略会报错并列出候选,不猜"},
+                        "name": {"type": "string", "description": "安装名覆盖,只能用于单个技能"},
+                        "dry_run": {"type": "boolean", "description": "默认 true:只预览不落盘。用户明确同意后才传 false"}
+                    },
+                    "required": ["source"]
+                }
+            }
         }
     ]

@@ -23,6 +23,7 @@ ARGS = {
     "edit_file": {"path": "/nonexistent-xyz", "old_string": "a", "new_string": "b"},
     "read_image": {"path": "/nonexistent-xyz.png"},
     "read_skill": {"name": "__no_such_skill__"},
+    "skill_install": {"source": "/nonexistent-xyz"},
     "run_shell_command": {"command": "true"},
     "web_fetch": {"url": "not-a-url"},
     "web_search": {"query": "x"},

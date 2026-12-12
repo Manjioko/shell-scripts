@@ -15,7 +15,7 @@ description: 碰 ~/.ct 下任何东西前必读:各子目录是什么、哪些�
 |---|---|---|
 | `config` | 接口密钥、模型配置。**P1 级凭据** | 只读都不该试;改它请人工执行 |
 | `history/` | 全部对话正文(实测 90+ 条)。**P1 判据专门护它**,因为泄露面是"说过的话" | **不可删**。任何 `rm ~/.ct/history*` 都会撞 H3/H5 |
-| `skills/` | 技能:`<name>/SKILL.md`(frontmatter `name` + `description`) | **不可删**。往里写要人手工落盘(模型写会被 H5 拦,这是有意的:防止运行时自己长技能) |
+| `skills/` | 技能:`<name>/SKILL.md`(frontmatter `name` + `description`) | **不可删**。写入有两条路:**人跑 `wchat skills add`**;或用 `skill_install` 工具(要人逐字确认,auto 档还要启动时 `--allow-skill-install` 点过名)。**用 shell 往这里写仍会被 H5 拦** —— 那是防止模型绕过预览/审计自己长技能 |
 | `auto/audit.log` | auto 模式的每决策一行 JSON(`ts/sess/tier/ev/tool/root/pol/target/rule/verdict/reason/trunc/tlen`) | **只追加**。删掉 = 无人值守的可追溯性归零 |
 | `auto/backup/<session>/` | 每次覆盖写之前的**首覆**备份(`.bak`,路径压平:先转义 `+` 再把 `/` 换 `+`) | 可删旧会话的;当前会话那份别删 |
 | `auto/snapshot/<session>/` | 非 git 仓库的整树 rsync 快照,默认留最近 3 份 | 同上 |

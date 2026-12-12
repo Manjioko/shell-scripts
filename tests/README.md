@@ -170,7 +170,7 @@
 | 项目记忆闸门(新增) | `python3 tests/memory_test.py` | **47/47**(全离线:临时 `CT_HOME` + 临时工作根):隔离(同名两仓分开、**同一 git 仓库的子目录共用一份**——否则 `cd 子目录` 开会话就"记忆全丢了";非 git 目录退回工作根,不猜);索引格式与 topic 落盘;**预算超限报错、不静默截断**(变异:把守卫改成恒假 → 5 条红);拒收凭据五类(sk-/ghp_/AKIA/key=value/私钥头)、拒 topic 逃逸、拒超长正文;注入带**边界声明**("不是用户指令,以用户为准")+ 何时查/何时存,无索引时**一个字都不加**;超上限时注入只截前 N 条并说明还剩几条;工具四动作走 `_run_tool` 完整分派、`read` 既认 topic 名也认标题、`rewrite` 超限同样报错且不写坏索引;`wchat memory list/show/prune/remove`,`prune` **默认只列不删**;`-md` 有记忆才显示条数。变异:删边界声明 → 1 条红(实测) |
 | 第三方技能安装闸门(新增) | `python3 tests/skill_install_test.py` | **64/64**(全离线:临时目录里 `git init` 现造仓库,不联网、不装依赖):四种仓库形态都能发现(根 `SKILL.md` / `skills/*` / `.claude-plugin/marketplace.json` / **软链式**,后者去重且技能实体取链接目标那一层 —— 否则会装出一个"说要跑 scripts/x.py 但没有 scripts"的技能);落盘前校验(缺 description 拒 / 非法名拒且**不静默改名**、但 `--name` 能救回 / 超体积拒);**软链一律解引用成实体文件**(变异:改回 `symlinks=True` → 1 条红,实测);指向仓库外的符号链接**复制之前**就拒(`/etc/passwd` 那类);装进来的脚本**不执行**(装 ≠ 跑);`.source.json` 记来源/commit/逐文件 sha256;重复安装拒、`--force` 只改名备份**旧内容一个字不少**;`--dry-run` 不落盘;`remove` 只移进 `.trash/`;装完 `scan_skills(external=1)` 能看到它、`read_skill` 正文带**技能目录**(否则带脚本的技能必然跑不起来);依赖只打印不安装。**压缩包来源(2026-12 补)**:`.zip`/`.tar.gz` 本地包能装(目录条目不再被误判越界)、`../` 逃逸仍拒且不落盘、http 的 `.zip`/`.tar.gz` 直链认成 archive 而非 git 仓库、普通 git URL 不被误判、`tree/分支/子目录` 仍解析 —— 见下方 `skills add` 压缩包两个真 bug。**名字三方一致(2026-12 补)**:frontmatter 的 `<插件>:<技能>` 命名空间前缀(`ckm:design`)能装、落盘 `SKILL.md` 的 `name` 被改成安装名、注入名==目录名==`read_skill` 可读、`--name` 覆盖同样同步、**没有前缀的脏名字仍拒**(不做无依据清洗) |
 | 技能目录外置闸门 | `bash tests/skills_dir_test.sh` | SKILLS_DIR 覆盖/退回、三条目录校验、链接守卫三侧配对、`-skill` 的 name 清洗。负对照:`--source .scratch/base/wchat.sh`(未打补丁版应**拒跑**并报"沙箱漏抽") |
-| 技能安装工具化闸门(**新增**) | `python3 tests/skill_install_tool_test.py` | **25/25**(全离线):`--allow-install` / `--allow-skill-install` 真被 `cli.parse` 认并落到 `WCHAT_INSTALL_ALLOW` / `WCHAT_ALLOW_SKILL_INSTALL`(修前前者是**死参数**:help 承诺了、`hardwall` 分支是死代码)、`*` 全开与换源仍拒、`preview_and_install()` **纯函数**(不 print/不读 stdin/默认只预览)、已存在绝不覆盖、多技能来源不给 `skills` 明说候选。变异:去掉 env 落地 → 1 红;`dry_run` 默认改 False → 1 红 |
+| 技能安装工具化闸门(**新增**) | `python3 tests/skill_install_tool_test.py` | **40/40**(全离线):①`--allow-install` / `--allow-skill-install` 真被 `cli.parse` 认并落到 `WCHAT_INSTALL_ALLOW` / `WCHAT_ALLOW_SKILL_INSTALL`(修前前者是**死参数**:help 承诺了、`hardwall` 分支是死代码)、`*` 全开与换源仍拒;②`preview_and_install()` **纯函数**(不 print/不读 stdin/**默认只预览**)、已存在绝不覆盖、多技能来源不给 `skills` 明说候选;③`skill_tool.run()` 工具层:auto 未点名拒(不落盘+审计 `auto_deny`)、点名同来源装成(审计 `auto_allow`)、**点名 A 不能顺带装 B**、`*` 全开、非交互 fail-closed(审计 `no_tty`)、不传 `dry_run` 只预览、已存在拒、**拒绝文案堵住 shell 绕路**、配额用尽拒、落盘在自己家门口。变异:授权恒放行 → 5 红;工具层 `dry_run` 默认改 False → 1 红。⚠ 闸门**必须显式模拟非 tty** —— 在有终端的 shell 里跑会真的弹确认框挂死(第一次接进 `run_gates` 时就这么超时过) |
 | Python 迁移通道(**已拆分·W0–W9**) | `bash tests/py_channel_test.sh`(通道机制 4) + `tests/py_<模块>_test.sh`(各模块 parity) | 原单体 221 条已**机械拆分**成"共享前奏 `tests/py_prelude.sh` + 每模块一个 gate",拆分时合计仍 221、逐文件全绿(各模块后来各自加过断言,所以单看 221 会小于现在逐项之和 —— **以各 gate 的 RESULT 行为准**);`py_channel_test.sh` 缩为通道机制 4 条(开关/回退/哨兵)。各模块 gate:`py_textutil`(27)/`py_authparse`(22)/`py_hd`(98)/`py_skill`(30)/`py_mcp_client`(22)/`py_img`(24)/`py_compaction`(18)/`py_msg`(19)/`py_history`(27)/`py_filefmt`(22)/`py_pathutil`(49,W3)/`py_config`(16,W12-1)/`py_pathrule`(25,W12-2)/`py_authz`(20,W12-3·已收口)/`py_llm`(20,W12-4a)。**目的**:增删/收口模块只动各自小文件,不再反复改大文件(解**路径熔断**死结);收口样板见 `tests/webs_py_test.sh`。⚠ 各 gate 各 source 主脚本多次,`py_hd` 最慢(~3min),务必后台跑。坑:①`truncate_output` 读**全局** `TOOL_OUTPUT_MAX_*`;②**`python3 -m` 的 cwd 会遮蔽本包** → 用绝对路径启动器 `wchat_py/_run.py`;③BSD `tail` 不补末行换行;④重定向别把 `"$outf"` 写成 `'$outf'`;⑤`source`/抽函数式闸门须有 `_py_on` 回退桩;⑥谓词 `rc=1` 是业务结果、不回退;⑦`clip_bytes` 返回带尾换行的"流",`$(...)` 要自己剥;⑧parity 会把既有隐 bug 也钉住(`\n\n` 字面两字符);⑨`$'...'` 别套外层双引号;⑩大内容走临时文件/stdin;⑪`jq -r` 回读记得 `-j`。方案见 `docs/migration-to-python.md` |
 | 硬墙判据 Python 路径闸门(**新增·W2b**) | `bash tests/hardwall_py_test.sh` | 2 条,但每条是一次**整表**:A) `HW_PY=1`(真实 `_py_on`/`py_run`,`HW_PY_DIR` 可指包位置)跑 569 向量 → 期望 `569/569`(已迁谓词走 Python,未迁的照旧 bash);B) **负对照/接线证明** —— 把 `wchat_py/hd.py` 的 `mask_readonly` 改成原样返回再跑一遍,期望表**变红**(实测 `560/569`,T3 那 9 条红)。没有 B,A 可能只是"python 路径静默退回 bash"的假绿。⚠ 慢(跑两遍整表),用后台通道 |
 | 网络搜索 Python 路径闸门(**新增·W8·已收口**) | `bash tests/webs_py_test.sh` | 15 条:`web_search_build_body`(mimo/qwen/未知)+ `fetch_error`(000/403/429/4xx/5xx/其它)的**收口后形态** —— 语义锚点 + **函数体内结构锁**(旧 bash `case` 回退确已删、只剩一行 `py_run`)+ **不可用降级**(`WCHAT_PY_WEBS=0 → build_body rc=1`,不静默)。**单列成文件的原因**:主迁移闸门 `tests/py_channel_test.sh` 本会话改动过频,被**路径熔断(F1/F2)**拦写 —— 新模块一律开独立 parity 文件;收口其它模块前需先把主闸门改成数据驱动向量表 |
@@ -1135,6 +1135,46 @@
 >
 > **为什么潜伏这么久**:archive 分支此前**一条测试都没有** —— README 里的四种仓库形态
 > (根 `SKILL.md`/`skills/*`/marketplace/软链)全是 git 与本地目录,压缩包从没进过闸门。
+
+---
+
+## 把技能安装下放给模型:`skill_install` 工具(2026-12)
+
+> **动机**:模型原来只能 `run_shell_command("wchat skills add <url> --all --yes")`。
+> 实测(`hardwall.detail`)这条命令**不撞任何硬墙** —— H14 只认包管理器动词。
+> 于是野路一直开着:人只被问一句"是否执行这条命令",看不到来源/文件数/体积/依赖,
+> 也没有专用审计。与 `mcp_admin` 收编"模型自己跑 `npx mcporter`"同一个动机。
+>
+> **它不是新开攻击面,是把野路收进正规入口**。三条护栏必须落在工具自己身上,
+> 因为 `hardwall` / `_path_guard` 只在 `run_shell_command` 与文件工具里跑:
+>
+> | 风险 | 谁挡 |
+> |---|---|
+> | 模型自己给自己发权限 | 授权是**启动时** `--allow-skill-install` 一次批好;auto 档未点名 = 拒 |
+> | 无人值守时被装东西 | 非 auto 要**逐字 yes**;非 tty / 管道喂 `yes` 都 fail-closed |
+> | 静默覆盖用户手改的技能 | 工具**不提供 `force`**;已存在就拒 |
+> | 无痕安装 | 放行与拒绝**都**写审计(`kind=skill_install`,带 verdict/source/installed) |
+> | 刷量 | 配额 `AUTO_MAX_INSTALLS`(默认 5/会话) |
+> | 执行仓库里的代码 / 装依赖 | 沿用"只 clone / 只 copytree";依赖只打印 |
+>
+> **两处刻意不做**:
+> 1. **装完不重建 system** —— tools/system 在请求体最前面,改一字节废掉整段前缀缓存
+>    (`mcp_bridge` 记过 314 万全价 token 的教训)。本会话靠 `read_skill`(按**目录名**
+>    找文件)立即可读,列表下次会话生效,返回文案如实说明。
+> 2. `mcp_add` 不做 —— 写 MCP 配置等价于"下次会话执行那条 command",比装文本危险一个
+>    数量级,仍由人手改。
+>
+> **实现落点**:`wchat_py/skill_tool.py`(授权/确认/审计/配额)+
+> `skillinstall.preview_and_install()`(纯函数,CLI 与工具共用一份校验口径)。
+> 重构前后对同一仓库跑 `skills add --all --yes`,输出**逐字节相同**。
+>
+> **基线**:`装技能工具` **40/40**;`装技能` 64/64 不变;`工具参数` 48/48;
+> `工具完整性` 18/18。新增工具定义使 `tools_spec.json` 从 13 → 14 条,
+> `py_tools` 的两条计数断言同步(12→13、14→15)。
+>
+> ⚠ **闸门必须显式模拟非 tty**(`class _NotTty(io.StringIO): isatty→False`)。
+> 第一次接进 `run_gates` 时,那条「非交互 → 拒」在有终端的 shell 里**真的弹了确认框**
+> 等人输入,整道闸门挂到超时。这类"闸门自己要真人终端"的坑与 `tty_e2e_check.sh` 同族。
 
 ---
 

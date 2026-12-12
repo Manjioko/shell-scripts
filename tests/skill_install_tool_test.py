@@ -212,6 +212,158 @@ ck("多技能来源 + skills 指定 → 只预览那一个(标签选、安装名
    _sres.get("ok") and "m-one" in (_sres.get("text") or "")
    and "m-two" not in (_sres.get("text") or ""), repr(_sres)[:300])
 
+print("=== 3. skill_tool.run: 模型可调的工具层 ===")
+# 这一层**不能用硬墙兜底**:H14/H5/P1-P2 都只在 run_shell_command 与文件工具里跑,
+# 工具路线是绕过它们的。所以授权、确认、审计必须由工具自己保证。
+try:
+    from wchat_py import skill_tool as ST  # noqa: E402
+except ImportError:
+    ST = None
+
+from wchat_py.skill import read_skill as _read_skill  # noqa: E402
+
+_r3 = os.path.join(W, "r_tool")
+mk_skill(os.path.join(_r3, "skills", "toolone"), "tool-one", "工具层技能")
+git_repo(_r3)
+_r3b = os.path.join(W, "r_tool_b")
+mk_skill(os.path.join(_r3b, "skills", "tooltwo"), "tool-two", "工具层技能二")
+git_repo(_r3b)
+
+_audit = os.path.join(W, "audit.log")
+_ENVKEYS = ("AUTO_MODE", "WCHAT_ALLOW_SKILL_INSTALL", "AUTO_AUDIT_LOG",
+            "AUTO_MAX_INSTALLS", "WCHAT_AUTO_ASSUME_YES")
+_keep = {k: os.environ.get(k) for k in _ENVKEYS}
+
+
+def _env(**kw):
+    for k, v in kw.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+
+def _audit_rows(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(x) for x in f if x.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def _run_tool(args):
+    if ST is None:
+        return "EXC ImportError: skill_tool 模块不存在"
+    try:
+        return ST.run(args) or ""
+    except Exception as _e:                      # noqa: BLE001
+        return "EXC %s: %s" % (type(_e).__name__, _e)
+
+
+try:
+    # 3.1 auto 档未点名 → 拒,且**不落盘**,且留审计
+    _env(AUTO_MODE="sandbox", WCHAT_ALLOW_SKILL_INSTALL=None, AUTO_AUDIT_LOG=_audit)
+    _o = _run_tool({"source": _r3, "dry_run": False})
+    ck("auto 档未点名 → 拒绝落盘", "未授权" in _o or "拒绝" in _o, _o[:220])
+    ck("被拒时目录没被创建", not os.path.exists(os.path.join(SKILLS, "tool-one")))
+    ck("被拒也留审计(verdict=auto_deny)",
+       any(r.get("kind") == "skill_install" and r.get("verdict") == "auto_deny"
+           for r in _audit_rows(_audit)), repr(_audit_rows(_audit))[:300])
+
+    # 3.2 auto 档点名同来源 → 装成,审计 auto_allow
+    _env(AUTO_MODE="sandbox", WCHAT_ALLOW_SKILL_INSTALL=_r3, AUTO_AUDIT_LOG=_audit)
+    _o = _run_tool({"source": _r3, "dry_run": False})
+    ck("auto 档点名同来源 → 装成", os.path.isfile(os.path.join(SKILLS, "tool-one", "SKILL.md")),
+       _o[:260])
+    ck("成功也留审计(verdict=auto_allow)",
+       any(r.get("kind") == "skill_install" and r.get("verdict") == "auto_allow"
+           for r in _audit_rows(_audit)))
+    ck("装完 read_skill 立刻能读(不等下次会话)",
+       _read_skill("tool-one", SKILLS, "30000", "1")["status"].startswith(" 已读取技能"))
+
+    # 3.3 点名了 A,却要装 B → 拒(名单不能顺带放行别的来源)
+    _env(AUTO_MODE="sandbox", WCHAT_ALLOW_SKILL_INSTALL=_r3, AUTO_AUDIT_LOG=_audit)
+    _o = _run_tool({"source": _r3b, "dry_run": False})
+    ck("点名 A 来源时装 B → 拒", not os.path.exists(os.path.join(SKILLS, "tool-two")), _o[:220])
+
+    # 3.4 通配 * 全开
+    _env(AUTO_MODE="sandbox", WCHAT_ALLOW_SKILL_INSTALL="*", AUTO_AUDIT_LOG=_audit)
+    _o = _run_tool({"source": _r3b, "dry_run": False})
+    ck("授权为 *(全开) → 任意来源可装",
+       os.path.isfile(os.path.join(SKILLS, "tool-two", "SKILL.md")), _o[:240])
+
+    # 3.5 非 auto + 非交互 → fail-closed(绝不因为没人回答就装进去)
+    # ⚠ 必须**显式模拟非 tty**:闸门可能在有终端的 shell 里跑(run_gates),那时
+    # `sys.stdin.isatty()` 为真 → 真的弹确认框等人输入 → 整道闸门挂死。
+    # (本闸门第一次接进 run_gates 时就是这么超时的。)
+    _env(AUTO_MODE=None, WCHAT_ALLOW_SKILL_INSTALL=None, AUTO_AUDIT_LOG=_audit)
+    _r3c = os.path.join(W, "r_tool_c")
+    mk_skill(os.path.join(_r3c, "skills", "toolthree"), "tool-three", "非交互探针")
+    git_repo(_r3c)
+
+    class _NotTty(io.StringIO):
+        def isatty(self):
+            return False
+
+    _orig_stdin = sys.stdin
+    sys.stdin = _NotTty()
+    try:
+        _o = _run_tool({"source": _r3c, "dry_run": False})
+    finally:
+        sys.stdin = _orig_stdin
+    ck("非交互(无 tty)未授权 → 拒,不落盘",
+       not os.path.exists(os.path.join(SKILLS, "tool-three")), _o[:220])
+    ck("非交互拒绝也留审计(verdict=no_tty 或 human_no)",
+       any(r.get("kind") == "skill_install"
+           and r.get("verdict") in ("no_tty", "human_no") for r in _audit_rows(_audit)),
+       repr(_audit_rows(_audit)[-3:])[:300])
+
+    # 3.6 默认 dry_run=true:模型不显式说 false 就绝不落盘
+    _env(AUTO_MODE="sandbox", WCHAT_ALLOW_SKILL_INSTALL="*", AUTO_AUDIT_LOG=_audit)
+    _r3d = os.path.join(W, "r_tool_d")
+    mk_skill(os.path.join(_r3d, "skills", "toolfour"), "tool-four", "默认预览探针")
+    git_repo(_r3d)
+    _o = _run_tool({"source": _r3d})
+    ck("不传 dry_run → 只预览,绝不落盘",
+       not os.path.exists(os.path.join(SKILLS, "tool-four")) and "来源" in _o, _o[:200])
+
+    # 3.7 已存在 → 拒,且不覆盖
+    _p1 = os.path.join(SKILLS, "tool-one", "SKILL.md")
+    _before = open(_p1, encoding="utf-8").read() if os.path.isfile(_p1) else ""
+    _o = _run_tool({"source": _r3, "dry_run": False})
+    ck("已存在 → 拒且内容一个字没变",
+       bool(_before) and open(_p1, encoding="utf-8").read() == _before, _o[:220])
+
+    # 3.8 被拒文案必须**堵住绕路**(否则模型转头去 shell 白烧两轮)
+    _env(AUTO_MODE="sandbox", WCHAT_ALLOW_SKILL_INSTALL=None, AUTO_AUDIT_LOG=_audit)
+    _o = _run_tool({"source": _r3, "dry_run": False})
+    ck("拒绝文案指出 --allow-skill-install 且明说别用 shell 绕",
+       "--allow-skill-install" in _o and "run_shell_command" in _o, _o[:400])
+
+    # 3.9 配额:超过 AUTO_MAX_INSTALLS 就拒
+    _env(AUTO_MODE="sandbox", WCHAT_ALLOW_SKILL_INSTALL="*", AUTO_AUDIT_LOG=_audit,
+         AUTO_MAX_INSTALLS="1")
+    ST.reset_quota() if hasattr(ST, "reset_quota") else None
+    _r3e = os.path.join(W, "r_tool_e")
+    mk_skill(os.path.join(_r3e, "skills", "toolfive"), "tool-five", "配额探针一")
+    git_repo(_r3e)
+    _r3f = os.path.join(W, "r_tool_f")
+    mk_skill(os.path.join(_r3f, "skills", "toolsix"), "tool-six", "配额探针二")
+    git_repo(_r3f)
+    _run_tool({"source": _r3e, "dry_run": False})
+    _o = _run_tool({"source": _r3f, "dry_run": False})
+    ck("配额用尽(上限 1,第二次)→ 拒",
+       not os.path.exists(os.path.join(SKILLS, "tool-six")), _o[:240])
+
+    # 3.10 落盘路径必须在自己家门口(逃逸防护,工具层再断言一次)
+    _env(AUTO_MODE="sandbox", WCHAT_ALLOW_SKILL_INSTALL="*", AUTO_AUDIT_LOG=_audit,
+         AUTO_MAX_INSTALLS="5")
+    _o = _run_tool({"source": _r3e, "dry_run": False})
+    _dest = os.path.realpath(os.path.join(SKILLS, "tool-five"))
+    ck("落盘落在 SKILLS 目录内", _dest.startswith(os.path.realpath(SKILLS) + os.sep), _dest)
+finally:
+    _env(**_keep)
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 shutil.rmtree(W, ignore_errors=True)
 shutil.rmtree(_d, ignore_errors=True)
