@@ -333,7 +333,7 @@ def _ask_human(title, text, ask, strict=True):
 
 def _confirm_and_record(text):
     """install/update 的确认回调。strict:装进来的是一段常驻上下文、模型**可能照着执行**的第三方文本。"""
-    return _ask_human("安装第三方技能(来源见上)", text, "是否安装")
+    return _ask_human("安装第三方技能(来源见上)", text, ask="是否安装")
 
 
 def _as_bool(v, default=True):
@@ -545,7 +545,7 @@ def _do_update(a):
             "继续更新会用来源里的版本覆盖它们;旧目录会另存为 .bak-%s-<时间戳> 备份,"
             "改过的内容不会凭空消失,但不会再是当前版本。"
             % (name, len(dirty), source, _which, name),
-            "是否覆盖")
+            ask="是否覆盖")
         if not ok:
             why = _REASON[0] or "human_no"
             _audit(why, action="update", source=source, skill=name, dirty=len(dirty))
@@ -601,7 +601,7 @@ def _do_remove(a):
             return _deny_text("remove", "非交互环境,没有人能确认")
         _REASON[0] = ""
         ok = _ask_human("删除技能", "即将把技能 %s 移进 .trash(不真删,可恢复)。"
-                        % name, "是否删除")
+                        % name, ask="是否删除")
         if not ok:
             _audit(_REASON[0] or "human_no", action="remove", skill=name)
             return "已取消删除 %s,未改动任何文件。" % name

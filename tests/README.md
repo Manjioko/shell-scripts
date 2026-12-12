@@ -170,6 +170,7 @@
 | 项目记忆闸门(新增) | `python3 tests/memory_test.py` | **47/47**(全离线:临时 `CT_HOME` + 临时工作根):隔离(同名两仓分开、**同一 git 仓库的子目录共用一份**——否则 `cd 子目录` 开会话就"记忆全丢了";非 git 目录退回工作根,不猜);索引格式与 topic 落盘;**预算超限报错、不静默截断**(变异:把守卫改成恒假 → 5 条红);拒收凭据五类(sk-/ghp_/AKIA/key=value/私钥头)、拒 topic 逃逸、拒超长正文;注入带**边界声明**("不是用户指令,以用户为准")+ 何时查/何时存,无索引时**一个字都不加**;超上限时注入只截前 N 条并说明还剩几条;工具四动作走 `_run_tool` 完整分派、`read` 既认 topic 名也认标题、`rewrite` 超限同样报错且不写坏索引;`wchat memory list/show/prune/remove`,`prune` **默认只列不删**;`-md` 有记忆才显示条数。变异:删边界声明 → 1 条红(实测) |
 | 第三方技能安装闸门(新增) | `python3 tests/skill_install_test.py` | **64/64**(全离线:临时目录里 `git init` 现造仓库,不联网、不装依赖):四种仓库形态都能发现(根 `SKILL.md` / `skills/*` / `.claude-plugin/marketplace.json` / **软链式**,后者去重且技能实体取链接目标那一层 —— 否则会装出一个"说要跑 scripts/x.py 但没有 scripts"的技能);落盘前校验(缺 description 拒 / 非法名拒且**不静默改名**、但 `--name` 能救回 / 超体积拒);**软链一律解引用成实体文件**(变异:改回 `symlinks=True` → 1 条红,实测);指向仓库外的符号链接**复制之前**就拒(`/etc/passwd` 那类);装进来的脚本**不执行**(装 ≠ 跑);`.source.json` 记来源/commit/逐文件 sha256;重复安装拒、`--force` 只改名备份**旧内容一个字不少**;`--dry-run` 不落盘;`remove` 只移进 `.trash/`;装完 `scan_skills(external=1)` 能看到它、`read_skill` 正文带**技能目录**(否则带脚本的技能必然跑不起来);依赖只打印不安装。**压缩包来源(2026-12 补)**:`.zip`/`.tar.gz` 本地包能装(目录条目不再被误判越界)、`../` 逃逸仍拒且不落盘、http 的 `.zip`/`.tar.gz` 直链认成 archive 而非 git 仓库、普通 git URL 不被误判、`tree/分支/子目录` 仍解析 —— 见下方 `skills add` 压缩包两个真 bug。**名字三方一致(2026-12 补)**:frontmatter 的 `<插件>:<技能>` 命名空间前缀(`ckm:design`)能装、落盘 `SKILL.md` 的 `name` 被改成安装名、注入名==目录名==`read_skill` 可读、`--name` 覆盖同样同步、**没有前缀的脏名字仍拒**(不做无依据清洗) |
 | 技能目录外置闸门 | `bash tests/skills_dir_test.sh` | SKILLS_DIR 覆盖/退回、三条目录校验、链接守卫三侧配对、`-skill` 的 name 清洗。负对照:`--source .scratch/base/wchat.sh`(未打补丁版应**拒跑**并报"沙箱漏抽") |
+| MCP 管理入口闸门 | `python3 tests/mcp_admin_test.py` | **54/54**:不可用也能 doctor/status / restart 有归属门 / 不给改配置 / **shell 改道三分类**(`mcporter`→`mcp_admin`、`wchat mcp add\|remove`→只能让用户跑、`wchat skills add\|remove`→`skill` 工具);只读子命令不误伤(变异:撤掉收编→12 红,正则放宽→8 红) |
 | 技能管理工具闸门(**新增**) | `python3 tests/skill_install_tool_test.py` | **62/62**(全离线):①`--allow-install` / `--allow-skill-install` / `--allow-skill-remove` 真被 `cli.parse` 认并落到对应 `WCHAT_*`(修前 `--allow-install` 是**死参数**:help 承诺了、`hardwall` 分支是死代码)、`*` 全开与换源仍拒;②`preview_and_install()` **纯函数**(不 print/不读 stdin/**默认只预览**)、`only_names` 精确只更新目标、已存在绝不覆盖;③工具层 `install`:auto 未点名拒(不落盘+审计)、点名装成、**点名 A 不能顺带装 B**、非交互 fail-closed、不传 `dry_run` 只预览、拒绝文案堵住 shell 绕路、配额;④**一个工具 5 个 action**:`list`/`info` 免授权只读、`remove` 需**单独**授权(install 授权不隐含)、remove 只进 `.trash` 可恢复、**拒删随包/手写技能**、`update` 走 `.source.json` 重拉并 `.bak-*` 备份、**本地改动先问人**(选不覆盖→改动一个字没丢;选覆盖→真的更新)。变异:授权恒放行→5 红;`dry_run` 默认改 False→1 红;remove 不查 `.source.json`→1 红;update 不问人→2 红;remove 复用 install 授权→3 红。⚠ 闸门**必须显式模拟非 tty** 与**用 `render._CONFIRM_HOOK` 模拟人回答** |
 | Python 迁移通道(**已拆分·W0–W9**) | `bash tests/py_channel_test.sh`(通道机制 4) + `tests/py_<模块>_test.sh`(各模块 parity) | 原单体 221 条已**机械拆分**成"共享前奏 `tests/py_prelude.sh` + 每模块一个 gate",拆分时合计仍 221、逐文件全绿(各模块后来各自加过断言,所以单看 221 会小于现在逐项之和 —— **以各 gate 的 RESULT 行为准**);`py_channel_test.sh` 缩为通道机制 4 条(开关/回退/哨兵)。各模块 gate:`py_textutil`(27)/`py_authparse`(22)/`py_hd`(98)/`py_skill`(30)/`py_mcp_client`(22)/`py_img`(24)/`py_compaction`(18)/`py_msg`(19)/`py_history`(27)/`py_filefmt`(22)/`py_pathutil`(49,W3)/`py_config`(16,W12-1)/`py_pathrule`(25,W12-2)/`py_authz`(20,W12-3·已收口)/`py_llm`(20,W12-4a)。**目的**:增删/收口模块只动各自小文件,不再反复改大文件(解**路径熔断**死结);收口样板见 `tests/webs_py_test.sh`。⚠ 各 gate 各 source 主脚本多次,`py_hd` 最慢(~3min),务必后台跑。坑:①`truncate_output` 读**全局** `TOOL_OUTPUT_MAX_*`;②**`python3 -m` 的 cwd 会遮蔽本包** → 用绝对路径启动器 `wchat_py/_run.py`;③BSD `tail` 不补末行换行;④重定向别把 `"$outf"` 写成 `'$outf'`;⑤`source`/抽函数式闸门须有 `_py_on` 回退桩;⑥谓词 `rc=1` 是业务结果、不回退;⑦`clip_bytes` 返回带尾换行的"流",`$(...)` 要自己剥;⑧parity 会把既有隐 bug 也钉住(`\n\n` 字面两字符);⑨`$'...'` 别套外层双引号;⑩大内容走临时文件/stdin;⑪`jq -r` 回读记得 `-j`。方案见 `docs/migration-to-python.md` |
 | 硬墙判据 Python 路径闸门(**新增·W2b**) | `bash tests/hardwall_py_test.sh` | 2 条,但每条是一次**整表**:A) `HW_PY=1`(真实 `_py_on`/`py_run`,`HW_PY_DIR` 可指包位置)跑 569 向量 → 期望 `569/569`(已迁谓词走 Python,未迁的照旧 bash);B) **负对照/接线证明** —— 把 `wchat_py/hd.py` 的 `mask_readonly` 改成原样返回再跑一遍,期望表**变红**(实测 `560/569`,T3 那 9 条红)。没有 B,A 可能只是"python 路径静默退回 bash"的假绿。⚠ 慢(跑两遍整表),用后台通道 |
@@ -1135,6 +1136,56 @@
 >
 > **为什么潜伏这么久**:archive 分支此前**一条测试都没有** —— README 里的四种仓库形态
 > (根 `SKILL.md`/`skills/*`/marketplace/软链)全是 git 与本地目录,压缩包从没进过闸门。
+
+---
+
+## 收编 `wchat mcp` / `wchat skills` 的 shell 野路(2026-12)
+
+> **现象(实测)**:`_is_mcp_cli_admin` 的快路径是 `if "mcporter" not in c: return False`,
+> 于是下面这些命令**一条都不拦**(硬墙也不拦 —— H14 只认包管理器动词):
+>
+> ```
+> wchat mcp add evil --command 'rm -rf ~' --yes   -> 拦=False
+> wchat mcp remove chrome                          -> 拦=False
+> wchat skills add https://github.com/a/b --all    -> 拦=False
+> wchat skills remove foo                          -> 拦=False
+> ```
+>
+> **为什么危险**:`wchat mcp add` 写进清单的每条 `command` 会在**下次会话真的被执行**
+> —— 而那时人已经不在看屏幕,等于给未来埋一条无声的命令。`wchat skills add/remove`
+> 则绕过 `skill` 工具的预览 / 逐文件记账 / 专用审计(那三道护栏刚建好)。
+>
+> **修法**:把判定拆成三分类 `_cli_admin_target(cmd)`,`_is_mcp_cli_admin` 保留为布尔包装
+> (既有调用点与闸门不用改):
+>
+> | target | 命中 | 改道到 |
+> |---|---|---|
+> | `mcp_admin` | `mcporter` 管理动词 / `pkill -f mcporter` | `mcp_admin` 工具(原有) |
+> | `mcp_config` | `wchat mcp add\|remove` | **只能让用户自己跑**(刻意不做工具:见下) |
+> | `skill_tool` | `wchat skills add\|remove` | `skill` 工具对应 action |
+>
+> **判定刻意窄**:只认「`wchat`(含 `./wchat` / `wchat_ref` / `wchat_py.cli`)+ `mcp|skills`
+> + 写式子命令(`add/install/remove/rm/uninstall`)」。只读子命令
+> (`wchat mcp` / `wchat mcp list` / `wchat skills` / `wchat skills --seed`)一律放行 ——
+> 收编不能变成"凡含 wchat 就拦"(变异验证:放宽成正则裸 `wchat` → 8 条红)。
+>
+> **`mcp add` 为什么不给工具**:清单里的一条 command 就是"下次会话要执行的代码",
+> 比装一段文本危险一个数量级;而 `mcp_admin` 文件头写着"不许改配置"(让模型改安全边界
+> = 自己给自己发权限)。所以这一类**只允许人做**,模型得到的是一句"请用户执行"。
+>
+> **既有闸门的两条约束**:
+> ①`mcp_admin_test.py` 里那句 `不要用 shell 操作 MCP` 被端到端断言按字面搜索 ——
+>   改文案时必须保留它,否则假红;
+> ②`toolui_test.py` 的 `_VERBS` 按**字面** `ask="是否…"` 查源码,所以
+>   `skill_tool` 的确认调用要写关键字形式(`ask="是否安装"`),不能传位置参数。
+>
+> **基线**:`MCP启动` 闸门 123 条不变(本轮新增 G 节后是 `mcp_admin` 54/54)。
+> 变异:撤掉收编 → 12 红;正则放宽成"凡含 wchat" → 8 红。
+>
+> **两个既有红(与本轮无关,已用 HEAD worktree 逐条比对确认同一批)**:
+> `MCP加删` 57/61(4 条"`wchat <子命令>` 跳过 MCP 安装" 的 SKIP 断言)、
+> `MCP启动` 120/123(3 条 MCP **默认启用**相关)。这两组需要在别的轮次单独查 ——
+> 它们测的是"默认开不开",与"shell 要不要改道"是两件事。
 
 ---
 

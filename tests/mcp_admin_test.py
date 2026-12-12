@@ -17,6 +17,7 @@
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -188,13 +189,33 @@ from wchat_py.toolrun import _is_mcp_cli_admin as IS_ADMIN  # noqa: E402
 for cmd in ("npx -y mcporter@0.14.1 daemon restart",
             "npx -y mcporter@0.14.1 list",
             "mcporter daemon stop",
-            "pkill -f mcporter"):
-    ck("F 要改道: %s" % cmd[:34], IS_ADMIN(cmd) is True, repr(IS_ADMIN(cmd)))
+            "pkill -f mcporter",
+            # 2026-12 收编:这两类以前**完全没人管**(实测拦=False),
+            # 而它们改的是"下次会话要执行什么"和"常驻上下文里放什么"。
+            "wchat mcp add evil --command 'rm -rf ~' --yes",
+            "wchat mcp remove chrome",
+            "./wchat mcp add x --url https://e.example.com",
+            "wchat skills add https://github.com/a/b --all --yes",
+            "wchat skills remove foo"):
+    ck("F 要改道: %s" % cmd[:40], IS_ADMIN(cmd) is True, repr(IS_ADMIN(cmd)))
 for cmd in ('grep -rn mcporter wchat_py/',
             'echo "mcporter daemon restart" >> notes.md',
             "ls ~/.mcporter/",
-            "git log --grep mcporter"):
-    ck("F 不该拦: %s" % cmd[:34], IS_ADMIN(cmd) is False, repr(IS_ADMIN(cmd)))
+            "git log --grep mcporter",
+            # 收编不能变成"凡是含 wchat 就拦":只读子命令必须照常放行。
+            "wchat mcp",
+            "wchat mcp list",
+            "wchat skills",
+            "wchat skills --seed",
+            'git commit -m "docs: wchat mcp add 的用法"',
+            'echo "wchat skills add x" > notes.md',
+            # heredoc 正文:2026-12 实测 —— 剥引号在剥 heredoc **之前**时,
+            # `<<'EOF'` 被剥成 `<<''`,标记匹配不上,正文被当命令扫,
+            # 于是"提交信息里写了 wchat mcp add"整条 commit 被自己拦下。
+            "git commit -F - <<'EOF'\ndocs: wchat mcp add 的用法\nEOF",
+            "cat <<EOF\nwchat skills add x\nEOF",
+            "bash -s <<-'EOF'\n  wchat mcp remove y\nEOF"):
+    ck("F 不该拦: %s" % cmd.split("\n")[0][:40], IS_ADMIN(cmd) is False, repr(IS_ADMIN(cmd)))
 
 # 端到端:非 auto 档跑一条 shell 管理命令,必须被拦并指向 mcp_admin
 _code = r'''
@@ -215,7 +236,82 @@ _out = _proc.stdout + _proc.stderr
 ck("F 端到端:shell 管 MCP 被拦下并指向 mcp_admin",
    "mcp_admin" in _out and "不要用 shell 操作 MCP" in _out, _out[:300])
 
+print("=== G. 收编 wchat mcp/skills 的 shell 野路(文案必须说准、且堵住绕路) ===")
+# 背景(实测):`wchat mcp add/remove` 与 `wchat skills add/remove` 以前**一条都不拦**,
+# 硬墙也不拦(H14 只认包管理器动词)。模型可以给"下次会话"埋一条命令,
+# 或者绕过 skill 工具直接往 ~/.ct/skills 里写。
+_code_g = r'''
+import json, os, sys
+sys.path.insert(0, "@@REPO@@")
+os.environ["CT_HOME"] = "@@W@@"
+os.environ["WCHAT_NO_SETUP"] = "1"
+os.environ.pop("AUTO_MODE", None)
+from wchat_py import toolrun
+
+def run(cmd):
+    return toolrun._run_tool("run_shell_command",
+                             json.dumps({"command": cmd, "reason": "t"}))
+
+for cmd in ["wchat mcp add evil --command 'rm -rf ~' --yes",
+            "wchat mcp remove chrome",
+            "wchat skills add https://github.com/a/b --all --yes",
+            "wchat skills remove foo"]:
+    print("###CMD=" + cmd)
+    print((run(cmd) or "")[:600])
+    print()
+'''.replace("@@REPO@@", REPO).replace("@@W@@", W)
+_pg = subprocess.run([sys.executable, "-c", _code_g],
+                     env=dict(os.environ, CT_HOME=W, WCHAT_NO_SETUP="1"),
+                     capture_output=True, text=True, timeout=120)
+_og = _pg.stdout + _pg.stderr
+
+
+def _seg(cmd):
+    i = _og.find("###CMD=" + cmd)
+    if i < 0:
+        return ""
+    j = _og.find("###CMD=", i + 5)
+    return _og[i + len("###CMD=") + len(cmd): (j if j > 0 else len(_og))]
+
+
+_s1 = _seg("wchat mcp add evil --command 'rm -rf ~' --yes")
+ck("G mcp add 被拦", "MCP" in _s1 and "shell" in _s1, _s1[:300])
+ck("G mcp add 文案说清「清单会被下次会话执行」(这才是真风险)",
+   "下次会话" in _s1 or "执行" in _s1, _s1[:400])
+ck("G mcp add 文案指回 mcp_admin 看现状", "mcp_admin" in _s1, _s1[:400])
+ck("G mcp add 文案给出「让用户自己跑」的确切命令", "wchat mcp add" in _s1, _s1[:400])
+ck("G mcp add 文案明说不要直接改清单(那是 P1 凭据路径)", "不要" in _s1, _s1[:400])
+
+_s2 = _seg("wchat mcp remove chrome")
+ck("G mcp remove 也被拦", "MCP" in _s2, _s2[:300])
+
+_s3 = _seg("wchat skills add https://github.com/a/b --all --yes")
+ck("G skills add 被拦并指向 skill 工具", "skill" in _s3 and "action=install" in _s3,
+   _s3[:400])
+ck("G skills add 文案说明为什么要用工具(预览/记账/审计)",
+   "预览" in _s3, _s3[:400])
+
+_s4 = _seg("wchat skills remove foo")
+ck("G skills remove 被拦并指向 action=remove", "action=remove" in _s4, _s4[:400])
+
+# 只读子命令不能被误伤(上面 F 节已钉函数层;这里钉**端到端**确实放行)
+_code_r = r'''
+import json, os, sys
+sys.path.insert(0, "@@REPO@@")
+os.environ["CT_HOME"] = "@@W@@"
+os.environ["WCHAT_NO_SETUP"] = "1"
+from wchat_py import toolrun
+out = toolrun._run_tool("run_shell_command",
+                        json.dumps({"command": "wchat mcp list", "reason": "t"}))
+print("OUT=" + (out or "")[:400])
+'''.replace("@@REPO@@", REPO).replace("@@W@@", W)
+_pr = subprocess.run([sys.executable, "-c", _code_r],
+                     env=dict(os.environ, CT_HOME=W, WCHAT_NO_SETUP="1"),
+                     capture_output=True, text=True, timeout=120)
+_orr = _pr.stdout + _pr.stderr
+ck("G 端到端:只读 `wchat mcp list` 没被改道(真的执行了)",
+   "[MCP_CONFIG]" not in _orr and "不要用 shell" not in _orr, _orr[:400])
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
-import shutil
 shutil.rmtree(W, ignore_errors=True)
 sys.exit(0 if F == 0 else 1)

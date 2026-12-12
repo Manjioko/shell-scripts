@@ -39,6 +39,7 @@ from wchat_py.runtime import _trunc_int
 #   ② 模型 `daemon stop/restart` 会把**全机共享**的 daemon 停掉,打断别家程序。
 # 它属于**产品引导**(不是硬墙红线),所以落在审批层而不是 hardwall。
 _MCP_CLI_ADMIN_RE = None
+_CLI_ADMIN_RE = None
 
 
 def _mcp_cli_admin_re():
@@ -58,27 +59,134 @@ def _mcp_cli_admin_re():
     return _MCP_CLI_ADMIN_RE
 
 
-def _is_mcp_cli_admin(cmd):
-    """这条 shell 命令是不是在"用命令行管理 MCP"?是则返回 True(调用方改道到 mcp_admin)。"""
+def _cli_admin_re():
+    """`wchat` 自己的**写式子命令**(2026-12 收编)。
+
+    为什么必须收:`wchat mcp add/remove` 与 `wchat skills add/remove` 以前
+    **一条都不拦**(`_is_mcp_cli_admin` 的快路径是 `if "mcporter" not in c: return False`,
+    而这两条命令里根本没有 mcporter 这个词),硬墙也不拦(H14 只认包管理器动词)。
+    实测后果:
+      · `wchat mcp add x --command '…'` 写进清单的 command **会在下次会话真的被执行**,
+        而那时人已经不在看屏幕了 —— 等于给未来埋一条无声的命令;
+      · `wchat skills add/remove` 会绕过 `skill` 工具的预览 / 逐文件记账 / 专用审计
+        (那正是我们刚建起来的三道护栏)。
+
+    匹配刻意**窄**:只认"`wchat`(或 `./wchat` / `wchat_ref` / `wchat_py.cli`)
+    + mcp|skills + 写式子命令"。只读子命令(`wchat mcp` / `wchat mcp list` /
+    `wchat skills` / `wchat skills --seed`)一律放行 —— 收编不能变成"凡含 wchat 就拦"。
+    """
+    global _CLI_ADMIN_RE
+    if _CLI_ADMIN_RE is None:
+        import re as _re
+        _wchat = r"(?:\bwchat(?:\.sh|_ref)?\b|wchat_py[./]cli\.py|\bcli\.py\b)"
+        _sub = r"(?:mcp|skills)"
+        _mut = r"(?:add|install|remove|rm|uninstall)"
+        _CLI_ADMIN_RE = _re.compile(
+            _wchat + r"[^\n|;&]*?\b" + _sub + r"\b[^\n|;&]*?\b" + _mut + r"\b")
+    return _CLI_ADMIN_RE
+
+
+def _cli_admin_target(cmd):
+    """这条 shell 命令在**绕过正规入口**做危险动作吗?返回 target 或空串。
+
+    target:
+      · `mcp_admin` —— 在用 shell 管 MCP 运行时(daemon/list/status/pkill)。
+        有正规入口 `mcp_admin`,文案指过去。
+      · `mcp_config` —— 在改 MCP **清单**(`wchat mcp add/remove`)。
+        **没有**正规工具(刻意不做:清单里的一条 command 会在下次会话被执行),
+        只能让用户自己跑。
+      · `skill_tool` —— 在用 shell 管技能(`wchat skills add/remove`)。
+        有正规入口 `skill` 工具(带预览/记账/审计)。
+    """
     try:
         c = cmd or ""
-        if "mcporter" not in c:
-            return False          # 快路径:绝大多数命令直接过
-        # 先把引号/heredoc 里的**文字内容**剥掉:`echo "mcporter daemon restart" > x.md`
-        # 只是写文档,不是在操作 MCP(实测误判过一次)。
-        # 剥法保守:只去掉成对引号包裹的整段,剥坏了大不了漏判(下面 fail-open)。
+        # 快路径:两个关键词都不在,直接放行(绝大多数命令)。
+        if "mcporter" not in c and "mcp" not in c and "skill" not in c:
+            return ""
+        # 先把 heredoc 的**正文**整段剥掉,再剥引号 —— **顺序不能反**。
+        # 反了会踩这个坑(2026-12 实测):`<<'EOF'` 先被引号规则剥成 `<<''`,
+        # 于是 heredoc 正则里的 `\w+` 匹配不到标记,正文被当成命令扫。
+        # 真实后果:`git commit -F - <<'EOF'` 的提交信息里写了 "wchat mcp add",
+        # 整条 commit 就被自己拦下了(本轮改动当场撞上)。
         import re as _re
-        stripped = _re.sub(r'"[^"\n]*"', '""', c)
+        stripped = _re.sub(r"<<-?[ \t]*['\"]?(\w+)['\"]?[^\n]*\n.*?\n[ \t]*\1[ \t]*(?:\n|$)",
+                           "\n", c, flags=_re.S)
+        # 再剥**成对引号**包裹的整段:`echo "mcporter daemon restart" > x.md` 只是写文档,
+        # 不是在操作。剥法保守:剥坏了大不了漏判(下面 fail-open)。
+        stripped = _re.sub(r'"[^"\n]*"', '""', stripped)
         stripped = _re.sub(r"'[^'\n]*'", "''", stripped)
-        # heredoc 正文(`<<'EOF' … EOF`)整段跳过
-        stripped = _re.sub(r"<<-?\s*['\"]?\w+['\"]?.*", "", stripped, flags=_re.S)
-        if "mcporter" not in stripped:
-            return False
-        return bool(_mcp_cli_admin_re().search(stripped))
+
+        if "wchat" in stripped or "cli.py" in stripped:
+            m = _cli_admin_re().search(stripped)
+            if m:
+                head = m.group(0)
+                return "skill_tool" if "skill" in head else "mcp_config"
+        if "mcporter" in stripped and _mcp_cli_admin_re().search(stripped):
+            return "mcp_admin"
+        return ""
     except Exception:
         # 判定本身出错时**放行**(fail-open):这条是产品引导不是红线,
         # 判不出来就当没命中,别把正常命令卡死。
-        return False
+        return ""
+
+
+def _is_mcp_cli_admin(cmd):
+    """这条 shell 命令是不是在"用命令行绕过正规入口管理 MCP/技能"?是则 True。
+
+    保留这个布尔入口:调用点与既有闸门都按"要不要改道"来问,不需要知道是哪一类。
+    要分类文案用 `_cli_admin_target()`。
+    """
+    return bool(_cli_admin_target(cmd))
+
+
+def _cli_redirect_text(target, auto=False):
+    """把"绕过正规入口"的命令改道。三种目标各自的理由**不一样**,不能说串。
+
+    文案要求(每条都对应一次实测踩坑):
+      · 说清**真风险**,而不是"不许用 shell"这种空话;
+      · 给出**具体可执行的替代动作**(否则模型会换个写法再试,白烧两轮);
+      · mcp_config 那条必须说明"清单会被下次会话执行" —— 这是它比技能更危险的原因;
+      · 保留 `不要用 shell 操作 MCP` 这句(既有闸门与用户都按它搜索)。
+    """
+    if target == "mcp_config":
+        # 改清单:**没有**正规工具(刻意不做,理由见下),只能让用户自己跑。
+        body = ("不要用 shell 改 MCP 清单(MCP_CONFIG)。清单只能由**用户**改。\n"
+                "  · 让用户自己执行: wchat mcp add <名字> --command … / wchat mcp remove <名字>\n"
+                "  · 想先看清现状: mcp_admin action=status(清单路径/已声明 server)"
+                "/ action=doctor(两份清单/imports 收口/连接数)\n"
+                "为什么不让你改:清单里的每条 `command` 会在**下次会话真的被执行** ——"
+                "而那时候人已经不在看屏幕了。这等于给未来埋一条无声的命令,"
+                "风险比装一段文本高一个数量级。\n"
+                "也不要直接写 ~/.ct/mcporter.json:那是凭据级路径(P1),会被硬墙拦,"
+                "而且改坏了下次启动就起不来。")
+    elif target == "skill_tool":
+        body = ("不要用 shell 管技能(SKILL_CLI)。技能的安装/更新/删除**只有一个正规入口**:"
+                "`skill` 工具。\n"
+                "  · 装: skill action=install(默认只**预览**,用户同意后再传 dry_run=false)\n"
+                "  · 更新: skill action=update(本地有改动会先问人)\n"
+                "  · 删: skill action=remove(需单独授权;移进 .trash,不真删)\n"
+                "  · 看现状: skill action=list / info\n"
+                "为什么:shell 那条路没有**预览**(人看不到来源/文件数/体积/依赖)、"
+                "没有逐文件 sha256 记账(以后判断不了有没有被本地改过)、"
+                "也没有专用审计。而且 `wchat skills add` 会直接落盘,"
+                "在 auto 档等于无人确认就装了。")
+    else:
+        body = ("不要用 shell 操作 MCP。MCP 的状态/诊断/启停**只有一个正规入口**:"
+                "`mcp_admin` 工具。\n"
+                "  · 想知道哪里坏了 → mcp_admin action=doctor\n"
+                "  · 想看当前 server 与健康 → mcp_admin action=status\n"
+                "  · 连不上想重连 → mcp_admin action=retry\n"
+                "  · 怀疑 daemon 卡住 → mcp_admin action=restart_daemon"
+                "(它会先检查这个 daemon 是不是本会话的,不是就拒绝)\n"
+                "原因:mcporter 自己会去读 `~/.mcporter/mcporter.json` 那份**过期副本**"
+                "(里面没有 wechat-devtools),照着它排查会得出错误结论;"
+                "而且 daemon 是全机共享的,贸然 stop/restart 会打断别的程序。")
+    if auto:
+        # auto 档把首句换成短标签,便于模型一眼看出"这条路被挡了"。
+        _tag = {"mcp_config": "[MCP_CONFIG]", "skill_tool": "[SKILL_CLI]"}.get(
+            target, "[MCP_ADMIN]")
+        return _tag + " " + body
+    return body
 
 
 def _seam():
@@ -1053,38 +1161,32 @@ def _run_tool(name, args_json):
             # 人工批过的命令同样要把外部路径落账,否则随后对同一目录的读还要再问
             _note_path_grants(cmd, "rw")
 
-        # ── MCP 走工具,不走 shell(产品引导,不是硬墙红线)──────────────
+        # ── 绕过正规入口的命令改道(产品引导,不是硬墙红线)──────────────
         # 为什么放在硬墙**之后**、审批/auto 裁决**之前**:
         #   · 硬墙是"代码级红线"(如 pkill 主进程),该拦的仍由它拦;
-        #   · 这条是**产品引导**:MCP 的状态/启停已经有正规入口 mcp_admin,
-        #     让模型用 shell 去跑 `npx mcporter` / `pkill` 只会出两类事故(都是实测):
-        #       ① 它读 `~/.mcporter` 那份过期副本 → 误诊成"server 启动失败被过滤";
-        #       ② 它 `daemon stop` 会把全机共享的 daemon 停掉,打断别家程序。
+        #   · 这条是**产品引导**:这一类动作已经有正规入口,让模型用 shell 跑
+        #     只会出事故(每一条都是实测):
+        #       ① `npx mcporter list` 读 `~/.mcporter` 过期副本 → 误诊成"server 被过滤";
+        #       ② `mcporter daemon stop` 把全机共享 daemon 停掉,打断别家程序;
+        #       ③ `wchat mcp add x --command …` 写进清单的 command **下次会话真的执行**
+        #          (2026-12 收编前**完全没人拦**);
+        #       ④ `wchat skills add/remove` 绕过 skill 工具的预览/记账/审计(同上)。
         #   · 放在审批之前,是为了**不去花一次审批模型调用**(那也算钱),
         #     而且理由在本地就能说准。
-        # 判定故意**窄**:只认"MCP 管理动词",不拦业务命令(如跑测试时 grep 到 mcporter 字样)。
-        if not _auto and _is_mcp_cli_admin(cmd):
+        # 判定故意**窄**:只认"写式管理子命令",只读的照常放行。
+        _target = _cli_admin_target(cmd)
+        if _target and not _auto:
             _audit.record(os.environ.get("AUTO_AUDIT_LOG", ""), "shell",
-                          rule="MCP_ADMIN", verdict="human_no", cmd=cmd)
-            return ("不要用 shell 操作 MCP。MCP 的状态/诊断/启停**只有一个正规入口**:"
-                    "`mcp_admin` 工具。\n"
-                    "  · 想知道哪里坏了 → mcp_admin action=doctor\n"
-                    "  · 想看当前 server 与健康 → mcp_admin action=status\n"
-                    "  · 连不上想重连 → mcp_admin action=retry\n"
-                    "  · 怀疑 daemon 卡住 → mcp_admin action=restart_daemon"
-                    "(它会先检查这个 daemon 是不是本会话的,不是就拒绝)\n"
-                    "原因:mcporter 自己会去读 `~/.mcporter/mcporter.json` 那份**过期副本**"
-                    "(里面没有 wechat-devtools),照着它排查会得出错误结论;"
-                    "而且 daemon 是全机共享的,贸然 stop/restart 会打断别的程序。")
-        if _is_mcp_cli_admin(cmd):
+                          rule=("SKILL_CLI" if _target == "skill_tool" else "MCP_ADMIN"),
+                          verdict="human_no", cmd=cmd)
+            return _cli_redirect_text(_target)
+        if _target:
             # auto/无人值守档:同样改道。这里不弹确认(无人值守没人回答),
             # 直接给模型一句可执行的替代动作,让它自己换路。
             _audit.record(os.environ.get("AUTO_AUDIT_LOG", ""), "shell",
-                          rule="MCP_ADMIN", verdict="auto_deny", cmd=cmd)
-            return ("[MCP_ADMIN] 不要用 shell 操作 MCP:请改用 mcp_admin 工具"
-                    "(action=doctor 看根因 / status 看现状 / retry 重连 / "
-                    "restart_daemon 重启,后者会检查归属)。"
-                    "用 shell 会读到过期的 ~/.mcporter 副本,导致误诊。")
+                          rule=("SKILL_CLI" if _target == "skill_tool" else "MCP_ADMIN"),
+                          verdict="auto_deny", cmd=cmd)
+            return _cli_redirect_text(_target, auto=True)
         if _auto:
             from wchat_py.render import STATUS_PREFIX as _SP
             _av, _ars = _seam()._auth_think(cmd)
