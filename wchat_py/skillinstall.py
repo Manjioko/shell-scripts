@@ -925,16 +925,19 @@ def _match_skills(tokens, cands, root):
     return out
 
 
-def _install_many(chosen, spec, commit, root, excludes, force, dry, yes):
-    """多技能:逐个校验 → 汇总预览 → 确认一次 → 逐个落盘(单个失败不影响其余)。
+def _collect_valid(chosen, root, excludes=(), name_override=""):
+    """逐个校验 + 同批重名去重。返回 (valid, failed),**不抛**(由调用方决定怎么报)。
 
-    返回 ("many", "", None) 表示流程走完;取消 / 全不合格时返回 (None, "", None)。
+    valid = [(label, cand, info)], failed = [(label, 原因)]。
+    抽出来的理由:CLI(`_install_many`)与工具层(`preview_and_install`)必须用**同一份**
+    校验口径 —— 两处各写一遍,迟早一边放过一边拒绝。
     """
     valid, failed = [], []
     for c in chosen:
         label = _skill_label(c[0], root)
         try:
-            info = inspect_skill(c[0], root, excludes=excludes)
+            info = inspect_skill(c[0], root, excludes=excludes,
+                                 name_override=name_override)
         except SkillError as e:
             failed.append((label, str(e)))
             continue
@@ -950,22 +953,25 @@ def _install_many(chosen, spec, commit, root, excludes, force, dry, yes):
             continue
         used[nm] = label
         dedup.append((label, c, info))
-    valid = dedup
+    return dedup, failed
 
-    if not valid:
-        raise SkillError("选中的技能全部未通过校验:\n%s"
-                         % "\n".join("    %s:%s" % (l, m) for l, m in failed))
 
+def _format_many(valid, failed, spec, commit):
+    """多技能预览文本(纯函数,返回 str)。**逐字**对齐旧 `_install_many` 的打印内容。
+
+    纯函数是硬要求:工具层要把这段文本作为返回值交给模型,不能写 stdout
+    (TUI 里直接打会与界面抢屏,而且内容进不了 tool 消息)。
+    """
     try:
         mi = int(os.environ.get("SKILL_MAX_INJECT", "15"))
     except (TypeError, ValueError):
         mi = 15
     tot_files = sum(i["count"] for _, _, i in valid)
     tot_bytes = sum(i["bytes"] for _, _, i in valid)
-    sys.stdout.write("\n来源: %s  %s\n本次安装 %d 个技能(共 %d 文件 / %.1f MB):\n"
-                     % (spec["url"] + ("#" + spec["ref"] if spec.get("ref") else ""),
-                        ("· commit " + commit) if commit else "",
-                        len(valid), tot_files, tot_bytes / 1048576.0))
+    out = ["\n来源: %s  %s\n本次安装 %d 个技能(共 %d 文件 / %.1f MB):"
+           % (spec["url"] + ("#" + spec["ref"] if spec.get("ref") else ""),
+              ("· commit " + commit) if commit else "",
+              len(valid), tot_files, tot_bytes / 1048576.0)]
     deps_all, trunc = set(), 0
     for label, _c, info in valid:
         line = "  · %-44s %4d 文件 / %5.1f MB" % (
@@ -975,30 +981,27 @@ def _install_many(chosen, spec, commit, root, excludes, force, dry, yes):
             deps_all.update(info["deps"])
         if info["desc_truncated"]:
             trunc += 1
-        sys.stdout.write(line + "\n")
+        out.append(line)
     for label, msg in failed:
-        sys.stdout.write("  ✗ %-44s 跳过:%s\n" % (label, msg))
+        out.append("  ✗ %-44s 跳过:%s" % (label, msg))
     if trunc:
-        sys.stdout.write("⚠ %d 个技能的 description 超过单条上限,注入时会保留头尾、截掉中间\n"
-                         % trunc)
+        out.append("⚠ %d 个技能的 description 超过单条上限,注入时会保留头尾、截掉中间"
+                   % trunc)
     if deps_all:
-        sys.stdout.write("⚠ 检测到依赖: %s —— 不会自动安装,装完请自己跑一次\n"
-                         % ", ".join(sorted(deps_all)))
+        out.append("⚠ 检测到依赖: %s —— 不会自动安装,装完请自己跑一次"
+                   % ", ".join(sorted(deps_all)))
     if len(valid) > mi:
         # 关键诚实点:装进去 ≠ 生效。scan_skills 只注入最新 max_inject 个。
-        sys.stdout.write(
+        out.append(
             "⚠ 你选了 %d 个,但启动时只注入最新 %d 个(SKILL_MAX_INJECT=%d),"
             "其余不会出现在可用技能列表,模型也就用不到。\n"
-            "   要全部生效:export SKILL_MAX_INJECT=%d(会增加系统提示体积/成本)\n"
+            "   要全部生效:export SKILL_MAX_INJECT=%d(会增加系统提示体积/成本)"
             % (len(valid), mi, mi, len(valid)))
+    return "\n".join(out) + "\n"
 
-    if dry:
-        return "many", "", None
-    if not yes:
-        if not _ask("安装这 %d 个技能?" % len(valid)):
-            sys.stdout.write("已取消,未改动任何文件\n")
-            return None, "", None
 
+def _install_valid(valid, spec, commit, force=False):
+    """逐个落盘(单个失败不影响其余)。返回 (ok, bad);ok=[(label,dest,backup)]。"""
     ok, bad = [], []
     for label, _c, info in valid:
         try:
@@ -1006,17 +1009,129 @@ def _install_many(chosen, spec, commit, root, excludes, force, dry, yes):
             ok.append((label, dest, backup))
         except SkillError as e:
             bad.append((label, str(e)))
-        except Exception as e:
+        except Exception as e:                  # noqa: BLE001
             bad.append((label, "%s: %s" % (type(e).__name__, e)))
-    sys.stdout.write("\n✅ 已安装 %d 个:\n" % len(ok))
+    return ok, bad
+
+
+def _format_installed(ok, bad):
+    """落盘结果文本(纯函数,返回 str)。逐字对齐旧 `_install_many` 的打印内容。"""
+    out = ["\n✅ 已安装 %d 个:" % len(ok)]
     for label, dest, backup in ok:
-        sys.stdout.write("  · %s -> %s%s\n"
-                         % (label, dest, ("(旧版已备份 %s)" % backup) if backup else ""))
+        out.append("  · %s -> %s%s"
+                   % (label, dest, ("(旧版已备份 %s)" % backup) if backup else ""))
     if bad:
-        sys.stdout.write("⚠ 跳过 %d 个:\n" % len(bad))
+        out.append("⚠ 跳过 %d 个:" % len(bad))
         for label, msg in bad:
-            sys.stdout.write("  · %s:%s\n" % (label, msg))
+            out.append("  · %s:%s" % (label, msg))
+    return "\n".join(out) + "\n"
+
+
+def preview_and_install(source, skills=None, name_override="", dry_run=True,
+                        force=False, excludes=(), confirm=None):
+    """**工具层与 CLI 共用的纯函数安装入口。**
+
+    返回 dict(任何业务失败都走返回值,不抛、不 print、不读 stdin):
+      {ok, stage, text, spec, commit, installed:[(label,dest,backup)], bad:[...]}
+
+    `stage`:
+      · `preview`   —— dry_run=true,没落盘;
+      · `installed` —— 已落盘(`ok` = 全部成功且无跳过);
+      · `rejected`  —— `confirm(text)` 返回假(人拒了 / 非交互);
+      · `failed`    —— 来源解析、发现、校验任一环节没过(`text` 是给人看的原因)。
+
+    确认策略**由调用方决定**:CLI 传自己的 `_ask`(逐字 yes),工具层传它自己的授权判定。
+    这里只保证"先预览、后落盘"的顺序,不决定谁有权批。
+    """
+    tmpdir = tempfile.mkdtemp(prefix="wchat_skill_pv_")
+    base = {"ok": False, "stage": "failed", "text": "", "spec": None, "commit": "",
+            "installed": [], "bad": []}
+    try:
+        try:
+            spec = parse_source(source)
+            root, meta = fetch_source(spec, tmpdir)
+            commit = meta.get("commit", "")
+            if spec.get("subdir"):
+                root = os.path.realpath(os.path.join(root, spec["subdir"]))
+                if not os.path.isdir(root):
+                    raise SkillError("仓库里没有子目录 %r" % spec["subdir"])
+            cands = discover(root)
+            if not cands:
+                raise SkillError(
+                    "在这个来源里没找到技能。找过这些位置:"
+                    ".claude-plugin/marketplace.json 指向的目录、skills/*/SKILL.md、"
+                    ".claude/skills/*/SKILL.md、根 SKILL.md。")
+            if skills:
+                chosen = _match_skills(list(skills), cands, root)
+            elif len(cands) == 1:
+                chosen = list(cands)
+            else:
+                bycat = {}
+                for c in cands:
+                    cat = _skill_label(c[0], root).rpartition("/")[0] or "(根目录)"
+                    bycat[cat] = bycat.get(cat, 0) + 1
+                raise SkillError(
+                    "这个来源里有 %d 个技能(%s),装哪些请用 skills 明确指定(不猜):\n%s"
+                    % (len(cands), ", ".join("%s %d 个" % (k, bycat[k]) for k in bycat),
+                       "\n".join("    " + _skill_label(c[0], root) for c in cands[:20])))
+        except SkillError as e:
+            base["text"] = str(e)
+            return base
+
+        if len(chosen) > 1 and name_override:
+            base["text"] = "--name 只能用于单个技能;要装多个请去掉 name"
+            return base
+
+        valid, failed = _collect_valid(chosen, root, excludes, name_override)
+        base.update({"spec": spec, "commit": commit})
+        if len(chosen) == 1 and valid:
+            text = plan(spec, valid[0][2], commit)
+        else:
+            text = _format_many(valid, failed, spec, commit)
+        if not valid:
+            base["text"] = text or ("选中的技能全部未通过校验:\n%s"
+                                    % "\n".join("    %s:%s" % (l, m) for l, m in failed))
+            base["bad"] = failed
+            return base
+
+        if dry_run:
+            base.update({"ok": True, "stage": "preview", "text": text})
+            return base
+        if confirm is not None and not confirm(text):
+            base.update({"stage": "rejected", "text": text + "\n已取消,未改动任何文件"})
+            return base
+
+        ok, bad = _install_valid(valid, spec, commit, force=force)
+        base.update({"stage": "installed", "installed": ok, "bad": bad,
+                     "ok": bool(ok) and not bad,
+                     "text": text + "\n" + _format_installed(ok, bad)})
+        return base
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _install_many(chosen, spec, commit, root, excludes, force, dry, yes):
+    """多技能:逐个校验 → 汇总预览 → 确认一次 → 逐个落盘(单个失败不影响其余)。
+
+    返回 ("many", "", None) 表示流程走完;取消 / 全不合格时返回 (None, "", None)。
+    """
+    valid, failed = _collect_valid(chosen, root, excludes)
+    if not valid:
+        raise SkillError("选中的技能全部未通过校验:\n%s"
+                         % "\n".join("    %s:%s" % (l, m) for l, m in failed))
+
+    sys.stdout.write(_format_many(valid, failed, spec, commit))
+    if dry:
+        return "many", "", None
+    if not yes:
+        if not _ask("安装这 %d 个技能?" % len(valid)):
+            sys.stdout.write("已取消,未改动任何文件\n")
+            return None, "", None
+
+    ok, bad = _install_valid(valid, spec, commit, force=force)
+    sys.stdout.write(_format_installed(ok, bad))
     return "many", "", None
+
 
 
 def cmd_add(argv):

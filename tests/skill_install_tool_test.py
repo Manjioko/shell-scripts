@@ -142,6 +142,76 @@ finally:
     else:
         os.environ["WCHAT_INSTALL_ALLOW"] = _old
 
+print("=== 2. preview_and_install: 预览/落盘抽成纯函数(CLI 与工具共用一份) ===")
+# 为什么必须是纯函数:工具层要把它返回的文本原样交给模型,**不能 print**(TUI 里
+# 直接写 stdout 会与界面抢屏,而且内容进不了 tool 消息)。所以输出的唯一形式是返回值。
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+from wchat_py import skillinstall as SI  # noqa: E402
+
+_pv = getattr(SI, "preview_and_install", None)
+
+
+def _call(*a, **kw):
+    """调用被测入口。函数还不存在/内部抛错时也返回结构化结果 —— 闸门必须跑到底出结论行。"""
+    if _pv is None:
+        return {"ok": False, "stage": "missing", "text": "preview_and_install 不存在"}
+    try:
+        return _pv(*a, **kw) or {}
+    except Exception as _e:                      # noqa: BLE001
+        return {"ok": False, "stage": "error", "text": "%s: %s" % (type(_e).__name__, _e)}
+
+
+_r2 = os.path.join(W, "r_pv")
+mk_skill(os.path.join(_r2, "skills", "peek"), "peek", "预览用技能")
+git_repo(_r2)
+
+_res = _call(_r2, dry_run=True)
+ck("dry_run:stage=preview 且 ok", _res.get("stage") == "preview" and _res.get("ok"),
+   repr(_res)[:240])
+ck("dry_run 真的不落盘", not os.path.exists(os.path.join(SKILLS, "peek")))
+ck("预览文本含来源/技能名/文件数",
+   all(k in (_res.get("text") or "") for k in ("来源", "peek", "文件")),
+   (_res.get("text") or "")[:240])
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    _call(_r2, dry_run=True)
+ck("纯函数:一个字节都不往 stdout 打(内容全在返回值里)",
+   _buf.getvalue() == "", repr(_buf.getvalue()[:120]))
+
+# 默认值是这条设计的核心红线:不传 dry_run 就必须只预览。没有这条断言,
+# 把默认值改成 False 一样能全绿(变异实测:第一版就没测出来)。
+_r2d = os.path.join(W, "r_pv_default")
+mk_skill(os.path.join(_r2d, "skills", "dp"), "default-peek", "默认值探针")
+git_repo(_r2d)
+_dres = _call(_r2d)                       # 刻意不传 dry_run
+ck("默认 dry_run=True:不传参数只预览,绝不默认落盘",
+   _dres.get("stage") == "preview"
+   and not os.path.exists(os.path.join(SKILLS, "default-peek")), repr(_dres)[:240])
+
+_res2 = _call(_r2, dry_run=False)
+ck("dry_run=False 真落盘", os.path.isfile(os.path.join(SKILLS, "peek", "SKILL.md")),
+   repr(_res2)[:240])
+ck("落盘后 stage=installed", _res2.get("stage") == "installed", repr(_res2)[:240])
+_res3 = _call(_r2, dry_run=False)
+ck("已存在 → ok=False 且绝不覆盖(工具不给 force)",
+   not _res3.get("ok") and "已经存在" in (_res3.get("text") or ""), repr(_res3)[:240])
+
+_r2m = os.path.join(W, "r_pv_multi")
+mk_skill(os.path.join(_r2m, "skills", "m1"), "m-one", "多技能一")
+mk_skill(os.path.join(_r2m, "skills", "m2"), "m-two", "多技能二")
+git_repo(_r2m)
+_mres = _call(_r2m, dry_run=True)
+ck("多技能来源不给 skills → 明确报错并列候选(不猜)",
+   not _mres.get("ok") and "m1" in (_mres.get("text") or ""), repr(_mres)[:300])
+# 注意 `skills` 收的是**目录标签**(m1),不是 frontmatter 的 name(m-one) ——
+# 与 CLI 的 `--skill` 同一口径;预览里显示出来的才是安装名 m-one。
+_sres = _call(_r2m, skills=["m1"], dry_run=True)
+ck("多技能来源 + skills 指定 → 只预览那一个(标签选、安装名展示)",
+   _sres.get("ok") and "m-one" in (_sres.get("text") or "")
+   and "m-two" not in (_sres.get("text") or ""), repr(_sres)[:300])
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 shutil.rmtree(W, ignore_errors=True)
 shutil.rmtree(_d, ignore_errors=True)
