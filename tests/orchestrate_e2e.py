@@ -13,6 +13,13 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
+# 缺 openai 时换一个能 import 它的解释器重跑(理由见 tests/_depboot.py):
+# 本闸门在**主进程**里 import cli/llm 并走真实 HTTP/SSE,那条路要 openai SDK。
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _depboot import ensure_openai  # noqa: E402
+
+ensure_openai(__file__)
+
 from wchat_py.session import Session, orchestrate, messages_list  # noqa: E402
 from wchat_py import cli  # noqa: E402
 

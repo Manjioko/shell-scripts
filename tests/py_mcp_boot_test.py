@@ -50,6 +50,16 @@ sys.path.insert(0, %r)
 tmp = tempfile.mkdtemp()
 os.environ["CT_HOME"] = tmp
 os.environ["WCHAT_NO_SETUP"] = "1"
+# ⚠ 必须清掉从**宿主会话**继承来的 MCP 状态,否则子进程根本不"干净":
+# 在真终端里跑本闸门时,`wchat` 会话自己会设 MCP_ENABLE=1/MCP_STATE=lazy
+# (交互非 auto 默认开),而 subprocess 默认继承全部环境 ——
+# 于是 "auto 档不该开" 那三条会读到继承来的 1,**永远是假的红**。
+# 2026-12 实测:这三条红了很久,真因是这里,不是产品默认开错了
+# (清掉继承后 AUTO=None 完全正确)。凡是在测试里 spawn 子进程跑 wchat 的,
+# 都要这样清;`MCP_`/`WCHAT_MCP` 前缀一次扫掉,别只清单个。
+for _k in [k for k in list(os.environ)
+           if k.startswith("MCP_") or k.startswith("WCHAT_MCP")]:
+    os.environ.pop(_k, None)
 with open(os.path.join(tmp, "mcporter.json"), "w") as f:
     json.dump({"mcpServers": {"a": {"command": "npx"},
                               "b": {"command": "npx"},

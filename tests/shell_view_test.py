@@ -54,6 +54,18 @@ def text_lines(s):
     return [ln for ln in plain(s).split("\n") if ln.strip()]
 
 
+def sum_lines(s):
+    """只取**汇总行**(`└─ … 完成 · 共 N 行`)。
+
+    折叠用例必须按这个筛,不能直接数 `len(text_lines(screen))`:
+    auto 档下审批链还会打一行 `└─ auto 终审放行:assume-yes`,
+    它是**正常的**、与本用例无关。旧写法数全部行,于是在带 AUTO_MODE 的环境里
+    永远假红(2026-12 定位:与 toolui_test 里那条是同一个坑,那次只修了一处)。
+    """
+    return [ln for ln in text_lines(s)
+            if ln.strip().startswith("└─") and "完成 · 共" in ln]
+
+
 class _Env:
     def __init__(self, **kv):
         self.kv = kv
@@ -112,8 +124,9 @@ vis = text_lines(screen)
 ck("折叠:三行内容一个字不上屏",
    not any(x in plain(screen) for x in ("A\n", "B\n", "C\n")) and "A" not in plain(screen)
    and "B" not in plain(screen) and "C" not in plain(screen), repr(vis)[:200])
-ck("折叠:只留一条收尾行", len(vis) == 1, repr(vis)[:200])
-ck("折叠:收尾行恰好是 `└─ 完成 · 共 3 行`(不收口)", vis[0].strip() == "└─ 完成 · 共 3 行",
+ck("折叠:只留一条收尾行", len(sum_lines(screen)) == 1, repr(vis)[:200])
+ck("折叠:收尾行恰好是 `└─ 完成 · 共 3 行`(不收口)",
+   sum_lines(screen) and sum_lines(screen)[0].strip() == "└─ 完成 · 共 3 行",
    repr(vis)[:200])
 ck("折叠:不出现 `─┘`(没有箱子就不该有箱底)", "─┘" not in plain(screen), repr(vis)[:200])
 ck("折叠:回给模型仍是全量", all(x in out for x in ("A", "B", "C")), repr(out)[:120])
@@ -142,7 +155,8 @@ with _Env(AUTO_MODE="full", WCHAT_AUTO_ASSUME_YES="1", AUTO_AUDIT_LOG=AUDIT):
 ck("折叠(换命令):内容仍一个字不上屏",
    "x1" not in plain(screen2) and "x2" not in plain(screen2), repr(text_lines(screen2))[:160])
 ck("折叠(换命令):收尾行计数正确且不收口",
-   text_lines(screen2)[0].strip() == "└─ 完成 · 共 2 行", repr(text_lines(screen2))[:160])
+   sum_lines(screen2) and sum_lines(screen2)[0].strip() == "└─ 完成 · 共 2 行",
+   repr(text_lines(screen2))[:160])
 
 # 无输出也必须有一条汇总行(防静默成功),与档位无关。
 with _Env(AUTO_MODE="full", WCHAT_AUTO_ASSUME_YES="1", AUTO_AUDIT_LOG=AUDIT):

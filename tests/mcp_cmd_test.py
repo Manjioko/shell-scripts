@@ -35,9 +35,25 @@ def ck(name, ok, detail=""):
         print("  FAIL %s%s" % (name, ("  ← " + str(detail)) if detail else ""))
 
 
+def clean_env(**extra):
+    r"""干净子进程环境:**清掉从宿主会话继承的 MCP_\*/WCHAT_MCP\***。
+
+    为什么必须有(2026-12 实测):在真终端里跑本闸门时,宿主 `wchat` 会话自己会设
+    `MCP_ENABLE=1` / `MCP_STATE=lazy`(交互非 auto 默认开 MCP),而 subprocess 默认
+    **继承全部环境** —— 于是"子命令应跳过 MCP 安装 ⇒ ENABLE= None"那几条会读到
+    继承来的 1,永远是假红。真因在这里,不在产品。
+
+    用**前缀**一次扫掉,不逐个列:以后新增 MCP_xxx 不会又漏一条。
+    """
+    e = {k: v for k, v in os.environ.items()
+         if not (k.startswith("MCP_") or k.startswith("WCHAT_MCP"))}
+    e.update(extra)
+    return e
+
+
 def run(argv, ct="", stdin=""):
     """跑一份真实进程,避免 mcp_cmd 的全局状态(env/文件)在本进程里互相污染。"""
-    env = dict(os.environ, CT_HOME=ct, WCHAT_NO_SETUP="1")
+    env = clean_env(CT_HOME=ct, WCHAT_NO_SETUP="1")
     r = subprocess.run([sys.executable, "-m", "wchat_py.cli", "mcp"] + argv,
                        cwd=REPO, env=env, capture_output=True, text=True,
                        input=stdin)
@@ -322,7 +338,8 @@ for _args, _label in ((["mcp"], "wchat mcp"), (["skills"], "wchat skills"),
           "mcp_boot.install(['wchat'] + %r)\n"
           "print('ENABLE=', os.environ.get('MCP_ENABLE'))\n"
           % (REPO, d, _args, _args))
-    _r = subprocess.run([sys.executable, "-c", _c], capture_output=True, text=True)
+    _r = subprocess.run([sys.executable, "-c", _c], capture_output=True, text=True,
+                        env=clean_env())
     ck("%s 跳过 MCP 安装(不登记工具/不打横幅)" % _label,
        "SKIP= True" in _r.stdout and "ENABLE= None" in _r.stdout, _r.stdout[:200])
 ck("⇒ 因此也不会由子命令写下 .enabled 标记",
@@ -334,7 +351,8 @@ _c = ("import os, sys\n"
       "print('SKIP=', mcp_boot._skip_mcp(['wchat']))\n"
       "print('SKIP2=', mcp_boot._skip_mcp(['wchat', '-mcp']))\n"
       "print('SKIP3=', mcp_boot._skip_mcp(['wchat', 'repl']))\n" % (REPO, d))
-_r = subprocess.run([sys.executable, "-c", _c], capture_output=True, text=True)
+_r = subprocess.run([sys.executable, "-c", _c], capture_output=True, text=True,
+                    env=clean_env())
 ck("对话入口(wchat / wchat -mcp / wchat repl)不被跳过",
    "SKIP= False" in _r.stdout and "SKIP2= False" in _r.stdout
    and "SKIP3= False" in _r.stdout, _r.stdout[:200])
@@ -352,7 +370,7 @@ code = ("import sys\n"
         "mcp_boot.turn_off()\n"
         "print('AFTER_OFF=', [n for n in toolrun.known_tools() if n.startswith('mcp_')])\n" % REPO)
 r = subprocess.run([sys.executable, "-c", code],
-                   env=dict(os.environ, CT_HOME=d, WCHAT_NO_SETUP="1", MCP_LAZY="1"),
+                   env=clean_env(CT_HOME=d, WCHAT_NO_SETUP="1", MCP_LAZY="1"),
                    capture_output=True, text=True, timeout=90)
 ck("known_tools 认识 mcp_*(校验层同源,含 mcp_admin)",
    "KNOWN= ['mcp_tools', 'mcp_schema', 'mcp_call', 'mcp_admin']" in r.stdout,

@@ -67,15 +67,19 @@ ck "无技能 → 空串(不占一行预算)" \
    "$(pyq "from wchat_py.skill import injection; print(repr(injection('$W/skempty','30','200','0')))")" "''"
 
 echo "=== 接线:system 里真有这一行,且工具描述指向的标题确实存在 ==="
+# ⚠ 必须显式给 SKILLS_DIR_DEFAULT=$SD(本节造的夹具目录):
+# 不然 `_system_prompt_text()` 读的是**机器上的** ~/.ct/skills,而"那里有没有技能"
+# 取决于用户 —— 2026-12 产品把随包技能移出后,新机器上它是空的,于是注入段为空、
+# 标记不存在,这两条就红了(红的是"环境里恰好没技能",不是接线坏了)。
 ck "system 注入含技能标记" \
-   "$(pyq "from wchat_py import cli, skill; print('yes' if skill.SKILLS_MARK in cli._system_prompt_text() else 'no')")" "yes"
+   "$(env PYTHONPATH="$RLDIR" SKILLS_DIR_DEFAULT="$SD" python3 -c "from wchat_py import cli, skill; print('yes' if skill.SKILLS_MARK in cli._system_prompt_text() else 'no')" 2>/dev/null)" "yes"
 ck "read_skill 描述的「可用技能列表」在 system 里确有落点(防悬空引用)" \
-   "$(pyq "
+   "$(env PYTHONPATH="$RLDIR" SKILLS_DIR_DEFAULT="$SD" python3 -c "
 import json
 from wchat_py import cli, tools
 d = [t for t in json.loads(tools.build()) if t['function']['name'] == 'read_skill'][0]['function']['description']
 s = cli._system_prompt_text()
-print('yes' if '可用技能列表' in d and '可用技能列表' in s else 'no')")" "yes"
+print('yes' if '可用技能列表' in d and '可用技能列表' in s else 'no')" 2>/dev/null)" "yes"
 # system 必须显式告诉模型**它自己的工作目录**(WORK_ROOT)。否则 system 里唯一的绝对路径是
 # 记忆库 topics 目录,模型会把记忆目录答成工作目录(用户实报:问工作目录答成 ~/.ct/memory/…)。
 ck "system 含「当前工作目录」" \

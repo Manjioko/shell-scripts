@@ -75,6 +75,24 @@ class _Px(object):
         self.SubprocessError = subprocess.SubprocessError
 
 
+class _PxSys(object):
+    """假的 `sys`:**只覆盖 platform**,其余属性原样转发给真 sys。
+
+    为什么需要它:被测函数是**按平台分派**的,而且 macOS 分支排在最前
+    (`if sys.platform == "darwin": … elif wsl … elif linux`)。在 macOS 上跑本闸门时,
+    即使把 `_is_wsl_env` 桩成 True,WSL/Linux 分支也**永远走不到** ——
+    7 条断言因此常红,另 3 条还"假绿"(碰巧走了 darwin 分支也满足断言)。
+    2026-12 定位:这不是产品缺陷,是测试没控制住自己的输入。
+    要测"WSL/ Linux 分支",就得把 platform 一起桩掉。
+    """
+
+    def __init__(self, platform):
+        self.platform = platform
+
+    def __getattr__(self, name):
+        return getattr(sys, name)
+
+
 class _Shim(object):
     """假的 subprocess.run 返回值(只带被测代码读的字段)。"""
 
@@ -152,7 +170,7 @@ try:
     _fake_zenity = lambda cmd, **kw: (_calls.append(list(cmd)),
                                       _Shim(stdout=_pickfile + "\n", returncode=0))[1]
 
-    with _Restore(_repl, _is_wsl_env=lambda: True,
+    with _Restore(_repl, sys=_PxSys("linux"), _is_wsl_env=lambda: True,
                   _wsl_pick_files=lambda multiselect=True, default_dir=None: [_pickfile],
                   subprocess=_Px(run=_fake_zenity),
                   shutil=_Px(which=lambda n: "/usr/bin/zenity")):
@@ -162,7 +180,7 @@ try:
 
     # powershell.exe 不可用/框起不来 → None → 必须回退 zenity,不能当成"用户取消"
     _calls.clear()
-    with _Restore(_repl, _is_wsl_env=lambda: True,
+    with _Restore(_repl, sys=_PxSys("linux"), _is_wsl_env=lambda: True,
                   _wsl_pick_files=lambda multiselect=True, default_dir=None: None,
                   subprocess=_Px(run=_fake_zenity),
                   shutil=_Px(which=lambda n: "/usr/bin/zenity")):
@@ -172,7 +190,7 @@ try:
 
     # 用户取消([])不是"不可用"(None):不许回退,否则会二次弹窗
     _calls.clear()
-    with _Restore(_repl, _is_wsl_env=lambda: True,
+    with _Restore(_repl, sys=_PxSys("linux"), _is_wsl_env=lambda: True,
                   _wsl_pick_files=lambda multiselect=True, default_dir=None: [],
                   subprocess=_Px(run=_fake_zenity),
                   shutil=_Px(which=lambda n: "/usr/bin/zenity")):
@@ -180,7 +198,7 @@ try:
 
     # 选文件夹同一条顺序:WSL 先 Windows 原生,再 zenity/kdialog
     _calls.clear()
-    with _Restore(_repl, _is_wsl_env=lambda: True,
+    with _Restore(_repl, sys=_PxSys("linux"), _is_wsl_env=lambda: True,
                   _wsl_pick_dir=lambda default_dir=None: "/tmp/wsl-dir",
                   subprocess=_Px(run=_fake_zenity),
                   shutil=_Px(which=lambda n: "/usr/bin/zenity")):
@@ -198,7 +216,7 @@ def _fake_popen(cmd, **kw):
     _spawned.append(list(cmd))
 
 
-with _Restore(_repl, _is_wsl_env=lambda: True,
+with _Restore(_repl, sys=_PxSys("linux"), _is_wsl_env=lambda: True,
               subprocess=_Px(Popen=_fake_popen),
               shutil=_Px(which=lambda n: r"C:\Windows\explorer.exe" if n == "explorer.exe" else None)):
     _repl.open_in_file_manager("/mnt/c/Users/wzk")
@@ -211,7 +229,7 @@ ck("WSL 下不再调用 xdg-open", all(c[0] != "xdg-open" for c in _spawned), re
 # WSL 内部路径(/home/...)要靠 wslpath -w 转成 \\wsl.localhost\... UNC,explorer 才认
 _spawned[:] = []
 _unc = r"\\wsl.localhost\Ubuntu-24.04\home\wzk\shell-scripts"
-with _Restore(_repl, _is_wsl_env=lambda: True,
+with _Restore(_repl, sys=_PxSys("linux"), _is_wsl_env=lambda: True,
               subprocess=_Px(Popen=_fake_popen,
                              run=lambda cmd, **kw: _Shim(stdout=_unc + "\n")),
               shutil=_Px(which=lambda n: ("/mnt/c/Windows/explorer.exe" if n == "explorer.exe"
@@ -221,7 +239,7 @@ _calls = _spawned[-1] if _spawned else []
 ck("WSL 内部路径经 wslpath 转成 UNC 交给 explorer", bool(_calls) and _calls[-1] == _unc, repr(_calls))
 
 _spawned[:] = []
-with _Restore(_repl, _is_wsl_env=lambda: False,
+with _Restore(_repl, sys=_PxSys("linux"), _is_wsl_env=lambda: False,
               subprocess=_Px(Popen=_fake_popen),
               shutil=_Px(which=lambda n: None)):
     _repl.open_in_file_manager("/tmp")

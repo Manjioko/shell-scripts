@@ -53,6 +53,15 @@ export NOOP_LAUNCHER="$W/noop-launcher"
 #   漏传一处就是一条假红 —— 实测改完 run() 通道后仍有 18 条红,全是这些漏传的。
 #   环境变量继承是唯一不会漏的传导方式;要测"缺启动器"的用例自己 env 覆盖即可。
 export MCP_LAUNCHER="$W/noop-launcher"
+# ⚠ 还要**清掉从宿主会话继承的 MCP_\* 状态**。本闸门会 source 真脚本,而真脚本里
+# 多处是 `MCP_ENABLE="${MCP_ENABLE:-0}"` 这种"没设才给默认" —— 在真终端里跑本闸门时,
+# 宿主 `wchat` 会话自己设了 MCP_ENABLE=1/MCP_STATE=lazy(交互默认开),子进程全继承,
+# 于是「常量在装载口可见 期望 0」这条拿到 1,**看着像产品默认值被改坏了**,其实是泄漏。
+# 2026-12 实测定位。凡 source 真脚本的闸门都要这样清(前缀一次扫掉,别漏新增的键)。
+for _mk in $(env | sed -n 's/^\(MCP_[A-Za-z0-9_]*\)=.*/\1/p') \
+           $(env | sed -n 's/^\(WCHAT_MCP[A-Za-z0-9_]*\)=.*/\1/p'); do
+    unset "$_mk"
+done
 
 # 每次起一个 bash,装载真脚本 + 打桩三件套,再执行传进来的片段
 run() {

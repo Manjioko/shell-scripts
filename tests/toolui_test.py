@@ -278,7 +278,19 @@ with _Env(AUTO_MODE="full", WCHAT_AUTO_ASSUME_YES="1", WCHAT_THINK_FULL="0"):
 vis = text_lines(screen)
 ck("默认折叠:三行内容一个字都不上屏", not any("L1" in ln or "L2" in ln or "L3" in ln for ln in vis),
    repr(vis)[:200])
-ck("默认折叠:只留一条收尾行", len(vis) == 1, repr(vis)[:200])
+# ⚠ 不能写 `len(vis) == 1`:**auto 档还会多一行 `auto 终审放行:…`**,那是审批链的
+# 正常输出,不是本用例要管的东西(与下面 §"无输出的命令仍有一行汇总"同一条坑)。
+# 旧写法在带 AUTO_MODE 的环境里必然假红 —— 本用例自己就在 `_Env(AUTO_MODE="full"…)`
+# 里跑,于是它一直是红的(2026-12 定位)。改成只数**汇总行**:
+# 折叠档的定义是"内容不上屏 + 只留一条 `└─ 完成 · 共 N 行`",审批链打几行都无关。
+_sums_fold = [ln for ln in vis
+              if ANSI.sub("", ln).strip().startswith("└─")
+              and "共 3 行" in ANSI.sub("", ln)]
+ck("默认折叠:只留一条收尾行", len(_sums_fold) == 1, repr(vis)[:200])
+ck("默认折叠:除收尾行外没有别的内容行(审批链提示不算)",
+   len([ln for ln in vis if not ANSI.sub("", ln).strip().startswith("└─")
+        and "终审" not in ANSI.sub("", ln) and "自动放行" not in ANSI.sub("", ln)]) == 0,
+   repr(vis)[:200])
 ck("默认折叠:收尾行是 `└─ 完成 · 共 3 行`(折叠档没有箱子,不收口 ─┘)",
    any(ANSI.sub("", ln).strip() == "└─ 完成 · 共 3 行" for ln in vis), repr(vis)[-2:])
 ck("默认折叠:回给模型的仍是全量", all(x in out for x in ("L1", "L2", "L3")), repr(out)[:120])

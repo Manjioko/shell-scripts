@@ -21,6 +21,15 @@ import tempfile
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 本闸门**造图**不依赖 Pillow(手写 PNG),但 **H 节测 `region` 必须用 PIL** ——
+# `_encode_variant` 的百分比裁剪只有 PIL 能做(sips 不做),没有 PIL 时它明确返回失败
+# (产品行为正确)。裸 python3 没有 PIL、产品跑的 ~/.ct/venv 有 ⇒ 这里自举到有 PIL 的
+# 解释器,否则 2 条红的是"环境缺依赖",看起来却像裁切坏了(2026-12 定位)。
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _depboot import ensure_modules  # noqa: E402
+
+ensure_modules(["PIL"], __file__)
+
 from wchat_py import imgstate, request, toolrun  # noqa: E402
 
 p = f = 0
