@@ -61,6 +61,150 @@ def _import_error_reason(e) -> str:
     return "依赖不完整:%s" % s
 
 
+# ------------------------------------------------------------------ 端点/接口风格
+#
+# wchat 历史上只接三家(qwen / deepseek / mimo),它们都吃私有字段 `thinking` 与
+# `reasoning_effort`;而 OpenCode Console 这类通用 OpenAI 兼容网关只承诺标准 Chat
+# Completions 字段。对后者继续无条件塞私有字段会 400(或把请求转译到不支持该字段的
+# 上游时失败),所以请求体必须按端点区分"旧厂商扩展"与"标准 OpenAI"。
+
+# 这些域名提供标准 OpenAI 兼容接口(哪怕模型名长得像 deepseek/qwen/mimo,也不能按
+# 旧厂商判定——OpenCode Console 就同时托管 deepseek-v4.1-flash / qwen3.8-max /
+# mimo-v2.6-flash 这些模型)。
+_STANDARD_HOSTS = (
+    "opencode.ai", "api.openai.com", "openrouter.ai",
+    "api.groq.com", "api.together.xyz", "api.fireworks.ai",
+    "api.siliconflow.cn", "api.deepinfra.com", "api.hyperbolic.xyz",
+    "api.perplexity.ai", "api.venice.ai", "models.github.ai",
+)
+
+
+def _url_host_path(base_url: str):
+    """拆出 (host, path),小写 host;解析失败时退回字符串粗切。"""
+    u = (base_url or "").strip()
+    try:
+        from urllib.parse import urlsplit
+        p = urlsplit(u)
+        return (p.hostname or "").lower(), p.path or ""
+    except Exception:
+        s = u.lower()
+        if "://" in s:
+            s = s.split("://", 1)[1]
+        host, _, path = s.partition("/")
+        return host.split(":", 1)[0], "/" + path
+
+
+def is_standard_host(base_url: str) -> bool:
+    """按 BASE_URL 的 host 判断是不是已知的标准 OpenAI 兼容网关。"""
+    host, _path = _url_host_path(base_url)
+    return any(host == h or host.endswith("." + h) for h in _STANDARD_HOSTS)
+
+
+def is_opencode_go(base_url: str) -> bool:
+    """是不是 OpenCode Go 套餐端点(/inference/go/...)。"""
+    host, path = _url_host_path(base_url)
+    if host != "opencode.ai" and not host.endswith(".opencode.ai"):
+        return False
+    path = path.rstrip("/")
+    return path == "/inference/go" or path.startswith("/inference/go/")
+
+
+def _opencode_headers(base_url: str) -> dict:
+    """OpenCode Console/Go 要求的客户端标识头。
+
+    Go 端点硬性要求 `x-opencode-session`(缺了回 400 MissingSessionID),并要求客户端
+    用自己的 User-Agent 而不是通用 SDK 名;会话 ID 取进程级 `WCHAT_SESSION_ID`
+    (由 runtime 启动时生成一次并由子进程继承),未设时这里兜底生成。
+    """
+    host, _path = _url_host_path(base_url)
+    if host != "opencode.ai" and not host.endswith(".opencode.ai"):
+        return {}
+    try:
+        from wchat_py.version import __version__
+        ua = "wchat/" + __version__
+    except Exception:
+        ua = "wchat"
+    hdrs = {"User-Agent": ua}
+    sid = (os.environ.get("WCHAT_SESSION_ID") or "").strip()
+    if not sid:
+        import uuid
+        sid = "ses_" + uuid.uuid4().hex
+        os.environ["WCHAT_SESSION_ID"] = sid
+    hdrs["x-opencode-session"] = sid
+    return hdrs
+
+
+def expand_opencode_base(u: str) -> str:
+    """OpenCode 文档给的是「Base URL + 路径」两段式;把只写到前缀的地址补成 SDK 根。
+
+    例如 `https://opencode.ai/inference` / `.../inference/go` 分别对应
+    `/inference/openai/v1`、`/inference/go/openai/v1`。已经是完整前缀的(以及其它
+    域名)原样返回,不做任何猜测。
+    """
+    s = (u or "").strip().rstrip("/")
+    if not s:
+        return s
+    try:
+        from urllib.parse import urlsplit, urlunsplit
+        p = urlsplit(s)
+    except Exception:
+        return s
+    host = (p.hostname or "").lower()
+    if host != "opencode.ai" and not host.endswith(".opencode.ai"):
+        return s
+    path = p.path.rstrip("/")
+    mapping = {
+        "/inference": "/inference/openai/v1",
+        "/inference/openai": "/inference/openai/v1",
+        "/inference/go": "/inference/go/openai/v1",
+        "/inference/go/openai": "/inference/go/openai/v1",
+    }
+    new_path = mapping.get(path)
+    if not new_path:
+        return s
+    return urlunsplit((p.scheme, p.netloc, new_path, p.query, p.fragment))
+
+
+def api_style(base_url="", model="") -> str:
+    """返回 "legacy"(带 thinking/reasoning_effort 扩展)或 "openai"(标准字段)。
+
+    判定顺序:
+      1. 显式环境变量 `WCHAT_API_STYLE=openai|standard|generic` / `legacy|vendor`
+         优先(配置文件里写一行即可对所有未知兼容端强制指定);
+      2. 已知标准网关(OpenCode / OpenAI / OpenRouter 等)恒为标准 —— 必须在按模型名
+         判定之前,否则 `opencode.ai + deepseek-v4.1-flash` 会被误判成 DeepSeek 直连;
+      3. 旧厂商(qwen/deepseek/mimo)按域名或模型名前缀识别为 legacy;
+      4. 其余未知 OpenAI 兼容端点默认标准(通用模式),不再夹带厂商私有字段。
+    """
+    explicit = (os.environ.get("WCHAT_API_STYLE") or "").strip().lower()
+    if explicit in ("openai", "standard", "generic"):
+        return "openai"
+    if explicit in ("legacy", "vendor", "native"):
+        return "legacy"
+    if is_standard_host(base_url):
+        return "openai"
+    u = (base_url or "").lower()
+    m = (model or "").lower()
+    if "xiaomimimo" in u or "mimo" in u or m.startswith("mimo"):
+        return "legacy"
+    if any(k in u for k in ("maas.aliyuncs.com", "dashscope", "aliyuncs.com")) \
+            or m.startswith(("qwen", "qwq")):
+        return "legacy"
+    if "deepseek" in u or m.startswith("deepseek"):
+        return "legacy"
+    return "openai"
+
+
+def default_api_key_header(base_url="", model="") -> str:
+    """旧厂商默认补 `api-key` 兼容头;标准网关只走 SDK 的 Authorization: Bearer。
+
+    用户显式设了 `API_KEY_HEADER`(环境或 ~/.ct/config)则原样尊重(空串=不发)。
+    """
+    if "API_KEY_HEADER" in os.environ:
+        return os.environ.get("API_KEY_HEADER") or ""
+    return "api-key" if api_style(base_url, model) == "legacy" else ""
+
+
 def _normalize_base_url(base_url: str) -> str:
     """把**完整端点**折成 SDK 要的"根"。
 
@@ -69,8 +213,9 @@ def _normalize_base_url(base_url: str) -> str:
     SDK 的 `base_url` 语义是**根**,它会再拼 `/chat/completions` —— 直接透传会得到
     `.../chat/completions/chat/completions`,服务端回 **404**(2026-xx 用户实跑 `wchat -dp`
     复现)。所以这里剥掉已知的端点后缀;传进来的若是根(`.../v1`)则原样保留。
+    OpenCode 只写到 `/inference` 或 `/inference/go` 的地址先补成 `/openai/v1` 根。
     """
-    u = (base_url or "").rstrip("/")
+    u = expand_opencode_base((base_url or "").rstrip("/"))
     for suf in ("/chat/completions", "/completions"):
         if u.endswith(suf):
             return u[: -len(suf)]
@@ -80,7 +225,7 @@ def _normalize_base_url(base_url: str) -> str:
 def _make_client(base_url, api_key, api_key_header=""):
     """构造 SDK 客户端。缺依赖 → ImportError 由调用方转成 rc=2。"""
     from openai import OpenAI          # noqa: 延迟导入,便于"缺失时报清楚"
-    headers = {}
+    headers = _opencode_headers(base_url)
     if api_key_header:                 # 如 MiMo 需要的兼容头 api-key
         headers[api_key_header] = api_key
     return OpenAI(base_url=_normalize_base_url(base_url), api_key=(api_key or "sk-no-key"),
@@ -113,22 +258,61 @@ def _thinking_type(v):
     return v or "disabled"
 
 
-def build_kwargs(model, messages, tools, thinking):
+def _standard_reasoning_effort():
+    """标准模式默认不发 reasoning_effort(各模型支持值不同,发了可能 400)。
+
+    用户确实要控制时可在配置/环境里显式给 `WCHAT_REASONING_EFFORT`(如 high / none),
+    这时原样作为标准字段发给网关。
+    """
+    return (os.environ.get("WCHAT_REASONING_EFFORT") or "").strip()
+
+
+def build_kwargs(model, messages, tools, thinking, base_url="", style=None):
     """把请求体各字段整理成 `client.chat.completions.create(**kwargs)`。
 
-    `reasoning_effort` 的条件与旧 jq 一致:**带图且关思考**时取 `none`,否则 `high`
-    (实测:qwen 网关"带图 + disabled + high"会 400)。
+    legacy(旧三家)沿用原形状:`reasoning_effort` 带图且关思考取 `none` 否则 `high`,
+    外加 `extra_body.thinking`。标准 OpenAI 兼容网关(base_url 命中标准/通用风格)只发
+    标准字段;不小心把旧厂商私有字段塞进去会被拒或转译失败。
+
+    `base_url=""` 且不传 style 时保持 legacy(直接调用方与历史自测的兼容契约)。
     """
-    thinking = _thinking_type(thinking)
-    effort = "none" if (thinking == "disabled" and _has_image(messages)) else "high"
+    if style is None:
+        style = api_style(base_url, model) if base_url else "legacy"
     kw = {
         "model": model,
         "messages": messages,
         "stream": True,
         "stream_options": {"include_usage": True},
-        "reasoning_effort": effort,
-        "extra_body": {"thinking": {"type": thinking}},
     }
+    if style == "openai":
+        eff = _standard_reasoning_effort()
+        if eff:
+            kw["reasoning_effort"] = eff
+    else:
+        thinking = _thinking_type(thinking)
+        effort = "none" if (thinking == "disabled" and _has_image(messages)) else "high"
+        kw["reasoning_effort"] = effort
+        kw["extra_body"] = {"thinking": {"type": thinking}}
+    if tools:
+        kw["tools"] = tools
+    return kw
+
+
+def build_nonstream_kwargs(model, messages, tools=None, base_url="", style=None):
+    """非流式调用(审批器/标题/压缩等)的 kwargs;同样按端点风格决定是否带私有字段。"""
+    if style is None:
+        style = api_style(base_url, model) if base_url else "legacy"
+    kw = {
+        "model": model or "default",
+        "messages": messages,
+        "stream": False,
+    }
+    if style == "openai":
+        eff = _standard_reasoning_effort()
+        if eff:
+            kw["reasoning_effort"] = eff
+    else:
+        kw["extra_body"] = {"thinking": {"type": "disabled"}}
     if tools:
         kw["tools"] = tools
     return kw
@@ -241,7 +425,9 @@ def cmd_stream(argv) -> int:
     base_url = req.get("base_url") or os.environ.get("BASE_URL", "")
     api_key = (req.get("api_key") or os.environ.get("WCHAT_API_KEY")
                or os.environ.get("API_KEY", ""))
-    hdr = req.get("api_key_header", "api-key")
+    hdr = req.get("api_key_header")
+    if hdr is None:
+        hdr = default_api_key_header(base_url, req.get("model", ""))
     try:
         client = _make_client(base_url, api_key, hdr)
     except ImportError as e:
@@ -269,7 +455,7 @@ def cmd_stream(argv) -> int:
     # 不能再靠解析请求体文本(切换后请求体里只剩 [[IMGREF:id]] 标记,数出来是 0)。
     _emit({"t": "start", "v": {"image_parts": image_parts(msgs)}})
     kwargs = build_kwargs(req.get("model", ""), msgs, tools,
-                          req.get("thinking", "disabled"))
+                          req.get("thinking", "disabled"), base_url=base_url)
     to = _build_timeout(req)
     if to is not None:
         kwargs["timeout"] = to

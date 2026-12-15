@@ -156,6 +156,15 @@ def _detect_web_provider():
     """复刻 bash detect_web_search_provider:按 BASE_URL 与 flash 模型判断家在谁家。"""
     base = os.environ.get("BASE_URL", "")
     fm = os.environ.get("FLASH_MODEL", "") or os.environ.get("WCHAT_MODEL", "")
+    # 标准 OpenAI 兼容网关(OpenCode/OpenRouter/OpenAI 等)没有这三家的服务端联网
+    # 工具;必须在按模型名前缀判定前拦住 —— OpenCode 也托管 deepseek/qwen/mimo 模型,
+    # 误判成 deepseek 会把私有工具 `deepseek_web_search` 发过去导致请求 400。
+    try:
+        from wchat_py.llm import api_style
+        if api_style(base, fm) == "openai":
+            return "none"
+    except Exception:
+        pass
     if "xiaomimimo" in base or "mimo" in base or fm.startswith("mimo"):
         return "mimo"
     if any(k in base for k in ("maas.aliyuncs.com", "dashscope", "aliyuncs.com")) \
@@ -183,6 +192,11 @@ def apply_think_flag(value):
 
 def _apply_runtime_defaults():
     """补齐 bash 的派生默认值:窗口/压缩阈值/联网方式/超时。缺这些 -md/-u 显示全 0/空。"""
+    # 进程级会话 ID:OpenCode Go 要求每次请求带稳定的 x-opencode-session,子进程
+    # (llm stream)继承同一值;apilog 也用它归并同一次会话。用户可显式设环境变量覆盖。
+    if not os.environ.get("WCHAT_SESSION_ID"):
+        import uuid as _uuid
+        os.environ["WCHAT_SESSION_ID"] = "ses_" + _uuid.uuid4().hex
     os.environ.setdefault("CTX_WINDOW", "1000000")
     try:
         _ctx = int(os.environ.get("CTX_WINDOW") or 1000000)

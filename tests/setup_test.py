@@ -169,6 +169,17 @@ ck("已是完整端点不动",
 ck("尾斜杠不产生双斜杠",
    setup.normalize_base_url("https://x.example/v1/")
    == "https://x.example/v1/chat/completions")
+ck("OpenCode 文档 base_url 原样补齐",
+   setup.normalize_base_url("https://opencode.ai/inference/openai/v1")
+   == "https://opencode.ai/inference/openai/v1/chat/completions")
+ck("OpenCode 只写 /inference 也能补全",
+   setup.normalize_base_url("https://opencode.ai/inference")
+   == "https://opencode.ai/inference/openai/v1/chat/completions")
+ck("OpenCode Go 前缀补 /openai/v1",
+   setup.normalize_base_url("https://opencode.ai/inference/go")
+   == "https://opencode.ai/inference/go/openai/v1/chat/completions")
+ck("OpenCode 域名猜组名为 opencode",
+   setup.guess_new_group({"BASE_URL": "https://opencode.ai/inference/openai/v1"}) == "opencode")
 
 # ---------- 6) 交互逐项填写:一项一问,值里带空格也行 ----------
 print("=== 6. 逐项填写 ===")

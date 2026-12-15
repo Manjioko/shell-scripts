@@ -110,6 +110,11 @@ def normalize_base_url(u):
         return ""
     if not re.match(r"^https?://", u):
         return u
+    try:
+        from wchat_py.llm import expand_opencode_base as _expand
+        u = _expand(u)
+    except Exception:
+        pass
     if "/chat/completions" in u:
         return u.rstrip("/")
     return u.rstrip("/") + "/chat/completions"
@@ -486,7 +491,7 @@ def guess_group(pairs=None, fallback="main"):
     if cur:
         return cur
     bu = ((pairs or {}).get("BASE_URL") or _effective().get("BASE_URL") or "").lower()
-    for token in ("deepseek", "qwen", "mimo", "openai", "moonshot", "zhipu", "glm",
+    for token in ("deepseek", "qwen", "mimo", "opencode", "openai", "moonshot", "zhipu", "glm",
                   "anthropic", "gemini", "ollama", "localhost", "127.0.0.1"):
         if token in bu:
             return {"127.0.0.1": "local", "localhost": "local"}.get(token, token)
@@ -503,7 +508,7 @@ def guess_group(pairs=None, fallback="main"):
 #   · 删的是生效组时,自动把剩下的第一组设为生效(否则整个文件没有生效行,运行期读不到配置);
 #   · 编辑某组时默认值取**那一组**的存量,不是当前生效组。
 
-DOMAIN_TOKENS = ("deepseek", "qwen", "mimo", "openai", "moonshot", "zhipu", "glm",
+DOMAIN_TOKENS = ("deepseek", "qwen", "mimo", "opencode", "openai", "moonshot", "zhipu", "glm",
                  "anthropic", "gemini", "ollama", "localhost", "127.0.0.1")
 
 
@@ -976,13 +981,13 @@ def verify():
     if not base or not key:
         return False, "还缺 BASE_URL 或 WCHAT_API_KEY"
     try:
-        from wchat_py.llm import _make_client, _has_dep
+        from wchat_py.llm import _make_client, _has_dep, default_api_key_header
     except ImportError:
         return False, "缺少 openai 依赖,请重装 wchat"
     if not _has_dep("openai"):
         return False, "缺少 openai 依赖,请重装 wchat"
     try:
-        cli = _make_client(base, key, os.environ.get("API_KEY_HEADER", ""))
+        cli = _make_client(base, key, default_api_key_header(base, model))
         _ping_msgs = [{"role": "user", "content": "hi"}]
         stream = cli.chat.completions.create(
             model=(model or "default"),

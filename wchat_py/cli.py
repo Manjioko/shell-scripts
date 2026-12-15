@@ -434,14 +434,14 @@ def _nonstream(msgs, model, source="?"):
     `source` 归因标签:审批器每次**工具调用**都要问一次模型,是容易被忽略的固定成本。
     记账时必须能和主对话分开 —— 否则"token 消耗快"永远归因不到审批链上。
     """
-    from wchat_py.llm import _make_client
-    cli = _make_client(os.environ.get("BASE_URL", ""),
+    from wchat_py.llm import _make_client, build_nonstream_kwargs, default_api_key_header
+    _base = os.environ.get("BASE_URL", "")
+    cli = _make_client(_base,
                        os.environ.get("API_KEY") or os.environ.get("WCHAT_API_KEY") or "",
-                       os.environ.get("API_KEY_HEADER", "api-key"))
+                       default_api_key_header(_base, model))
     try:
-        resp = cli.chat.completions.create(model=(model or "default"), messages=msgs,
-                                           stream=False,
-                                           extra_body={"thinking": {"type": "disabled"}})
+        resp = cli.chat.completions.create(
+            **build_nonstream_kwargs(model, msgs, base_url=_base))
     except Exception:
         # 审批器/终审器不带 tools,这里不能引用 tools(未定义)
         _log_call(source, model, msgs, None, ok=False)
@@ -479,14 +479,12 @@ def _nonstream_msg(msgs, model, tools=None, source="?"):
     `source` 是记账归因标签 —— 这一层以前**完全不记 usage**,于是"token 消耗快"
     时没法判断钱花在标题、压缩、还是提炼技能上。
     """
-    from wchat_py.llm import _make_client
-    cli = _make_client(os.environ.get("BASE_URL", ""),
+    from wchat_py.llm import _make_client, build_nonstream_kwargs, default_api_key_header
+    _base = os.environ.get("BASE_URL", "")
+    cli = _make_client(_base,
                        os.environ.get("API_KEY") or os.environ.get("WCHAT_API_KEY") or "",
-                       os.environ.get("API_KEY_HEADER", "api-key"))
-    kw = dict(model=(model or "default"), messages=msgs, stream=False,
-              extra_body={"thinking": {"type": "disabled"}})
-    if tools:
-        kw["tools"] = tools
+                       default_api_key_header(_base, model))
+    kw = build_nonstream_kwargs(model, msgs, tools, base_url=_base)
     try:
         resp = cli.chat.completions.create(**kw)
     except Exception:
