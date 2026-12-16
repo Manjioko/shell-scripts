@@ -836,7 +836,7 @@
 > **明确不修的三条边界**(写进闸门当预期行为,免得以后被"顺手统一清理"):
 > · **SIGKILL wchat** —— 拦不住,只能靠 SIGHUP;命令 `trap '' HUP` 仍会残留。内核边界。
 > · **命令内部 `nohup` / `setsid`** —— 显式要求脱离,杀掉违背用户/模型意图。
-> · **`run_in_background`** —— 官方后台语义,保留,输出里已给 PID、日志、停止命令。
+> · **`run_in_background`** —— 现由会话内台账 `bgproc` 托管:TUI 输入框上方 `#bgbar` 展示、点 × 立即 killpg 整组停止,进程退出自动收割,正常退出/SIGTERM/SIGHUP 收掉本会话全部后台进程;仅 SIGKILL wchat 属于内核边界(无法清理)。
 >
 > **基线**:新增闸门 `shell孤儿` **15/15**。变异验证 2/2:把 `kill_active_group`
 > 改成空操作 → 1 红(实测残留 `bash -c trap '' HUP TERM; sleep 901` + `sleep 901`);

@@ -11,8 +11,9 @@
     **保留**:模型正文(照常流式)、权限/审批 y·n、报错。
 
 各渲染路径的接入点:
-  · TUI(tui.py):reason 回调 no-op、本轮回调期把 sys.stdout 换成空 sink、
-    状态行在内容区挂一个可 update 的 Static(begin→done)。
+  · TUI(tui.py):本轮回调期把 sys.stdout 换成 _SimplestStdout;思考/工具横幅/状态摘要
+    收进可点击活动块 ActivityBlock(折叠→处理完成,点击头行展开查看思考+工具调用摘要;
+    状态机仍逐段循环 begin→done)。
   · 旧交互(cli.py repl 段 / StreamBox):_emit_reason 跳过、工具输出走 quiet_stdout。
   · plain/管道:同上(无 TTY 时终端状态行无意义,由调用方按 isatty 决定是否打)。
 """

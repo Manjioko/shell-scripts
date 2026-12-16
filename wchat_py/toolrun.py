@@ -813,6 +813,9 @@ def _run_tool(name, args_json):
                             os.environ.get("SKILL_READ_MAX", "20000"),
                             os.environ.get("SKILLS_DIR_EXTERNAL", "0"))
         return _r.get("content", "")
+    if name == "background_processes":
+        from wchat_py import bgproc as _bgproc
+        return _bgproc.describe_for_model()
     if name == "web_fetch":
         import re as _re
         import urllib.request as _ur
@@ -1260,17 +1263,34 @@ def _run_tool(name, args_json):
         _audit.record(os.environ.get("AUTO_AUDIT_LOG", ""), "shell", decision="allow", cmd=cmd)
         _bg = a.get("run_in_background")
         if _bg is True or str(_bg).lower() == "true":
-            # 真后台(对齐 master):nohup 语义 + stdin 断开 + 输出到日志,立即返回 PID。
+            # 真后台:stdin 断开 + 输出到日志 + 自成会话;登记进会话后台台账,
+            # TUI 后台栏可见、可点 × 停止,wchat 退出时收掉(见 bgproc.py)。
             import subprocess as _sp
             import tempfile as _tf
+            # 非 TUI(-st/run-st)也可能从这里起后台进程:先装退出清理处理器,和前台同款。
+            try:
+                from wchat_py.termpty import install_signal_cleanup
+                try:
+                    from wchat_py import mcp_boot as _mbc
+                    install_signal_cleanup(extra=_mbc._atexit_stop)
+                except Exception:
+                    install_signal_cleanup()
+            except Exception:
+                pass
             _fd, _log = _tf.mkstemp(prefix="ct_bg_")
             os.close(_fd)
             with open(_log, "ab") as _lf:
                 _p = _sp.Popen(["bash", "-c", cmd], stdin=_sp.DEVNULL,
                                stdout=_lf, stderr=_sp.STDOUT, start_new_session=True)
+            try:
+                from wchat_py import bgproc as _bgproc
+                _bgproc.register(_p, cmd, _log)
+            except Exception:
+                pass
             _msg = ("✅ 服务已在后台启动:PID %d\n日志: %s\n"
                     "查看输出: 用 shell 工具执行 tail -f %s\n"
-                    "停止服务: kill %d(若有残留子进程,先 pkill -P %d 再 kill %d)"
+                    "停止服务: kill %d(若有残留子进程,先 pkill -P %d 再 kill %d);"
+                    "也可在输入框上方后台栏点 × 停止"
                     % (_p.pid, _log, _log, _p.pid, _p.pid, _p.pid))
             _status("后台启动 PID %s · 日志 %s" % (_p.pid, _log))
             return _msg

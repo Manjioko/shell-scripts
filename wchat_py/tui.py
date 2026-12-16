@@ -159,11 +159,12 @@ _CD_THRESHOLD = 3.0
 
 
 class _SimplestStdout:
-    """-simplest 回合内的 sys.stdout shim:工具横幅/结果/输出箱**不显示**,只当作"工具轮边界"信号。
+    """-simplest 回合内的 sys.stdout shim:工具横幅/结果/输出箱不直接上屏,但**收进活动块**。
 
-    投 ("simplest_log", ...) 事件;`_drain` 收到后不挂内容,只调 `_simplest_segment_end()`
-    (收尾当前正文段 + 在下方起一条新的等待状态行)。这样一轮里"正文↔工具"交替时,状态行能
-    像用户期望的那样逐段循环。stderr 仍走 TuiStdout(style='bold red') → 报错照常显示。
+    投 ("simplest_log", ...) 事件;`_drain` 收到后先过 `_simplest_segment_end()`(收尾当前
+    正文段 + 在下方起新的等待状态行),再把文本收进当前 ActivityBlock 的隐藏明细——折叠态
+    不可见,点击头行展开可看(思考全文 + 工具调用横幅/状态摘要)。
+    stderr 仍走 TuiStdout(style='bold red') → 报错照常显示。
     另:前台 shell 的起止经 note_shell() 投 ("shell_countdown_start"/"end") 事件,驱动耗时倒计时。
     """
 
@@ -507,6 +508,163 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 return self._base_text.plain[:offset].count("\n")
             except Exception:
                 return 0
+
+    class ActivityBlock(Static):
+        """极简模式的可点击活动折叠块(替代原来只会变字的纯状态 Static)。
+
+        - 折叠态只显示原有状态头(跑马灯/倒计时/处理完成);有隐藏内容时行首加 ▸，
+          点击头行展开；
+        - 展开态按真实到达顺序交错显示「思考摘要 + 工具调用横幅/状态摘要」(不改变 tf=1/2)；
+          思考每段只显示首个非空行(超宽截断/后续行丢弃并补 …)；
+        - 折叠时隐藏明细**不进入 .content**：现有 tests 按子件 .content 断言"极简下
+          思考/工具不可见"仍成立；展开后才拼进可见 renderable。
+        - 点击仅认头行(展开时 event.y==0)，避免点/选明细区误收起。
+        - ⚠ 本类方法名避开 Textual 内部钩子：Widget 的 `_compose()` / `_render_content()`
+          被框架调用做布局与屏幕渲染；覆盖它们会让控件在真终端完全不画(测试只读
+          .content 还发现不了)。所以拼文本方法刻意叫 `_build_text()`。
+        """
+
+        def __init__(self, header, *args, **kwargs):
+            self._header = header if isinstance(header, Text) else Text(str(header or ""))
+            self._items = []              # 按真实到达顺序:["thought", 连续文本] / ["log", 原始写入]
+            self._expanded = False
+            self._has_detail = False
+            self._needs_refresh = False
+            super().__init__(self._build_text(), *args, **kwargs)
+
+        def set_header(self, header):
+            self._header = header if isinstance(header, Text) else Text(str(header or ""))
+            self._refresh()
+
+        def add_thought(self, s):
+            if not s:
+                return
+            # 连续思考增量并成一段(同一段只占一行摘要);工具日志插进来后另起一段,
+            # 这样展开时严格保持「思考/工具调用」在模型里的实际先后顺序。
+            if self._items and self._items[-1][0] == "thought":
+                self._items[-1][1] += str(s)
+            else:
+                self._items.append(["thought", str(s)])
+            self._note_detail()
+
+        def add_log(self, s):
+            if not s:
+                return
+            self._items.append(["log", str(s)])
+            self._note_detail()
+
+        def _note_detail(self):
+            if not self._has_detail:
+                self._has_detail = True
+                if not self._expanded:
+                    self._refresh()          # 折叠态只需把行首 ▸ 画出来
+            elif self._expanded:
+                self._needs_refresh = True   # 展开态合并到 _drain 一轮后刷新，避免每个增量都重排
+
+        def flush_refresh(self):
+            if self._needs_refresh:
+                self._needs_refresh = False
+                self._refresh()
+
+        @staticmethod
+        def _budget(prefix_width=0):
+            """一行可用宽度：参照 render.tool_banner 的 slack=1 约定(滚动条占 1 列)。"""
+            try:
+                from wchat_py.render import term_cols as _tc
+                base = int(_tc())
+            except Exception:
+                base = 80
+            return max(8, base - int(prefix_width or 0) - 1)
+
+        @classmethod
+        def _thought_summary(cls, text):
+            """思考只展示一行(对齐 tf=1 的 `▸ 首行…`):首非空行压空白、超宽截断、后续行丢弃。"""
+            raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+            first, more = "", False
+            for ln in raw.split("\n"):
+                s = " ".join(ln.split())
+                if not s:
+                    continue
+                if not first:
+                    first = s
+                else:
+                    more = True
+                    break
+            if not first:
+                return ""
+            try:
+                from wchat_py.render import ellipsis as _ell, display_width as _dw
+                limit = cls._budget(_dw("▸ "))    # 行首 `▸ ` 两列
+                if _dw(first) > limit:
+                    return _ell(first, limit)
+            except Exception:
+                pass
+            return first + ("…" if more else "")
+
+        def _build_text(self):
+            out = Text()
+            if self._has_detail:
+                out.append("▾ " if self._expanded else "▸ ", style="dim")
+            out.append_text(self._header)
+            if not self._expanded:
+                return out
+            first_detail = True
+            for kind, val in self._items:
+                if kind == "thought":
+                    one = self._thought_summary(val)
+                    if not one:
+                        continue
+                    if not first_detail:
+                        out.append("\n")            # 与上一块之间留空行(tf=1 的 .blk 间距)
+                    out.append("\n▸ ", style="dim")
+                    out.append(one, style="dim")
+                    first_detail = False
+                else:
+                    raw_all = str(val).replace("\r", "")
+                    # 与 _drain 的 tf=1 同一判据:工具块续行(└─ / │)紧跟横幅不空行；
+                    # 新工具横幅/思考块之间空一行。
+                    _cont = ("└─" in raw_all) or ("│" in raw_all)
+                    lines = [ln for ln in raw_all.split("\n") if ln.strip()]
+                    if not lines:
+                        continue
+                    if not first_detail and not _cont:
+                        out.append("\n")
+                    for ln in lines:
+                        # 工具摘要在 tf=1 里本来就是整行(宽度按 term_cols 预截断)；这里不再加缩进
+                        # (多 2 列会把末尾 … 挤到下一行)。再兜底按显示宽度硬截一次，保证绝不折行。
+                        try:
+                            from wchat_py.render import display_width as _dw, _fit as _fit_s
+                            maxw = self._budget(0)
+                            if _dw(ln) > maxw:
+                                ln = _fit_s(ln, max(1, maxw - 1)) + "\033[0m…"
+                        except Exception:
+                            pass
+                        out.append("\n")
+                        out.append_text(Text.from_ansi(ln))
+                    first_detail = False
+            return out
+
+        def _refresh(self):
+            try:
+                self.update(self._build_text())
+            except Exception:
+                pass
+
+        def on_click(self, event):
+            if not self._has_detail:
+                return
+            try:
+                if self._expanded and int(getattr(event, "y", 0) or 0) > 0:
+                    return
+            except Exception:
+                pass
+            try:
+                event.stop()
+            except Exception:
+                pass
+            self._expanded = not self._expanded
+            self._needs_refresh = False
+            self._refresh()
 
     # handle_line 是否接受第 5 个参数(poll_pending):据此决定要不要把轮内补充消息的取件器传进去。
     # 保持向后兼容——旧的 4 参 handle_line(tests 里那种)照旧调用,不会 TypeError。
@@ -1008,6 +1166,106 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
         def action_cancel(self):
             self.dismiss(None)
+
+    class BackgroundBar(Static):
+        """本会话后台进程栏(默认隐藏):默认折叠成「N 个 Shell」,点击才展开明细。
+
+        只认 `bgproc.snapshot()` 里的本会话登记项;无进程时整条 display:none
+        不占布局高度。折叠态只有一行 `▸ N 个 Shell`(点整行展开);展开后显示
+        `▾ N 个 Shell` + 每进程一行命令/PID/状态/×:
+          · 点头行:展开/收起;
+          · 点进程行行尾 ×:立即停止该进程组(SIGTERM,超时补 SIGKILL)。
+        无进程时自动重置为折叠态;命令按可用宽度截断一行,点击列坐标用显示宽度算。
+        """
+
+        def __init__(self, content="", *args, **kwargs):
+            super().__init__(content, *args, **kwargs)
+            self._rows = []          # 展开态进程行: [(proc_id, x_of_close_button), ...]
+            self._expanded = False
+            self._n_procs = 0
+
+        def set_rows(self, procs, width=80):
+            try:
+                from wchat_py.render import ellipsis as _ell, display_width as _dw
+            except Exception:
+                _ell = lambda t, n=None: str(t or "")
+                _dw = lambda t: len(str(t or ""))
+            procs = list(procs or [])
+            self._n_procs = len(procs)
+            if not procs:
+                self._expanded = False
+                self._rows = []
+                try:
+                    self.update("")
+                except Exception:
+                    pass
+                return
+            W = max(20, int(width or 80))
+            out = Text()
+            arrow = "▾" if self._expanded else "▸"
+            out.append("  " + arrow, style="#bd93f9")
+            out.append(" %d 个 Shell" % len(procs), style="#6a6a6a")
+            meta = []
+            if self._expanded:
+                for p in procs:
+                    out.append("\n")
+                    status = "停止中" if p.get("status") == "stopping" else "运行中"
+                    prefix = "  >_ "
+                    suffix = "  · PID %d · %s  " % (int(p.get("pid") or 0), status)
+                    avail = max(6, W - _dw(prefix) - _dw(suffix) - 1)
+                    cmd = _ell(p.get("command") or "", avail)
+                    before_x = prefix + cmd + suffix
+                    xclose = _dw(before_x)
+                    out.append(before_x, style="#6a6a6a")
+                    out.append("×", style="#bd93f9")
+                    meta.append((p.get("id"), xclose))
+            self._rows = meta
+            try:
+                self.update(out)
+            except Exception:
+                pass
+
+        def on_click(self, event):
+            try:
+                y = int(getattr(event, "y", -1))
+                x = int(getattr(event, "x", -1))
+            except Exception:
+                return
+            if self._n_procs <= 0:
+                return
+            if y == 0:
+                # 头行:展开/收起(用户主动点击才展示明细)。
+                try:
+                    event.stop()
+                except Exception:
+                    pass
+                self._expanded = not self._expanded
+                try:
+                    self.app._bg_refresh(force=True)
+                except Exception:
+                    pass
+                return
+            if not self._expanded:
+                return
+            row = y - 1
+            if not (0 <= row < len(self._rows)):
+                return
+            proc_id, xclose = self._rows[row]
+            if not (xclose <= x <= xclose + 1):
+                return
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                from wchat_py import bgproc as _bgproc
+                _bgproc.request_stop(proc_id)
+            except Exception:
+                pass
+            try:
+                self.app._bg_refresh(force=True)
+            except Exception:
+                pass
 
     class WorkdirBar(Static):
         """输入框上方常驻的工作目录栏(可点)。点击 → 弹 WorkdirMenuModal。
@@ -1709,7 +1967,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            用 margin-top 而不是插空 Static:空 Static 会被"无纯空白子件"的闸门判红,
            且会污染消息列表。continuation(工具块的框线/状态行)不加 .blk。 */
         #content .blk { margin-top: 1; }
+        #content .activity { pointer: pointer; }
         #status { height: 0; padding: 0; margin: 0; }
+        /* 本会话后台进程栏:默认隐藏不占高度;有 run_in_background 进程时逐行显示,
+           行尾 × 可点立即停止。每行已在 set_rows 中按宽度截断,禁止自动折行。 */
+        #bgbar { height: auto; padding: 0; color: #6a6a6a; pointer: pointer;
+                 display: none; text-wrap: nowrap; text-overflow: ellipsis; }
+        #bgbar.shown { display: block; }
         /* 与输入框 placeholder 同一灰 + 斜体(#6a6a6a italic),深色终端上也看得清。
            旧值是 #666666:auto 标记又被 \033[2m(dim) 压暗成 ~#494949,几乎看不见。 */
         #status.on { height: auto; max-height: 6; padding: 0 1; color: #6a6a6a; text-style: italic; }
@@ -1915,6 +2179,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             # 与右侧文案的上一版(避免每 tick 都 update 触发无谓重绘)。
             self._foot_vendor = ""
             self._foot_last = None
+            self._bg_last = None
 
         def compose(self) -> ComposeResult:
             # 三栏并置(左:目录 / 中:文件预览 / 右:#contentbox 内容区)。
@@ -1950,6 +2215,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     yield _FastScroll(id="content")
                     yield Static(self._welcome_text(), id="welcome")
             yield Static("", id="status")
+            # 本会话后台进程栏(默认隐藏;有 run_in_background 进程时显示,行尾 × 停止)。
+            yield BackgroundBar("", id="bgbar")
             # 输入框**上方常驻**的工作目录栏(可点 → 在文件管理器打开 / 更换工作目录)。
             # 放 #status 与 #slashpanel 之间:既在输入框上方,又不打乱「/ 面板贴输入框正上方」的排布。
             yield WorkdirBar(self._workdir_bar_text(), id="workdirbar")
@@ -3176,7 +3443,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 cls = "blk" if getattr(self, "_has_blocks", False) else ""
                 self._set_welcome(False)
                 txt = self._simplest_status_text(0)
-                w = Static(txt, classes=cls) if cls else Static(txt)
+                cls = (cls + " activity").strip()
+                w = ActivityBlock(txt, classes=cls)
                 self._content().mount(w)
                 self._simplest_status = w
                 self._simplest_phase = 0
@@ -3202,7 +3470,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 return
             try:
                 from wchat_py.simplest import DONE
-                w.update(Text(DONE, style="dim italic"))
+                w.set_header(Text(DONE, style="dim italic"))
             except Exception:
                 pass
 
@@ -3229,6 +3497,45 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     pass
             self._finalize_live()
             self._simplest_show_waiting()
+
+        def _simplest_capture_thought(self, s):
+            """极简模式：思考增量不显示在正文，但存入当前活动块，展开时可看。"""
+            if not s:
+                return
+            w = getattr(self, "_simplest_status", None)
+            if w is not None:
+                try:
+                    w.add_thought(s)
+                except Exception:
+                    pass
+
+        def _simplest_capture_log(self, s):
+            """极简模式：stdout 写入(工具横幅/状态摘要)存入当前活动块。
+
+            先走 `_simplest_segment_end()` 保住"正文已出 → 工具轮新段"的边界：
+            若当前正文刚定稿，新等待块会在此创建，本条写入归入新块。
+            """
+            if not s:
+                return
+            self._simplest_segment_end()
+            if getattr(self, "_simplest_status", None) is None:
+                # 防御：空正文 stream 等极端顺序下先把块建出来，别把日志丢在无主处。
+                self._simplest_show_waiting()
+            w = getattr(self, "_simplest_status", None)
+            if w is not None:
+                try:
+                    w.add_log(s)
+                except Exception:
+                    pass
+
+        def _simplest_flush(self):
+            """一轮 drain 结束：把展开态积压的明细统一刷新一次(不每增量重排)。"""
+            w = getattr(self, "_simplest_status", None)
+            if w is not None:
+                try:
+                    w.flush_refresh()
+                except Exception:
+                    pass
 
         def _simplest_shell_start(self, total):
             """前台 shell 开始执行:记住起始时刻与限时(秒),到点后由 tick 切换成倒计时。
@@ -3262,7 +3569,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     if _el >= _CD_THRESHOLD:            # 跑超过 ~3s 才亮倒计时
                         import math as _math
                         _rem = max(0, _math.ceil(getattr(self, "_cd_total", 0.0) - _el))
-                w.update(self._simplest_status_text(self._simplest_phase, _rem))
+                w.set_header(self._simplest_status_text(self._simplest_phase, _rem))
             except Exception:
                 pass
 
@@ -3299,6 +3606,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._foot_refresh()
             self._sync_panes()        # 初始化三栏布局(目录默认收起 → 显示窄条;预览默认隐藏)
             self.set_interval(0.04, self._drain)
+            # 本会话后台进程栏:定时轮询台账(收割已退进程 + 到点补 SIGKILL),
+            # 有变化才重绘。首次立即刷一次。
+            try:
+                self._bg_refresh()
+                self._bg_timer = self.set_interval(0.25, self._bg_refresh)
+            except Exception:
+                self._bg_timer = None
             # 边改边看:每 2 秒轮询 git,有改动才刷新(目录树标色 + 当前预览 diff)。
             # 节流避免频繁起 git 子进程;git 非仓库/无变化时开销极小。
             try:
@@ -3467,9 +3781,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._q.put(("live", str(s), False))
 
         def reason(self, s):
-            # -simplest:思考文本完全不展示(整轮只留状态行 + 正文)。
-            if self._simplest_on():
-                return
+            # -simplest 下也不丢弃：进队列后由 _drain 收进活动块(折叠时不渲染)。
             self._q.put(("live", str(s), True))
 
         def _live_display(self):
@@ -3562,6 +3874,26 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     self._mount_markdown(answer)
                 except Exception:
                     self._mount(Text(answer))
+
+        def _bg_refresh(self, force=False):
+            """刷新输入框上方后台进程栏;无进程时隐藏不占高度。"""
+            try:
+                from wchat_py import bgproc as _bgproc
+                procs = _bgproc.snapshot()
+                try:
+                    W = self.screen.size.width or 80
+                except Exception:
+                    W = 80
+                sig = (W, tuple((p.get("id"), p.get("pid"), p.get("status"),
+                                 p.get("command")) for p in procs))
+                if not force and sig == getattr(self, "_bg_last", None):
+                    return
+                self._bg_last = sig
+                bar = self.query_one("#bgbar", BackgroundBar)
+                bar.set_rows(procs, W)
+                bar.set_class(bool(procs), "shown")
+            except Exception:
+                pass
 
         def _refresh_status(self):
             """状态区=**当前 auto 档位标记**(输入框上方常驻)。auto 未开则清空。
@@ -3862,19 +4194,23 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     if ev[0] == "shell_countdown_end":
                         self._simplest_shell_end(); continue
                     if ev[0] == "simplest_log":
-                        # -simplest:工具横幅/结果/输出箱不显示,只当"工具轮边界"信号
-                        # (收尾当前正文段 + 在下方起一条新的等待状态行;幂等)。
-                        self._simplest_segment_end()
+                        # -simplest:工具横幅/状态摘要不直接显示,收进当前活动块(展开可看);
+                        # 同一条事件仍承担"工具轮边界"语义(收尾正文段 + 起新等待块)。
+                        self._simplest_capture_log(ev[1])
                         continue
                     if ev[0] == "live":
                         if ev[2]:
-                            self._reason += ev[1]
+                            if self._simplest_on():
+                                self._simplest_capture_thought(ev[1])
+                            else:
+                                self._reason += ev[1]
+                                changed = True
                         else:
                             # -simplest:正文一开始就出现 → 把上头的「正在处理中」翻成「处理完成」。
                             if self._simplest_on() and getattr(self, "_simplest_status", None) is not None:
                                 self._simplest_flip_done()
                             self._answer += ev[1]
-                        changed = True
+                            changed = True
                     else:  # log:先定稿 live 再挂内容;auto 标记行只进状态区(不进内容区)
                         t = ev[1]
                         if "本次会话已自动放行" in t:
@@ -3914,6 +4250,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
                 self._scroll_end()
+            if self._simplest_on():
+                self._simplest_flush()
             self._refresh_status()
             self._foot_refresh()      # 底部状态行:token/模型/思考随 usage 与切换变化(纯内存读)
 
@@ -4158,6 +4496,12 @@ def run_tui(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_c
             _mouse = str(_me).strip().lower() not in ("0", "false", "no", "off")
         _app.run(mouse=_mouse)
     finally:
+        # A1:退出 wchat 自动收掉本会话起过的全部后台进程(不留给下次启动)。
+        try:
+            from wchat_py import bgproc as _bgproc
+            _bgproc.kill_all()
+        except Exception:
+            pass
         try:
             from wchat_py import render as _render
             _render.set_confirm_hook(None)

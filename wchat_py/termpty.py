@@ -57,6 +57,11 @@ def install_signal_cleanup(extra=None):
 
     def _on_term(signum, frame):
         kill_active_group()
+        try:
+            from wchat_py import bgproc as _bgproc
+            _bgproc.kill_all()
+        except Exception:
+            pass
         if extra is not None:
             try:
                 extra()

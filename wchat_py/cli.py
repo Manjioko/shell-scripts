@@ -211,7 +211,14 @@ def _call_llm(msgs, model, on_text=None, on_reason=None):
         _tlist = []
     _model = model or os.environ.get("WCHAT_MODEL") or os.environ.get("FLASH_MODEL", "")
     _think = os.environ.get("WCHAT_THINKING", "enabled") or "enabled"
-    req = {"model": _model, "messages": msgs,
+    # 后台进程变化(用户停止/自然退出)只挂到本次请求尾部,不落会话历史。
+    _req_msgs = msgs
+    try:
+        from wchat_py import bgproc as _bgproc
+        _req_msgs = _bgproc.with_events_note(msgs)
+    except Exception:
+        _req_msgs = msgs
+    req = {"model": _model, "messages": _req_msgs,
            "thinking": _think, "tools": _tlist}
     _ref_tmp = None
     try:
@@ -284,7 +291,7 @@ def _call_llm(msgs, model, on_text=None, on_reason=None):
         try:
             from wchat_py import apilog as _apilog
             _apilog.record(
-                "main", _model, msgs,
+                "main", _model, _req_msgs,
                 usage={"prompt": os.environ.get("WCHAT_LAST_PROMPT_TOKENS"),
                        "cached": os.environ.get("WCHAT_LAST_CACHED_TOKENS"),
                        "image": os.environ.get("WCHAT_LAST_IMAGE_TOKENS"),

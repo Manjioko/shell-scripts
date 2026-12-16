@@ -816,6 +816,12 @@ def _on_term(signum, frame):
     except Exception:
         pass
     try:
+        # 会话内 run_in_background 起的后台进程也随主进程退出一起收掉。
+        from wchat_py import bgproc as _bgproc
+        _bgproc.kill_all()
+    except Exception:
+        pass
+    try:
         _atexit_stop()
     except Exception:
         pass

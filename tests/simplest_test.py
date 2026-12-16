@@ -8,6 +8,8 @@
      · 开:正文照常流式上屏;思考、工具横幅(经 stdout)全隐藏;有一条状态行且结束由
        「正在处理中,请稍后...」改成「处理完成」。
      · 关(不加 -simplest):思考/工具/正文都照旧显示,且**没有**状态行 —— 证明默认档不受影响。
+  C. 一回合内正文↔工具逐段循环;D. 前台耗时 shell 倒计时。
+  E. 可点击活动折叠块:折叠隐藏/点击展开思考+工具摘要/再点收起/运行中展开/历史加载不变。
 
 textual 未安装 → SKIP(rc=77,不计红)。用法:python3 tests/simplest_test.py
 """
@@ -375,6 +377,345 @@ except Exception as _e:
     import traceback
     traceback.print_exc()
     ck("倒计时检查无异常", False, repr(_e))
+
+# ---- E. 极简可点击活动折叠块:展开看思考+工具调用摘要,历史不变 ----
+import threading  # noqa: E402
+
+
+async def _collapsible_check():
+    os.environ["WCHAT_TF"] = "0"
+
+    def handle_line(text, emit, stream, reason):
+        reason("思考甲-THINK-A")
+        sys.stdout.write(" \033[36m⏺\033[0m 工具甲-TOOL-A\n")
+        sys.stdout.write("   \033[2m└─ 完成 · 共 2 行\033[0m\n")
+        for ch in "正文一":
+            stream(ch)
+        sys.stdout.write(" \033[36m⏺\033[0m 工具乙-TOOL-B\n")
+        reason("思考乙-THINK-B")
+        stream("正文二")
+
+    app = tui.make_app(handle_line)
+    res = {}
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one("#input", TextArea)
+        inp.text = "hi"
+        await pilot.press("enter")
+        await pilot.pause()
+        await asyncio.sleep(0.5)
+        await pilot.pause()
+        res["collapsed"] = _content_text(app)
+        blocks = list(app.query(".activity"))
+        res["n_blocks"] = len(blocks)
+        res["has_arrow"] = bool(blocks) and "▸" in _content_text(app)
+        if blocks:
+            await pilot.click(blocks[0], offset=(0, 0))
+            await pilot.pause()
+            res["expanded"] = _content_text(app)
+            # 点明细区(非头行)不应误收起
+            try:
+                await pilot.click(blocks[0], offset=(2, 2))
+                await pilot.pause()
+            except Exception:
+                pass
+            res["after_body_click"] = _content_text(app)
+            await pilot.click(blocks[0], offset=(0, 0))
+            await pilot.pause()
+            res["collapsed2"] = _content_text(app)
+        if len(blocks) > 1:
+            await pilot.click(blocks[1], offset=(0, 0))
+            await pilot.pause()
+            res["expanded2"] = _content_text(app)
+    return res
+
+
+try:
+    _co = asyncio.run(_collapsible_check())
+    ck("折叠:2 个状态段各自成块", _co.get("n_blocks") == 2, repr(_co.get("n_blocks")))
+    ck("折叠:有隐藏内容时行首有 ▸", _co.get("has_arrow") is True)
+    ck("折叠:默认不显示思考/工具内容",
+       all(k not in _co["collapsed"] for k in ("THINK-A", "TOOL-A", "TOOL-B", "THINK-B")),
+       repr(_co["collapsed"][-200:]))
+    ck("展开:显示本段思考全文", "THINK-A" in _co.get("expanded", ""), repr(_co.get("expanded", "")[-200:]))
+    ck("展开:显示本段工具调用摘要", "TOOL-A" in _co.get("expanded", "")
+       and "完成 · 共 2 行" in _co.get("expanded", ""), repr(_co.get("expanded", "")[-200:]))
+    ck("展开:不串入别段内容", "THINK-B" not in _co.get("expanded", ""),
+       repr(_co.get("expanded", "")[-200:]))
+    ck("展开:点明细区不误收起", "THINK-A" in _co.get("after_body_click", ""))
+    ck("再点:收起后明细再次隐藏",
+       all(k not in _co.get("collapsed2", "") for k in ("THINK-A", "TOOL-A")),
+       repr(_co.get("collapsed2", "")[-200:]))
+    ck("第二段展开:工具乙 + 思考乙归到第二块",
+       "TOOL-B" in _co.get("expanded2", "") and "THINK-B" in _co.get("expanded2", ""),
+       repr(_co.get("expanded2", "")[-200:]))
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("极简折叠块行为检查无异常", False, repr(_e))
+
+
+async def _live_expand_check():
+    os.environ["WCHAT_TF"] = "0"
+    gate = threading.Event()
+
+    def handle_line(text, emit, stream, reason):
+        reason("LIVE-THINK-X")
+        gate.wait(2.0)
+        stream("LIVE-ANSWER")
+
+    app = tui.make_app(handle_line)
+    res = {}
+    async with app.run_test() as pilot:
+        try:
+            await pilot.pause()
+            inp = app.query_one("#input", TextArea)
+            inp.text = "hi"
+            await pilot.press("enter")
+            await pilot.pause()
+            # 等隐藏思考进入当前活动块(折叠中不可见)
+            for _ in range(40):
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                w = getattr(app, "_simplest_status", None)
+                if w is not None and getattr(w, "_has_detail", False):
+                    break
+            w = getattr(app, "_simplest_status", None)
+            res["running_head"] = _content_text(app)
+            if w is not None:
+                await pilot.click(w, offset=(0, 0))
+                await pilot.pause()
+                res["running_expanded"] = _content_text(app)
+            gate.set()
+            for _ in range(80):
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                if not getattr(app, "_busy", False):
+                    break
+            await pilot.pause()
+            res["done"] = _content_text(app)
+        finally:
+            gate.set()
+    return res
+
+
+try:
+    _lv = asyncio.run(_live_expand_check())
+    ck("运行中折叠:初始不可见思考内容", "LIVE-THINK-X" not in _lv.get("running_head", ""),
+       repr(_lv.get("running_head", "")[-160:]))
+    ck("运行中点击:可展开实时思考", "LIVE-THINK-X" in _lv.get("running_expanded", ""),
+       repr(_lv.get("running_expanded", "")[-200:]))
+    ck("运行中展开后完成:头变处理完成且保持展开",
+       "处理完成" in _lv.get("done", "") and "LIVE-THINK-X" in _lv.get("done", ""),
+       repr(_lv.get("done", "")[-200:]))
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("极简运行中展开检查无异常", False, repr(_e))
+
+
+async def _history_no_fold_check():
+    os.environ["WCHAT_TF"] = "0"
+    app = tui.make_app(lambda *a: None)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        msgs = [
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": "问"},
+            {"role": "assistant", "content": "答", "reasoning_content": "历史思考",
+             "tool_calls": [{"id": "c1", "type": "function",
+                             "function": {"name": "read_file", "arguments": "{}"}}]},
+            {"role": "tool", "content": "历史工具结果", "tool_call_id": "c1"},
+        ]
+        app._mount_history(msgs, "")
+        await pilot.pause()
+        return _content_text(app), len(list(app.query(".activity")))
+
+
+try:
+    _ht, _hn = asyncio.run(_history_no_fold_check())
+    ck("历史加载不新增折叠块(保持现状)", _hn == 0, repr(_hn))
+    ck("历史内容仍照旧平铺", "历史思考" in _ht and "历史工具结果" in _ht, repr(_ht[-160:]))
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("历史不变检查无异常", False, repr(_e))
+
+
+# ---- E2. 展开明细按真实调用顺序交错,且思考只展示一行(后续行丢弃) ----
+async def _order_trunc_check():
+    os.environ["WCHAT_TF"] = "0"
+
+    def handle_line(text, emit, stream, reason):
+        reason("第一段思考-ORD-1\n第二行不该显示-DROP-1\n第三行-DROP-2")
+        sys.stdout.write(" \033[36m⏺\033[0m 工具甲-TOOL-ORD-A\n")
+        sys.stdout.write("   \033[2m└─ 完成 · 共 1 行\033[0m\n")
+        reason("第二段思考-ORD-2\n丢弃-DROP-3")
+        sys.stdout.write(" \033[36m⏺\033[0m 工具乙-TOOL-ORD-B\n")
+        stream("ORDER-ANSWER")
+
+    app = tui.make_app(handle_line)
+    res = {}
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one("#input", TextArea)
+        inp.text = "hi"
+        await pilot.press("enter")
+        await pilot.pause()
+        await asyncio.sleep(0.4)
+        await pilot.pause()
+        blocks = list(app.query(".activity"))
+        res["n"] = len(blocks)
+        if blocks:
+            await pilot.click(blocks[0], offset=(0, 0))
+            await pilot.pause()
+            res["txt"] = _content_text(app)
+    return res
+
+
+try:
+    _ot = asyncio.run(_order_trunc_check())
+    _t = _ot.get("txt", "")
+    ck("顺序:思考/工具在同块内按真实顺序交错",
+       _ot.get("n") == 1
+       and _t.find("ORD-1") >= 0
+       and _t.find("ORD-1") < _t.find("TOOL-ORD-A") < _t.find("ORD-2") < _t.find("TOOL-ORD-B"),
+       repr(_t[-300:]))
+    ck("顺序:思考只展示一行(省略号 + 后续行丢弃)",
+       "ORD-1…" in _t and "ORD-2…" in _t
+       and all(x not in _t for x in ("DROP-1", "DROP-2", "DROP-3")),
+       repr(_t[-300:]))
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("顺序/一行思考检查无异常", False, repr(_e))
+
+
+# ---- E3. 展开后工具/思考都强制一行(对齐 tf=1,绝不折行;含 scrollbar slack) ----
+async def _line_fit_check():
+    os.environ["WCHAT_TF"] = "0"
+
+    def handle_line(text, emit, stream, reason):
+        reason("THINK-LONG " + "思考很长" * 80 + "\nSECOND-LINE-DROPPED")
+        sys.stdout.write(" \033[36m⏺\033[0m shell · 限时120秒 · " + "command-arg " * 60 + "\n")
+        sys.stdout.write("   \033[2m└─ 完成 · 共 1 行\033[0m\n")
+        sys.stdout.write(" \033[36m⏺\033[0m read_file · {\"path\":\"/x\"}\n")
+        sys.stdout.write("   \033[2m└─ 已读取 /x(2 行)\033[0m\n")
+        stream("FIT-ANSWER")
+
+    app = tui.make_app(handle_line)
+    res = {}
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        inp = app.query_one("#input", TextArea)
+        inp.text = "hi"
+        await pilot.press("enter")
+        await pilot.pause()
+        await asyncio.sleep(0.4)
+        await pilot.pause()
+        blocks = list(app.query(".activity"))
+        if blocks:
+            await pilot.click(blocks[0], offset=(0, 0))
+            await pilot.pause()
+            w = blocks[0]
+            plain = w.content.plain if hasattr(w.content, "plain") else str(w.content)
+            res["lines"] = plain.splitlines()
+            res["height"] = w.size.height
+            res["width"] = w.size.width
+    return res
+
+
+try:
+    from wchat_py.render import display_width as _dw  # noqa: E402
+    _lf = asyncio.run(_line_fit_check())
+    _lines = _lf.get("lines", [])
+    ck("一行不折:展开块高 == 可见行数(无折行)",
+       bool(_lines) and _lf.get("height") == len(_lines),
+       "height=%r lines=%r" % (_lf.get("height"), _lines))
+    ck("一行不折:每行显示宽度不超过控件宽度",
+       bool(_lines) and all(_dw(x) <= _lf.get("width", 0) for x in _lines),
+       "width=%r max=%r" % (_lf.get("width"),
+                            max((_dw(x) for x in _lines), default=0)))
+    ck("一行不折:思考/两个工具块各一行(共 8 行含 2 个空行)",
+       len(_lines) == 8, repr(_lines))
+    ck("一行不折:思考后续行仍被丢弃", all("SECOND-LINE-DROPPED" not in x for x in _lines),
+       repr(_lines))
+    ck("间距:思考与工具块之间、两个工具块之间各留一空行(tf=1 同款)",
+       len(_lines) == 8 and _lines[2] == "" and _lines[5] == ""
+       and "shell" in _lines[3] and "完成" in _lines[4]
+       and "read_file" in _lines[6] and "已读取" in _lines[7],
+       repr(_lines))
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("一行不折检查无异常", False, repr(_e))
+
+
+# 真正走 Rich/Textual 的屏幕渲染(SVG)而不只是读 .content：
+# 曾因 ActivityBlock 误覆盖 Textual 内部方法 _render_content，导致真终端整块不画(用户实报白屏)。
+async def _actual_render_check():
+    os.environ["WCHAT_TF"] = "0"
+    gate = threading.Event()
+
+    def handle_line(text, emit, stream, reason):
+        reason("THINK-SCREEN")
+        gate.wait(2.0)
+        stream("ANSWER-SCREEN")
+
+    app = tui.make_app(handle_line)
+    res = {}
+    async with app.run_test(size=(80, 24)) as pilot:
+        try:
+            await pilot.pause()
+            inp = app.query_one("#input", TextArea)
+            inp.text = "hi"
+            await pilot.press("enter")
+            await pilot.pause()
+            for _ in range(40):
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                w = getattr(app, "_simplest_status", None)
+                if w is not None:
+                    break
+            await pilot.pause()
+            await asyncio.sleep(0.15)
+            await pilot.pause()
+            res["running_svg"] = app.export_screenshot()
+            gate.set()
+            for _ in range(80):
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                if not getattr(app, "_busy", False):
+                    break
+            await pilot.pause()
+            res["done_svg"] = app.export_screenshot()
+        finally:
+            gate.set()
+    return res
+
+
+def _svg_plain(svg):
+    """从 Textual export_screenshot 的 SVG 里抽回屏幕文字(逐字符带样式时被拆成多段)。"""
+    import html as _html
+    import re as _re
+    return _html.unescape("".join(_re.findall(r"<text[^>]*>([^<]*)</text>", svg or "")))
+
+
+try:
+    _rs = asyncio.run(_actual_render_check())
+    _run_txt = _svg_plain(_rs.get("running_svg", ""))
+    _done_txt = _svg_plain(_rs.get("done_svg", ""))
+    ck("真实渲染:运行中状态块真的画到屏幕上", "正在处理中" in _run_txt,
+       "屏幕文字=%r" % _run_txt[:160])
+    ck("真实渲染:完成后的状态头与正文都上屏",
+       "处理完成" in _done_txt and "ANSWER-SCREEN" in _done_txt,
+       "屏幕文字=%r" % _done_txt[:200])
+    ck("真实渲染:折叠态思考文本不画到屏幕上",
+       "THINK-SCREEN" not in _done_txt, "思考内容泄漏到屏幕")
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("真实屏幕渲染检查无异常", False, repr(_e))
 
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)

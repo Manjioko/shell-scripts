@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""后台进程台账 + TUI 后台栏闸门(全离线)。
+
+守:
+  1. run_in_background 启动的进程登记进本会话台账;点停止/request_stop 用 killpg
+     收掉整棵进程树,并 poll 收割(无僵尸);
+  2. 进程自己退出 → poll 自动移除;
+  3. kill_all 收掉忽略 SIGTERM 的进程(SIGTERM→宽限→SIGKILL),退出清理生效;
+  4. TUI #bgbar:无进程隐藏不占高;有进程显示命令/PID/状态/×;点 × 停止,
+     点非 × 区域不误停;多进程各自一行;
+  5. toolrun 的后台分支真的登记台账。
+"""
+import asyncio
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+os.environ["WCHAT_NO_SETUP"] = "1"
+os.environ["WCHAT_API_LOG"] = "0"
+
+
+def _has_textual(exe=None):
+    try:
+        if exe is None:
+            import textual  # noqa: F401
+            return True
+        return subprocess.run([exe, "-c", "import textual"],
+                              capture_output=True, timeout=30).returncode == 0
+    except Exception:
+        return False
+
+
+if not _has_textual():
+    if not os.environ.get("WCHAT_TUI_REEXEC"):
+        for _exe in (os.environ.get("WCHAT_TUI_PY"),
+                     os.path.expanduser("~/.ct/venv/bin/python"),
+                     os.path.join(REPO, ".scratch", "tui_venv", "bin", "python")):
+            if _exe and os.path.exists(_exe) and _has_textual(_exe):
+                os.environ["WCHAT_TUI_REEXEC"] = "1"
+                os.execv(_exe, [_exe, os.path.abspath(__file__)] + sys.argv[1:])
+    print("SKIP: textual 未安装且找不到带 textual 的解释器")
+    print("RESULT total=0 pass=0 fail=0")
+    sys.exit(77)
+
+from wchat_py import bgproc, tui  # noqa: E402
+from textual.widgets import TextArea  # noqa: E402
+
+P = F = 0
+_LOGS = []
+
+
+def ck(name, ok, detail=""):
+    global P, F
+    if ok:
+        P += 1
+        print("  ok   %s" % name)
+    else:
+        F += 1
+        print("  FAIL %s%s" % (name, (": " + str(detail)) if detail else ""))
+
+
+def spawn(cmd, label=None):
+    fd, log = tempfile.mkstemp(prefix="bg_gate_")
+    os.close(fd)
+    _LOGS.append(log)
+    with open(log, "ab") as lf:
+        p = subprocess.Popen(["bash", "-c", cmd], stdin=subprocess.DEVNULL,
+                             stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+    ident = bgproc.register(p, label if label is not None else cmd, log)
+    return ident, p, log
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def wait_gone(pids, timeout=3.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if not any(pid_alive(x) for x in pids):
+            return True
+        time.sleep(0.04)
+    return not any(pid_alive(x) for x in pids)
+
+
+def cleanup_all():
+    try:
+        bgproc.kill_all(grace=0.2)
+    except Exception:
+        pass
+    for p in _LOGS:
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+
+
+print("=== 1. 台账:登记/查看/点停止收进程组/收割 ===")
+bgproc.reset_for_tests()
+childf = tempfile.mktemp(prefix="bg_child_")
+ident, p, _log = spawn("sleep 41 & echo $! > %s; wait" % childf, label="my-service")
+for _ in range(50):
+    if os.path.exists(childf) and open(childf).read().strip():
+        break
+    time.sleep(0.03)
+child = int(open(childf).read().strip()) if os.path.exists(childf) else 0
+try:
+    os.unlink(childf)
+except OSError:
+    pass
+snap = bgproc.snapshot()
+ck("登记后 snapshot 可见", len(snap) == 1 and snap[0]["id"] == ident
+   and snap[0]["command"] == "my-service" and snap[0]["status"] == "running", snap)
+ck("进程真的活着(bash + 子 sleep)", pid_alive(p.pid) and child > 0 and pid_alive(child),
+   (p.pid, child))
+ck("request_stop 返回 True", bgproc.request_stop(ident) is True)
+gone = False
+_end = time.time() + 3.0
+while time.time() < _end:
+    bgproc.poll()
+    if not pid_alive(p.pid) and not pid_alive(child):
+        gone = True
+        break
+    time.sleep(0.04)
+ck("停止后父进程与子进程都被收掉(killpg 覆盖整组)", gone, (pid_alive(p.pid), pid_alive(child)))
+for _ in range(40):
+    if not bgproc.poll():
+        break
+    time.sleep(0.05)
+ck("停止后 poll 自动移出台账并已收割", bgproc.snapshot() == [] and p.returncode is not None,
+   (bgproc.snapshot(), p.returncode))
+ck("已不存在的 id 再停返回 False", bgproc.request_stop(ident) is False)
+_ev1 = bgproc.drain_events()
+ck("用户停止产生 user_stopped 事件(含 id/PID/命令,供模型感知)",
+   len(_ev1) == 1 and _ev1[0]["kind"] == "user_stopped"
+   and _ev1[0]["id"] == ident and _ev1[0]["pid"] == p.pid
+   and _ev1[0]["command"] == "my-service", _ev1)
+
+print("=== 2. 进程自己退出 → poll 自动移除 ===")
+ident2, p2, _l2 = spawn("exit 0")
+for _ in range(40):
+    bgproc.poll()
+    if not bgproc.snapshot():
+        break
+    time.sleep(0.05)
+ck("自然退出后 snapshot 为空且已收割", bgproc.snapshot() == [] and p2.returncode == 0,
+   (bgproc.snapshot(), p2.returncode))
+_ev2 = bgproc.drain_events()
+ck("自然退出产生 exited 事件(含退出码)",
+   len(_ev2) == 1 and _ev2[0]["kind"] == "exited"
+   and _ev2[0]["pid"] == p2.pid and _ev2[0]["rc"] == 0, _ev2)
+
+print("=== 3. kill_all:忽略 TERM 的进程也会被 SIGKILL 收掉 ===")
+ident3, p3, _l3 = spawn("trap '' TERM; sleep 42")
+time.sleep(0.25)
+ck("忽略 TERM 进程已运行", pid_alive(p3.pid), p3.pid)
+left = bgproc.kill_all(grace=0.2)
+ck("kill_all 返回 0 残留", left == 0, left)
+ck("忽略 TERM 的进程已被收掉", wait_gone([p3.pid], 2.0), pid_alive(p3.pid))
+ck("kill_all 后台账为空", bgproc.snapshot() == [], bgproc.snapshot())
+
+print("=== 4. toolrun 后台分支登记台账 ===")
+os.environ["WCHAT_AUTO_LOG"] = "0"
+_alog = tempfile.mktemp(prefix="bg_audit_")
+os.environ["AUTO_AUDIT_LOG"] = _alog
+from wchat_py import toolrun as TR  # noqa: E402
+_orig_seam = TR._seam
+class _ApproveSeam:
+    def _auth_think(self, cmd):
+        return ("Y", "")
+    def _shell_approved(self, cmd, strict=False, reason=""):
+        return True
+    def _bump_auto(self):
+        pass
+TR._seam = lambda: _ApproveSeam()
+try:
+    out = TR._run_tool("run_shell_command",
+                       json.dumps({"command": "sleep 43", "run_in_background": True,
+                                   "reason": "bg-gate"}))
+finally:
+    TR._seam = _orig_seam
+    os.environ.pop("WCHAT_AUTO_LOG", None)
+    os.environ.pop("AUTO_AUDIT_LOG", None)
+    try:
+        os.unlink(_alog)
+    except OSError:
+        pass
+ck("工具返回后台启动 PID 与日志", "服务已在后台启动" in (out or "") and "PID" in (out or ""), out[:120])
+_snaps = bgproc.snapshot()
+ck("toolrun 起后台后台账有该项且命令正确",
+   len(_snaps) == 1 and _snaps[0]["command"] == "sleep 43"
+   and str(_snaps[0]["pid"]) in (out or ""), _snaps)
+bgproc.kill_all(grace=0.2)
+
+print("=== 5. TUI #bgbar:隐藏/显示/点击×停止/点空白不误停 ===")
+
+
+async def _tui_check():
+    os.environ["WCHAT_TF"] = "0"
+    bgproc.reset_for_tests()
+    # 先确认无进程:栏存在但隐藏(0 高)
+    app = tui.make_app(lambda *a: None)
+    res = {}
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        bar = app.query_one("#bgbar")
+        res["hidden_h"] = bar.region.height
+        res["hidden_disp"] = str(bar.styles.display)
+        ident4, p4, _l4 = spawn("sleep 44", label="npm run dev -- --port 3000")
+        ident5, p5, _l5 = spawn("sleep 45", label="python3 -m http.server 8080")
+        for _ in range(50):
+            await pilot.pause()
+            await asyncio.sleep(0.03)
+            app._bg_refresh()
+            if bar.has_class("shown"):
+                break
+        await pilot.pause()
+        res["shown"] = bar.has_class("shown")
+        txt = bar.content.plain if hasattr(bar.content, "plain") else str(bar.content)
+        res["txt_collapsed"] = txt
+        res["h_collapsed"] = bar.region.height
+        res["rows_collapsed"] = list(getattr(bar, "_rows", []))
+        # 默认折叠:点一下头行才展开
+        await pilot.click(bar, offset=(0, 0))
+        await pilot.pause()
+        res["h_expanded"] = bar.region.height
+        res["txt_expanded"] = bar.content.plain if hasattr(bar.content, "plain") else str(bar.content)
+        res["rows_expanded"] = list(getattr(bar, "_rows", []))
+        # 点第一行明细的空白(命令开头,非 ×)不应停止
+        await pilot.click(bar, offset=(0, 1))
+        await pilot.pause()
+        res["after_blank"] = [x["id"] for x in bgproc.snapshot()]
+        # 点第一行进程的 × (展开后 y=1) 应立即停止该进程(仅第一个)
+        x0 = res["rows_expanded"][0][1] if res["rows_expanded"] else 0
+        await pilot.click(bar, offset=(x0, 1))
+        await pilot.pause()
+        for _ in range(80):
+            await pilot.pause()
+            await asyncio.sleep(0.03)
+            app._bg_refresh()
+            if len(bgproc.snapshot()) < 2:
+                break
+        await pilot.pause()
+        res["after_x"] = [x["id"] for x in bgproc.snapshot()]
+        res["txt_after_x"] = bar.content.plain if hasattr(bar.content, "plain") else str(bar.content)
+        res["h_after_x"] = bar.region.height
+        res["p4_alive"] = pid_alive(p4.pid)
+        res["p5_alive"] = pid_alive(p5.pid)
+        # 停掉余下进程 → 自动隐藏且重置为折叠态
+        bgproc.request_stop(ident5)
+        for _ in range(80):
+            await pilot.pause()
+            await asyncio.sleep(0.03)
+            app._bg_refresh()
+            if not bgproc.snapshot():
+                break
+        app._bg_refresh(force=True)
+        await pilot.pause()
+        res["hidden_again"] = (not bar.has_class("shown")) and bar.region.height == 0
+        res["expanded_reset"] = getattr(bar, "_expanded", None) is False
+        # 再起一个 → 仍默认折叠
+        ident7, p7, _l7 = spawn("sleep 45", label="third-service")
+        for _ in range(50):
+            await pilot.pause()
+            await asyncio.sleep(0.03)
+            app._bg_refresh()
+            if bar.has_class("shown"):
+                break
+        await pilot.pause()
+        res["txt_third"] = bar.content.plain if hasattr(bar.content, "plain") else str(bar.content)
+        res["h_third"] = bar.region.height
+        bgproc.request_stop(ident7)
+        for _ in range(80):
+            await pilot.pause()
+            await asyncio.sleep(0.03)
+            app._bg_refresh()
+            if not bgproc.snapshot():
+                break
+    return res
+
+
+try:
+    _r = asyncio.run(_tui_check())
+    ck("无进程时 #bgbar 隐藏且高 0", _r["hidden_h"] == 0, _r["hidden_h"])
+    ck("有进程时默认折叠成一行计数(不展示命令/×)",
+       _r["shown"] is True and _r["h_collapsed"] == 1
+       and "2 个 Shell" in _r["txt_collapsed"]
+       and "npm run dev" not in _r["txt_collapsed"]
+       and "×" not in _r["txt_collapsed"]
+       and _r["rows_collapsed"] == [],
+       (_r["h_collapsed"], _r["txt_collapsed"]))
+    ck("点击头行才展开:头 + 每进程一行(命令/PID/状态/×)",
+       _r["h_expanded"] == 3 and "▾ 2 个 Shell" in _r["txt_expanded"]
+       and "npm run dev -- --port 3000" in _r["txt_expanded"]
+       and "python3 -m http.server 8080" in _r["txt_expanded"]
+       and "PID" in _r["txt_expanded"] and "运行中" in _r["txt_expanded"]
+       and "×" in _r["txt_expanded"],
+       (_r["h_expanded"], _r["txt_expanded"]))
+    ck("展开后点普通明细空白不误停", len(_r["after_blank"]) == 2, _r["after_blank"])
+    ck("点第一行进程 × 只停第一个,余下仍保持展开",
+       len(_r["after_x"]) == 1 and _r["after_x"][0].endswith("-2")
+       and _r["h_after_x"] == 2 and "1 个 Shell" in _r["txt_after_x"],
+       (_r["after_x"], _r["h_after_x"], _r["txt_after_x"]))
+    ck("被点停止的进程真死了,另一个还活着",
+       _r["p4_alive"] is False and _r["p5_alive"] is True,
+       (_r["p4_alive"], _r["p5_alive"]))
+    ck("停完最后一个后 #bgbar 自动隐藏且重置折叠态",
+       _r["hidden_again"] is True and _r["expanded_reset"] is True,
+       (_r["hidden_again"], _r.get("expanded_reset")))
+    ck("再次出现后台进程仍默认折叠(不自动展开)",
+       _r["h_third"] == 1 and "third-service" not in _r["txt_third"],
+       (_r["h_third"], _r["txt_third"]))
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("TUI #bgbar 检查无异常", False, repr(_e))
+
+print("=== 6. run_tui 退出 finally 收掉全部后台进程(A1) ===")
+bgproc.reset_for_tests()
+_ident6, p6, _l6 = spawn("trap '' TERM; sleep 46")
+time.sleep(0.2)
+_orig_ma = tui.make_app
+
+
+class _FakeApp:
+    def run(self, mouse=True):
+        return 0
+
+
+try:
+    tui.make_app = lambda *a, **kw: _FakeApp()
+    tui.run_tui(lambda *a: None)
+finally:
+    tui.make_app = _orig_ma
+ck("run_tui 退出后忽略 TERM 的后台进程也被收掉",
+   wait_gone([p6.pid], 2.0) and bgproc.snapshot() == [],
+   (pid_alive(p6.pid), bgproc.snapshot()))
+
+print("=== 7. SIGTERM 清理处理器也收后台进程 ===")
+bgproc.reset_for_tests()
+_sig_code = (
+    "import os,sys,time\n"
+    "sys.path.insert(0, %r)\n"
+    "os.environ['WCHAT_NO_SETUP']='1'\n"
+    "from wchat_py import bgproc, termpty\n"
+    "import subprocess\n"
+    "p=subprocess.Popen(['bash','-c','sleep 47'],stdin=subprocess.DEVNULL,"
+    "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)\n"
+    "bgproc.register(p,'sleep 47','')\n"
+    "termpty.install_signal_cleanup()\n"
+    "print(p.pid, flush=True)\n"
+    "time.sleep(60)\n"
+) % REPO
+_proc = subprocess.Popen([sys.executable, "-c", _sig_code], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+try:
+    line = _proc.stdout.readline().strip()
+    spid = int(line) if line.isdigit() else 0
+    time.sleep(0.3)
+    alive_before = bool(spid) and pid_alive(spid)
+    _proc.send_signal(signal.SIGTERM)
+    _proc.wait(timeout=10)
+    gone = wait_gone([spid], 2.0) if spid else False
+finally:
+    if _proc.poll() is None:
+        _proc.kill(); _proc.wait()
+ck("信号清理前子进程活着", alive_before, spid)
+ck("wchat 收到 SIGTERM 后后台进程也被收掉", gone, spid)
+
+print("=== 8. 模型侧感知:background_processes 工具 + 变化附注注入 ===")
+bgproc.reset_for_tests()
+from wchat_py import toolrun as TR2  # noqa: E402
+_no = TR2._run_tool("background_processes", "{}")
+ck("无后台进程时工具明说没有", "没有后台进程" in (_no or ""), repr(_no)[:160])
+_id8, p8, _l8 = spawn("sleep 48", label="node server.js --port 8080")
+_tool8 = TR2._run_tool("background_processes", "{}")
+ck("工具列出 PID/命令/状态/日志",
+   all(x in (_tool8 or "") for x in ("PID=%d" % p8.pid, "node server.js --port 8080",
+                                      "运行中", "日志")), repr(_tool8)[:200])
+ck("工具说明只读/由用户点 × 停止", "只读" in (_tool8 or "") and "×" in (_tool8 or ""),
+   repr(_tool8)[-120:])
+# 用户停止 → with_events_note 把变化挂到最后一条消息尾部,不改原消息/不落历史
+bgproc.request_stop(_id8)
+for _ in range(60):
+    bgproc.poll()
+    if not bgproc.snapshot():
+        break
+    time.sleep(0.04)
+_orig_msgs = [{"role": "user", "content": "继续"}]
+_got_msgs = bgproc.with_events_note(_orig_msgs)
+ck("变化附注只改请求副本(不修改原 messages)",
+   _orig_msgs[0]["content"] == "继续" and _got_msgs is not _orig_msgs
+   and isinstance(_got_msgs[-1], dict), (_orig_msgs, _got_msgs))
+_tail = _got_msgs[-1].get("content") or ""
+ck("附注直接点名被停进程:状态变化 + id/PID/命令 + 无需再调工具",
+   "后台进程状态变化" in _tail and "用户已手动停止后台进程" in _tail
+   and ("id=%s" % _id8) in _tail and ("PID=%d" % p8.pid) in _tail
+   and "node server.js" in _tail and "无需再调用工具确认" in _tail,
+   repr(_tail)[:320])
+ck("无新变化时不再重复注入(原样返回)",
+   bgproc.with_events_note(_orig_msgs) is _orig_msgs)
+# 退出事件(非零退出码)
+_id9, p9, _l9 = spawn("exit 3", label="crasher")
+for _ in range(60):
+    bgproc.drain_events() if False else bgproc.poll()
+    if not bgproc.snapshot():
+        break
+    time.sleep(0.04)
+_ev9 = bgproc.drain_events()
+ck("非零退出事件含真实退出码", len(_ev9) == 1 and _ev9[0]["kind"] == "exited"
+   and _ev9[0]["rc"] == 3, _ev9)
+# list 型 content 的请求也能挂载
+_id10, p10, _l10 = spawn("sleep 49", label="list-content-svc")
+bgproc.request_stop(_id10)
+for _ in range(60):
+    bgproc.poll()
+    if not bgproc.snapshot():
+        break
+    time.sleep(0.04)
+_lm = [{"role": "user", "content": [{"type": "text", "text": "看图"}]}]
+_lr = bgproc.with_events_note(_lm)
+ck("list 型 content 以 text 部件追加附注",
+   isinstance(_lr[-1].get("content"), list)
+   and _lr[-1]["content"][-1].get("type") == "text"
+   and "后台进程状态变化" in _lr[-1]["content"][-1].get("text", ""),
+   repr(_lr)[:240])
+
+cleanup_all()
+print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
+sys.exit(0 if F == 0 else 1)
