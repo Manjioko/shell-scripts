@@ -1,9 +1,9 @@
 class Wchat < Formula
   desc "Terminal AI assistant (Python, bundled venv)"
   homepage "https://github.com/Manjioko/shell-scripts"
-  url "https://github.com/Manjioko/shell-scripts/releases/download/v0.6.35/wchat-0.6.35.tar.gz"
-  sha256 "1b4cc8b5a2e79d3f0f8e535253b7396ce32a6ff73aa456ba73b7a1658936c4d1"
-  version "0.6.35"
+  url "https://github.com/Manjioko/shell-scripts/releases/download/v0.6.36/wchat-0.6.36.tar.gz"
+  sha256 "63197c9dc3f71d2137483cc59ffaf712a9319c2a588f6ecdf894f1d251bed268"
+  version "0.6.36"
   license "MIT"
 
   depends_on "python@3.12"
