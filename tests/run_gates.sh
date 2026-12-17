@@ -285,6 +285,12 @@ GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('run_in_background 会话台账:TUI 后台栏可见/点×立即 killpg 停止(整组)/自然退出收割/忽略 TERM 退出的 SIGKILL/toolrun 登记/退出与 SIGTERM 清理全部后台进程')
 
+GATE_NAMES+=('记忆维护')
+GATE_CMDS+=('python3 tests/memory_lifecycle_test.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('记忆生命周期(docs/memory-lifecycle.md):默认200行/25KB+env可覆盖/update原地替换不增行且同步frontmatter/append带topic真upsert/forget进.trash不误移共享文件/满载报错带action=forget候选且失败不留孤儿topic/injection与tools_spec教update·forget/CLI prune·remove不碰可达且只移.trash')
+
 # ⚠ 新闸门一律**追加在末尾**,别插在 主套件 之前:上面两处 `i == 9` 是按索引认主套件的
 #   (LIST_ONLY 与执行循环各一处),插中间会让"跳过慢闸门"的特例指到别的闸门上 ——
 #   这种"索引当身份证"的写法本就脆,但一次改动只治一个病,这里先不顺手重构。

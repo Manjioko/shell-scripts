@@ -128,6 +128,20 @@
 > `unreadable_entries`(**逐条按 read 的同一路径模拟**),因为真实库有 6 条"topic 为空、
 > 按标题也找不到"的两种检查都漏。真实库 11 条全部识别,`--fix-stub` 后 30/30 可读。
 > 变异:放开入口→3 红;恢复撒谎→1 红(结构锁 F12);stub 用 slug 当标题→2 红。
+> **项目记忆生命周期修复(docs/memory-lifecycle.md,新增闸门 `记忆维护` 51/51)**:用户问
+> "为什么模型说索引满了不能写" + "4096 字节上限合理吗"。定位到设计缺陷:旧 4KB 对中文
+> 只有 ~32 条容量;`append topic=` 的"更新"实际仍追加索引行(1 条更新后变 2 行);
+> 模型工具只有 append/整份 rewrite,没有单条 update/forget;超限失败还先落 topic 成孤儿;
+> CLI `prune --apply` 会直删仍被引用的旧 topic、`remove` 只删文件留悬空索引。
+> 修法:预算调为业界同量级 **200 行 / 25KB(25600B)**(env 可覆盖);`append` 带 topic/
+> 同类命中真正原地更新,新增 `action=update`(原地改 title/kind/body、不增行、同步
+> frontmatter)与 `action=forget`(移索引行 + 详情进 `topics/.trash/` 可恢复,共享文件不误移);
+> 写路径先校验索引再原子写 topic/索引(失败回滚、不留孤儿);满载报错给可直接照抄的
+> `action=forget topic=<key>` 候选与释放字节,list 显示剩余预算;injection/tools_spec 教
+> update/forget/满时维护;CLI prune/remove 一律只移 `.trash/` 且不碰可达条目。
+> 本机实测 `shell-scripts` 索引由 4070/4096(99.4%)变为 4070/25600(15.9%,剩 21530B)。
+> 新闸门覆盖预算/原地更新/frontmatter/upsert/forget 与共享文件/满载无孤儿且 forget 后可写/
+> 提示与 schema 一致/prune·remove 安全;旧渠道 `项目记忆` 47/47、`记忆改进` 47/47 同时绿。
 > **新增闸门 `技能预算`(28 条)**:起因是用户报"装了很多第三方技能但模型从不调用"。
 > 三个设计缺陷叠在一起让它**静默失效**:①单位是**字节**、上限 200(=66 汉字;业界 1024 **字符**,严 15 倍且对中文再打 1/3 折);
 > ②超长**从尾巴砍**,而中文技能描述的触发词/边界恰好在尾巴上(13 个里 3 个受害:`debugger` 丢触发词、`initializer` 丢边界、

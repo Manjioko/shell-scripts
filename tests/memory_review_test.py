@@ -67,10 +67,16 @@ except M.MemoryError_ as e:
 
 M.add("fact", "完全不相干的另一件事", "x")
 ck("A9 不相关的标题正常放行", len(M.entries()) == 2, "%d" % len(M.entries()))
-# 带 topic= 的写入是"更新"语义,不该被拦
+# 带 topic= 的写入是"更新"语义,不该被拦,且必须**原地替换**而非追加重复行
 try:
+    _before_a10 = len(M.entries())
     M.add("pitfall", "同一条坑", "更新后的详情", topic="同一条坑")
+    _lines10 = [e["raw"] for e in M.entries()]
+    _body10 = M.tool_run({"action": "read", "topic": "同一条坑"})
     ck("A10 带 topic= 的写入视为更新,不被拦", True)
+    ck("A10b 原地更新不新增重复索引行", len(M.entries()) == _before_a10
+       and _lines10.count("- [pitfall] 同一条坑") == 1, repr(_lines10))
+    ck("A10c 更新后的详情正文真的生效", "更新后的详情" in _body10, _body10[-60:])
 except M.MemoryError_:
     ck("A10 带 topic= 的写入视为更新,不被拦", False, "被拦住了")
 ck("A11 阈值可配:", os.environ.get("MEMORY_DEDUP_JACCARD") is None)

@@ -143,7 +143,7 @@ ck("索引超上限时注入只截前 N 条并说明还有几条",
    "还有" in _inj2 and "未加载" in _inj2, _inj2[-160:])
 os.environ.pop("MEMORY_LINES", None)
 
-print("=== 5. 工具:四个动作走 _run_tool 完整分派 ===")
+print("=== 5. 工具:动作走 _run_tool 完整分派 ===")
 os.environ["WORK_ROOT"] = ROOT_A
 import wchat_py.toolrun as TR  # noqa: E402
 _known = TR.known_tools()
@@ -161,7 +161,7 @@ ck("append 经工具分派可写", "✅" in out, out[:80])
 out = TR._run_tool("memory", json.dumps({"action": "rewrite", "index": "- [fact] 只剩一条"}))
 ck("rewrite 可整份重写", "✅" in out and len(M.entries()) == 1, out[:80])
 _over = TR._run_tool("memory", json.dumps({"action": "rewrite", "index": "\n".join(
-    "- [fact] 第%d条" % i for i in range(1, 200))}))
+    "- [fact] 第%d条" % i for i in range(1, M.DEFAULT_LINES + 3))}))
 ck("rewrite 超限也报错(而不是把索引写坏)", _over.startswith("错误") and "超过上限" in _over,
    _over[:120])
 ck("超限时索引仍是上一次的 1 条(没写坏)", len(M.entries()) == 1, repr(M.entries()))
