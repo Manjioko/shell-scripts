@@ -2286,6 +2286,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._live_widget = None
             self._last_marker = None
             self._busy = False
+            self._bg_auto_notify_count = 0  # 本用户轮内后台任务完成自动续轮计数(防循环)
             self._has_blocks = False        # 内容区是否已有"逻辑块"(决定是否加块间空行)
             self._pending = queue.Queue()   # M4:运行期补充消息(线程安全);worker 每小轮 poll 注入
             # `/` 命令菜单状态。_slash_level=1 一级(命令列表)/2 二级(枚举选项);
@@ -3819,6 +3820,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             text = (text or "").strip()
             if not text or getattr(self, "_busy", False):
                 return
+            self._bg_auto_notify_count = 0
             self._mount(Text("❯ " + text, style="reverse"))
             self._busy = True
             self._simplest_begin()
@@ -4045,8 +4047,70 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     self._mount(Text(answer))
 
+        def _bg_notify_enabled(self):
+            try:
+                v = os.environ.get("WCHAT_BG_NOTIFY", "1")
+                return str(v).strip().lower() not in ("0", "false", "no", "off")
+            except Exception:
+                return True
+
+        def _bg_notify_limit(self):
+            try:
+                v = int(os.environ.get("WCHAT_BG_NOTIFY_MAX") or 3)
+                return v if v > 0 else 3
+            except (TypeError, ValueError):
+                return 3
+
+        def _maybe_bg_notify(self):
+            """后台任务自然退出且模型空闲时,主动发起一轮模型对话告知状态。
+
+            只取 `exited` 事件(用户点击 × 的 `user_stopped` 事件保留在队列里,由下次
+            主请求的 with_events_note 消费);忙/有排队用户消息/有弹窗/达到连续轮数上限
+            时不触发。合成 prompt 会作为一条系统生成 user 消息进入会话历史。
+            """
+            if not self._bg_notify_enabled():
+                return False
+            if getattr(self, "_busy", False):
+                return False
+            try:
+                if not self._pending.empty():
+                    return False
+            except Exception:
+                pass
+            try:
+                if len(getattr(self, "screen_stack", []) or []) > 1:
+                    return False
+            except Exception:
+                pass
+            if getattr(self, "_bg_auto_notify_count", 0) >= self._bg_notify_limit():
+                return False
+            try:
+                from wchat_py import bgproc as _bgproc
+                evs = _bgproc.drain_events(kinds=("exited",))
+            except Exception:
+                return False
+            if not evs:
+                return False
+            prompt = _bgproc.format_completion_prompt(evs)
+            if not prompt:
+                return False
+            self._bg_auto_notify_count = getattr(self, "_bg_auto_notify_count", 0) + 1
+            short = "、".join("%s(PID %s)" % (e.get("id") or "?", int(e.get("pid") or 0))
+                             for e in evs[:3])
+            if len(evs) > 3:
+                short += " 等 %d 个" % len(evs)
+            try:
+                self._mount(Text("（后台任务已结束，自动通知模型继续：%s）" % short,
+                                 style="dim"))
+            except Exception:
+                pass
+            self._busy = True
+            self._simplest_begin()
+            self._run_turn(prompt)
+            return True
+
         def _bg_refresh(self, force=False):
-            """刷新输入框上方后台进程栏;无进程时隐藏不占高度。"""
+            """刷新输入框上方后台进程栏;空闲时处理后台任务完成自动通知。"""
             try:
                 from wchat_py import bgproc as _bgproc
                 procs = _bgproc.snapshot()
@@ -4056,12 +4120,15 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     W = 80
                 sig = (W, tuple((p.get("id"), p.get("pid"), p.get("status"),
                                  p.get("command")) for p in procs))
-                if not force and sig == getattr(self, "_bg_last", None):
-                    return
-                self._bg_last = sig
-                bar = self.query_one("#bgbar", BackgroundBar)
-                bar.set_rows(procs, W)
-                bar.set_class(bool(procs), "shown")
+                if force or sig != getattr(self, "_bg_last", None):
+                    self._bg_last = sig
+                    bar = self.query_one("#bgbar", BackgroundBar)
+                    bar.set_rows(procs, W)
+                    bar.set_class(bool(procs), "shown")
+            except Exception:
+                pass
+            try:
+                self._maybe_bg_notify()
             except Exception:
                 pass
 
@@ -4525,6 +4592,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             保证两条路径**同一套**语义(不会菜单选中和手敲行为不一致)。"""
             if not text.strip():
                 return
+            # 用户有任何输入 = 新的一次用户交互:重置后台完成自动续轮的连续次数
+            self._bg_auto_notify_count = 0
             # 元命令(-q/-u/-n/...)先分类;`-q` 直接退出,其余走 on_meta(text 才进模型)
             try:
                 from wchat_py.cmdline import classify
@@ -4663,6 +4732,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             # 避免内容区空着却一直收着提示(比只靠 _has_blocks 更准;正常有内容时无副作用)。
             try:
                 self._set_welcome(len(self._content().children) == 0)
+            except Exception:
+                pass
+            # 若本轮运行期间有后台任务结束(或其事件还没被本轮请求消费),空闲后自动通知
+            try:
+                self._maybe_bg_notify()
             except Exception:
                 pass
 

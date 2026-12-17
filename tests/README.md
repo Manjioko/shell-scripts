@@ -1664,3 +1664,23 @@ data URL，历史只存 `[[IMGREF:x]]` 标记）。但标记必须转成"已回�
 > 更新既有基线:`mcp_cmd_test` 62/62、`mcp_admin_test` 57/57、`mcp_channel_test` 134/134、
 > `py_tools_test` 9/9、`tools_complete` 20/20、`toolui_test` 141/141、
 > `py_tools_stable` 13/13。
+---
+
+## 后台任务结束自动通知模型(2026-12)
+
+> **问题**:后台进程退出事件原来只在下次 `_call_llm` 请求时由 `with_events_note` 注入;
+> 模型结束本轮后若用户不输入,模型永远不知道任务完成,只能等下一轮/轮询。
+>
+> **修法(确认后的决策)**:`bgproc` 退出事件补 `log`/`duration`;`drain_events(kinds=("exited",))`
+> 只取自然退出(把手动 `×` 的 `user_stopped` 留给下次请求);TUI `_bg_refresh` / `_on_turn_done`
+> 在**空闲且无排队消息/无弹窗**时自动发起一轮合成 user 通知(`format_completion_prompt`,
+> 只给状态/退出码/耗时/日志路径,要求模型按需 `read_file`,不把整份日志塞上下文)。
+> UI 显示灰色"后台任务已结束,自动通知模型继续"提示,不伪造用户输入回显;通知消息进入
+> 会话历史,模型可继续用工具/流式汇报。忙时不并发,空闲后补发;一次批量事件合并一轮。
+> 护栏:`WCHAT_BG_NOTIFY=0` 关闭(事件仍保留);`WCHAT_BG_NOTIFY_MAX` 默认 3 限制每个
+> 用户交互轮内连续自动续轮,用户任何输入重置计数;auto 模式允许但受同一上限约束,
+> 并在 auto 签字面板明确写出。手动停止的 `user_stopped` 不主动开口。
+>
+> **测试**:`tests/bgproc_test.py` 34 → **52/52**(事件字段/prompt/按类型 drain;TUI 空闲
+> 自动通知、忙不并发、手动停止不触发、关闭开关、链上限、用户输入重置、auto 面板)。
+> 文档:`docs/bg-completion-notify.md`。

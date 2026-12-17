@@ -78,11 +78,17 @@ def _reap_locked(now=None, emit_events=True):
     for ident, rec, rc in dead:
         _PROCS.pop(ident, None)
         if emit_events:
+            try:
+                _dur = round(max(0.0, float(now) - float(rec.get("started") or now)), 1)
+            except (TypeError, ValueError):
+                _dur = 0.0
             _EVENTS.append({
                 "kind": ("user_stopped" if rec.get("stop_origin") == "user" else "exited"),
                 "id": ident,
                 "pid": rec.get("pid") or 0,
                 "command": rec.get("command") or "",
+                "log": rec.get("log") or "",
+                "duration": _dur,
                 "rc": rc,
             })
 
@@ -217,12 +223,24 @@ def kill_all(grace=None):
         return len(_PROCS)
 
 
-def drain_events():
-    """取出并清空待注入模型的变化事件(用户停止/自然退出)。"""
+def drain_events(kinds=None):
+    """取出待注入模型的变化事件(用户停止/自然退出)。
+
+    `kinds` 为 None:取出并清空全部(原有 `with_events_note` 行为);
+    `kinds` 为可迭代类型(如 ("exited",)):只取这些类型,其余事件保留在队列里,
+    供下一次主请求或 `with_events_note` 消费 —— 空闲自动通知只取自然退出,
+    不能把"用户手动停止"事件误吞掉。
+    """
     with _LOCK:
         _reap_locked()
-        evs = list(_EVENTS)
-        _EVENTS.clear()
+        if kinds is None:
+            evs = list(_EVENTS)
+            _EVENTS.clear()
+            return evs
+        want = set(kinds)
+        evs = [e for e in _EVENTS if e.get("kind") in want]
+        if evs:
+            _EVENTS[:] = [e for e in _EVENTS if e.get("kind") not in want]
         return evs
 
 
@@ -231,25 +249,55 @@ def _short_cmd(cmd, n=200):
     return s if len(s) <= n else (s[: n - 1] + "…")
 
 
-def format_events_for_model(events):
-    """把进程变化事件整理成给模型看的一段附注(只在有变化时调用)。"""
+def _format_event_lines(events, header="[后台进程状态变化]"):
     evs = list(events or [])
     if not evs:
-        return ""
-    lines = ["[后台进程状态变化]"]
+        return []
+    lines = [header]
     for e in evs:
         pid = int(e.get("pid") or 0)
         bid = e.get("id") or "(无 id)"
         cmd = _short_cmd(e.get("command") or "") or "(命令未知)"
+        tail = ""
+        try:
+            if e.get("duration") is not None:
+                tail += ", 耗时=%.1fs" % float(e.get("duration") or 0.0)
+        except (TypeError, ValueError):
+            pass
+        if e.get("log"):
+            tail += ", 日志=%s" % e.get("log")
         if e.get("kind") == "user_stopped":
-            lines.append("- 用户已手动停止后台进程：id=%s, PID=%d, 命令=%s"
-                         % (bid, pid, cmd))
+            lines.append("- 用户已手动停止后台进程：id=%s, PID=%d, 命令=%s%s"
+                         % (bid, pid, cmd, tail))
         else:
             rc = e.get("rc")
-            lines.append("- 后台进程已退出：id=%s, PID=%d, 命令=%s, 退出码=%s"
-                         % (bid, pid, cmd, "未知" if rc is None else rc))
+            lines.append("- 后台进程已退出：id=%s, PID=%d, 命令=%s, 退出码=%s%s"
+                         % (bid, pid, cmd, "未知" if rc is None else rc, tail))
+    return lines
+
+
+def format_events_for_model(events):
+    """把进程变化事件整理成给模型看的一段附注(只在有变化时调用)。"""
+    lines = _format_event_lines(events, header="[后台进程状态变化]")
+    if not lines:
+        return ""
     lines.append("以上变化已生效，请直接据此更新判断，不要继续认为它们仍在运行；"
                  "无需再调用工具确认，仅当需要查看当前完整列表时才调用 background_processes。")
+    return "\n".join(lines)
+
+
+def format_completion_prompt(events):
+    """把自然退出的后台任务事件整理成空闲自动通知轮的合成 user 内容。
+
+    只描述状态/退出码/耗时/日志路径,不把整份日志塞进上下文;模型需要时用 read_file 读。
+    """
+    lines = _format_event_lines(events, header="【后台任务完成通知（系统自动生成，不是用户的新指令）】")
+    if not lines:
+        return ""
+    lines.append("")
+    lines.append("请根据上述状态向用户汇报结果；如需查看实际输出，请使用 read_file 读取上面列出的日志路径"
+                 "（只读需要的部分）；不要编造未读取的日志内容。"
+                 "若还有其他后台进程在运行，可调用 background_processes 查看。")
     return "\n".join(lines)
 
 

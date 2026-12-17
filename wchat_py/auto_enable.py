@@ -121,6 +121,14 @@ def enable(tier):
     else:
         w("  技能删除: 关闭(模型不能用 skill 工具删技能;随包/手写技能一律不许模型动)\n")
     w("  MCP:      %s\n" % mcp)
+    _bg_off = str(os.environ.get("WCHAT_BG_NOTIFY", "1")).strip().lower() in (
+        "0", "false", "no", "off")
+    if _bg_off:
+        w("  后台通知: 已关闭(WCHAT_BG_NOTIFY=0;后台结束只在下次请求附注)\n")
+    else:
+        w("  后台通知: 空闲时自动续一轮告知后台任务结束"
+          "(每个用户轮最多连续 %s 次;WCHAT_BG_NOTIFY=0 关闭)\n"
+          % (os.environ.get("WCHAT_BG_NOTIFY_MAX") or "3"))
     w("  回滚点:   git %s @ %s\n\n" % (_branch(), _git_rev()))
     sys.stdout.flush()
 

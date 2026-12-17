@@ -8,7 +8,11 @@
   3. kill_all 收掉忽略 SIGTERM 的进程(SIGTERM→宽限→SIGKILL),退出清理生效;
   4. TUI #bgbar:无进程隐藏不占高;有进程显示命令/PID/状态/×;点 × 停止,
      点非 × 区域不误停;多进程各自一行;
-  5. toolrun 的后台分支真的登记台账。
+  5. toolrun 的后台分支真的登记台账;
+  6. 退出事件带 log/duration/rc,按类型 drain 不吞 user_stopped;
+  7. TUI 空闲时自然退出自动发起通知轮;忙时不并发;手动停止不触发;
+     WCHAT_BG_NOTIFY=0 关闭;WCHAT_BG_NOTIFY_MAX 链上限;用户输入重置计数;
+  8. auto 签字面板标明后台通知规则。
 """
 import asyncio
 import json
@@ -50,6 +54,7 @@ if not _has_textual():
 
 from wchat_py import bgproc, tui  # noqa: E402
 from textual.widgets import TextArea  # noqa: E402
+from textual.containers import VerticalScroll  # noqa: E402
 
 P = F = 0
 _LOGS = []
@@ -434,6 +439,242 @@ ck("list 型 content 以 text 部件追加附注",
    and _lr[-1]["content"][-1].get("type") == "text"
    and "后台进程状态变化" in _lr[-1]["content"][-1].get("text", ""),
    repr(_lr)[:240])
+
+print("=== 9. 退出事件增强 + 按类型 drain + 完成通知 prompt ===")
+bgproc.reset_for_tests()
+_id11, p11, _l11 = spawn("echo BG-NOTIFY-OUT; exit 7", label="notify-task")
+for _ in range(100):
+    bgproc.poll()
+    if not bgproc.snapshot():
+        break
+    time.sleep(0.03)
+_ev11 = bgproc.drain_events(kinds=("exited",))
+ck("自然退出事件含 rc/log/duration 字段",
+   len(_ev11) == 1 and _ev11[0].get("kind") == "exited"
+   and _ev11[0].get("rc") == 7 and _ev11[0].get("log") == _l11
+   and float(_ev11[0].get("duration") or 0) >= 0.0, repr(_ev11))
+_notify11 = bgproc.format_completion_prompt(_ev11)
+ck("自动通知 prompt: 标明系统生成/退出码/日志路径/read_file/background_processes",
+   all(x in _notify11 for x in (
+       "后台任务完成通知", "系统自动生成", "不是用户的新指令",
+       "退出码=7", "日志=%s" % _l11, "read_file", "不要编造未读取的日志内容",
+       "background_processes")), repr(_notify11[:500]))
+# 按类型取 exited 时不能把 user_stopped 顺手吞掉
+_id12, p12, _l12 = spawn("sleep 53", label="keep-user-stop")
+time.sleep(0.1)
+bgproc.request_stop(_id12)
+for _ in range(100):
+    bgproc.poll()
+    if not bgproc.snapshot():
+        break
+    time.sleep(0.03)
+_id13, p13, _l13 = spawn("exit 0", label="keep-natural")
+for _ in range(100):
+    bgproc.poll()
+    if not bgproc.snapshot():
+        break
+    time.sleep(0.03)
+_ex13 = bgproc.drain_events(kinds=("exited",))
+_left13 = bgproc.drain_events()
+ck("drain_events(kinds=exited) 只取自然退出,user_stopped 留在队列",
+   len(_ex13) == 1 and _ex13[0].get("id") == _id13
+   and len(_left13) == 1 and _left13[0].get("kind") == "user_stopped"
+   and _left13[0].get("id") == _id12,
+   repr((_ex13, _left13)))
+
+print("=== 10. TUI 空闲自动通知:自然退出触发/忙时不并发/手动停止不触发/开关与链上限 ===")
+
+
+async def _bg_notify_ui_check():
+    import contextlib
+    import io
+    _saved_env = {k: os.environ.get(k) for k in
+                  ("WCHAT_BG_NOTIFY", "WCHAT_BG_NOTIFY_MAX")}
+    try:
+        os.environ.pop("WCHAT_BG_NOTIFY", None)
+        os.environ.pop("WCHAT_BG_NOTIFY_MAX", None)
+        bgproc.reset_for_tests()
+        calls = []
+        auto_spawn = {"on": False}
+
+        def _hl(text, emit, stream, reason, poll_pending=None):
+            calls.append(text)
+            stream("AUTO-REPLY")
+            if auto_spawn["on"] and "后台任务完成通知" in text:
+                spawn("exit 0", label="chain-next")
+
+        def _ui_text(app):
+            from rich.text import Text
+            out = []
+            for c in app.query_one("#content", VerticalScroll).children:
+                r = getattr(c, "content", "")
+                if isinstance(r, Text):
+                    out.append(r.plain)
+                elif hasattr(r, "markup"):
+                    out.append(r.markup)
+                else:
+                    out.append(str(r))
+            return "\n".join(out)
+
+        async def _wait(pilot, pred, timeout=5.0):
+            end = time.time() + timeout
+            while time.time() < end:
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                if pred():
+                    return True
+            return pred()
+
+        app = tui.make_app(_hl)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+
+            # A. 空闲自然退出 → 自动发起一轮
+            _iA, _pA, _lA = spawn("echo AUTO-NOTIFY; exit 0", label="auto-idle")
+            await _wait(pilot, lambda: len(calls) >= 1 and not app._busy)
+            _txtA = _ui_text(app)
+            ck("10A 自然退出:空闲 TUI 自动发起一轮模型对话", len(calls) == 1, repr(calls))
+            ck("10A prompt 含完成通知/退出码/日志路径/read_file 指导",
+               all(x in calls[0] for x in ("后台任务完成通知", "退出码=0",
+                                           "日志=%s" % _lA, "read_file")), repr(calls[:1])[:500])
+            ck("10A UI 显示灰色自动通知提示,不伪装成用户输入回显",
+               "后台任务已结束，自动通知模型继续" in _txtA
+               and "❯ 【后台任务完成通知" not in _txtA, repr(_txtA[-400:]))
+            ck("10A 模型回复正常上屏", "AUTO-REPLY" in _txtA, repr(_txtA[-200:]))
+
+            # B. 模型忙时不并发发起;空闲后补发
+            calls.clear()
+            app._busy = True
+            _iB, _pB, _lB = spawn("exit 0", label="while-busy")
+            await _wait(pilot, lambda: not bgproc.snapshot(), 3.0)
+            for _ in range(8):
+                await pilot.pause(); await asyncio.sleep(0.05)
+                app._bg_refresh(force=True)
+            ck("10B _busy=True 时后台退出不并发发起新对话", len(calls) == 0, repr(calls))
+            app._busy = False
+            app._bg_refresh(force=True)
+            await _wait(pilot, lambda: len(calls) >= 1 and not app._busy)
+            ck("10B 空闲后补发完成通知", len(calls) == 1 and "后台任务完成通知" in calls[0],
+               repr(calls[:1])[:400])
+
+            # C. 用户手动点 × 停止:不主动开口,事件保留给下次请求
+            calls.clear()
+            _iC, _pC, _lC = spawn("sleep 54", label="manual-stop")
+            await _wait(pilot, lambda: any(x["id"] == _iC for x in bgproc.snapshot()), 2.0)
+            bgproc.request_stop(_iC)
+            await _wait(pilot, lambda: not bgproc.snapshot(), 3.0)
+            for _ in range(8):
+                await pilot.pause(); await asyncio.sleep(0.06)
+                app._bg_refresh(force=True)
+            ck("10C 用户手动停止不自动发起对话", len(calls) == 0, repr(calls))
+            _msgsC = [{"role": "user", "content": "继续"}]
+            _gotC = bgproc.with_events_note(_msgsC)
+            ck("10C user_stopped 事件仍保留给下次请求",
+               "用户已手动停止后台进程" in str(_gotC[-1].get("content") or ""),
+               repr(_gotC[-1].get("content"))[:240])
+
+            # D. WCHAT_BG_NOTIFY=0 关闭自动通知,事件不丢
+            calls.clear()
+            os.environ["WCHAT_BG_NOTIFY"] = "0"
+            _iD, _pD, _lD = spawn("exit 0", label="disabled-notify")
+            await _wait(pilot, lambda: not bgproc.snapshot(), 3.0)
+            for _ in range(8):
+                await pilot.pause(); await asyncio.sleep(0.05)
+                app._bg_refresh(force=True)
+            ck("10D WCHAT_BG_NOTIFY=0 时不自动发起", len(calls) == 0, repr(calls))
+            _evD = bgproc.drain_events(kinds=("exited",))
+            ck("10D 关闭自动通知时退出事件仍保留给下次请求",
+               len(_evD) == 1 and _evD[0].get("id") == _iD, repr(_evD))
+            os.environ.pop("WCHAT_BG_NOTIFY", None)
+
+            # E. 连续自动续轮上限:每次通知又起一个后台任务,最多续 N 次
+            # 先发一条用户消息把连续计数清零(前面 A/B 已经用掉两次自动续轮)
+            calls.clear()
+            app._handle_line_text("reset-before-chain")
+            await _wait(pilot, lambda: calls == ["reset-before-chain"] and not app._busy, 3.0)
+            calls.clear()
+            os.environ["WCHAT_BG_NOTIFY_MAX"] = "1"
+            auto_spawn["on"] = True
+            _iE, _pE, _lE = spawn("exit 0", label="chain-1")
+            await _wait(pilot, lambda: len(calls) >= 1 and not app._busy, 4.0)
+            # 等它派生的第二个任务退出
+            for _ in range(60):
+                await pilot.pause(); await asyncio.sleep(0.05)
+                app._bg_refresh(force=True)
+                if not bgproc.snapshot():
+                    break
+            # 多等几个 tick,确认达到上限后没有第二次自动通知
+            for _ in range(8):
+                await pilot.pause(); await asyncio.sleep(0.05)
+                app._bg_refresh(force=True)
+            ck("10E WCHAT_BG_NOTIFY_MAX=1:链式任务只自动续 1 轮",
+               len(calls) == 1, repr(calls[:3]))
+            _evE = bgproc.drain_events(kinds=("exited",))
+            ck("10E 超过上限的退出事件保留给下次请求(不丢)",
+               len(_evE) >= 1, repr(_evE))
+            os.environ.pop("WCHAT_BG_NOTIFY_MAX", None)
+            auto_spawn["on"] = False
+
+            # F. 用户真实输入重置连续次数(再触发一次自动通知)
+            calls.clear()
+            app._handle_line_text("user-turn")
+            await _wait(pilot, lambda: calls == ["user-turn"] and not app._busy, 3.0)
+            ck("10F 用户输入正常走原路径并重置续轮计数", calls == ["user-turn"], repr(calls))
+            calls.clear()
+            _iF, _pF, _lF = spawn("exit 0", label="after-user-reset")
+            await _wait(pilot, lambda: len(calls) >= 1 and not app._busy, 4.0)
+            ck("10F 用户输入后后台完成仍能自动通知", len(calls) == 1
+               and "后台任务完成通知" in calls[0], repr(calls[:1])[:400])
+    finally:
+        for k, v in _saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+try:
+    asyncio.run(_bg_notify_ui_check())
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("TUI 空闲自动通知检查无异常", False, repr(_e))
+
+print("=== 11. auto 签字面板标明后台完成自动通知规则 ===")
+try:
+    import contextlib
+    import io as _io
+    import shutil as _sh11
+    from wchat_py import auto_enable as _ae
+    _ad = tempfile.mkdtemp(prefix="bg_auto_panel_")
+    _keys11 = ("CT_HOME", "WCHAT_AUTO_ASSUME_YES", "WCHAT_BG_NOTIFY",
+               "WCHAT_BG_NOTIFY_MAX", "AUTO_AUDIT_LOG", "WCHAT_AUTO_BACKUP_DIR",
+               "WCHAT_AUTO_BACKUPS", "WCHAT_AUTO_APPROVALS",
+               "WCHAT_AUTO_MARKER_ALREADY", "AUTO_MODE", "WCHAT_AUTO_MODE")
+    _sv11 = {k: os.environ.get(k) for k in _keys11}
+    try:
+        os.environ["CT_HOME"] = _ad
+        os.environ["WCHAT_AUTO_ASSUME_YES"] = "1"
+        os.environ["WCHAT_BG_NOTIFY_MAX"] = "7"
+        os.environ.pop("WCHAT_BG_NOTIFY", None)
+        _buf = _io.StringIO()
+        with contextlib.redirect_stdout(_buf):
+            _okp = _ae.enable("sandbox")
+        _op = _buf.getvalue()
+        ck("11 auto 面板告知后台完成自动通知与上限/关闭开关",
+           bool(_okp) and "后台通知" in _op and "最多连续 7 次" in _op
+           and "WCHAT_BG_NOTIFY=0" in _op, _op[-600:])
+    finally:
+        for k, v in _sv11.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        _sh11.rmtree(_ad, ignore_errors=True)
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("auto 面板后台通知检查无异常", False, repr(_e))
 
 cleanup_all()
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
