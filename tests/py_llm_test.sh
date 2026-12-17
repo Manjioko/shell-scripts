@@ -46,6 +46,25 @@ o("std_stream", [_oc["stream"], _oc["stream_options"]["include_usage"]])
 _ocn = llm.build_nonstream_kwargs("kimi-k2.6", [{"role": "user", "content": "x"}],
                                   base_url="https://opencode.ai/inference/openai/v1")
 o("std_nonstream_keys", sorted(_ocn.keys()))
+_std_u = "https://opencode.ai/inference/openai/v1"
+o("std_effort_choices", [llm.build_kwargs("m", [], [], "enabled", base_url=_std_u,
+                                          reasoning_effort=e).get("reasoning_effort")
+                         for e in ("default", "low", "medium", "high", "max")])
+os.environ["WCHAT_REASONING_EFFORT"] = "high"
+o("std_effort_default_ignores_env",
+  "reasoning_effort" in llm.build_kwargs("m", [], [], "enabled", base_url=_std_u,
+                                          reasoning_effort="default"))
+o("std_nonstream_ignores_env",
+  sorted(llm.build_nonstream_kwargs("kimi-k2.6", [{"role": "user", "content": "x"}],
+                                    base_url=_std_u).keys()))
+del os.environ["WCHAT_REASONING_EFFORT"]
+_leg_u = "https://api.deepseek.com/chat/completions"
+_leg_d = llm.build_kwargs("m", [], [], "enabled", base_url=_leg_u, reasoning_effort="default")
+o("legacy_effort_default",
+  ["reasoning_effort" in _leg_d, _leg_d.get("extra_body", {}).get("thinking", {}).get("type")])
+_leg_x = llm.build_kwargs("m", [], [], "disabled", base_url=_leg_u, reasoning_effort="max")
+o("legacy_effort_explicit",
+  [_leg_x.get("reasoning_effort"), _leg_x.get("extra_body", {}).get("thinking", {}).get("type")])
 o("hdr_std", llm.default_api_key_header("https://opencode.ai/inference/openai/v1", "kimi-k2.6"))
 o("hdr_legacy", llm.default_api_key_header("https://api.deepseek.com/chat/completions", "deepseek-chat"))
 os.environ["WCHAT_SESSION_ID"] = "ses_testfixed"
@@ -75,6 +94,11 @@ ck "mimo 直连仍是 legacy"     "$(g style_mimo)"     '"legacy"'
 ck "标准模式不带 thinking/reasoning_effort" "$(g std_no_vendor_fields)" '[false, false, false]'
 ck "标准模式保留 stream/usage" "$(g std_stream)" '[true, true]'
 ck "标准非流式只发标准字段" "$(g std_nonstream_keys)" '["messages", "model", "stream"]'
+ck "标准强度:default 不发送,其余四档原样" "$(g std_effort_choices)" '[null, "low", "medium", "high", "max"]'
+ck "标准强度 default 不沿用环境变量" "$(g std_effort_default_ignores_env)" 'false'
+ck "标准辅助请求不受环境强度影响" "$(g std_nonstream_ignores_env)" '["messages", "model", "stream"]'
+ck "旧厂商 default 不发送 reasoning_effort 且保留 thinking" "$(g legacy_effort_default)" '[false, "enabled"]'
+ck "旧厂商显式强度原样发送且保留 thinking" "$(g legacy_effort_explicit)" '["max", "disabled"]'
 ck "标准网关不补 api-key 头" "$(g hdr_std)" '""'
 ck "旧厂商仍补 api-key 头" "$(g hdr_legacy)" '"api-key"'
 ck "OpenCode Go 带稳定 session 头" "$(g oc_go_sess)" '"ses_testfixed"'

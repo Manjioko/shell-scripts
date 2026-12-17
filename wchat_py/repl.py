@@ -109,13 +109,18 @@ def _default_meta(action, arg, session=None):
         import glob as _glob
         import json as _json
         d = os.environ.get("WCHAT_HISTORY_DIR", "")
-        files = []
-        for f in _glob.glob(os.path.join(d, "*.json")):
-            try:
-                files.append((os.path.getmtime(f), f))
-            except OSError:
-                pass
-        files.sort(key=lambda x: (-x[0], x[1]))
+
+        def _history_files():
+            files = []
+            for f in _glob.glob(os.path.join(d, "*.json")):
+                try:
+                    files.append((os.path.getmtime(f), f))
+                except OSError:
+                    pass
+            files.sort(key=lambda x: (-x[0], x[1]))
+            return files
+
+        files = _history_files()
         if not files:
             sys.stdout.write("(无历史)\n")
             return True
@@ -147,6 +152,12 @@ def _default_meta(action, arg, session=None):
         # `None` = 用户按 Esc 取消 → 直接放弃,不加载任何历史(旧实现把取消当成空串,
         # 又被下面 `if not num: num="1"` 兜成"第 1 条",于是"Esc 取消却默默选了第一条")。
         if _raw is None:
+            return True
+        # 弹窗里可能已经把某些历史移到 .trash(行尾 ×):编号必须按**当前目录**重新扫描解析,
+        # 不能复用打开菜单时的旧 files 快照,否则后续编号会错位/加载到已删除文件。
+        files = _history_files()
+        if not files:
+            sys.stdout.write("(无历史)\n"); sys.stdout.flush()
             return True
         num = (_raw or "").strip()
         if not num:
@@ -354,6 +365,20 @@ def _default_meta(action, arg, session=None):
         s.web_provider = os.environ.get("WEB_SEARCH_PROVIDER", s.web_provider)
         inp_msg("✅ 已切换到厂商 %s(model=%s;对话上下文保留)"
                 % (name, s.model or "?"))
+        return True
+    if action == "reasoning_effort":
+        from wchat_py.cli import inp_msg
+        from wchat_py.session import set_reasoning_effort, EFFORT_CHOICES
+        _v = set_reasoning_effort(sess, arg)
+        if _v is None:
+            inp_msg("⚠ 未知思考强度: %r(可用: %s)"
+                    % (arg, " / ".join(EFFORT_CHOICES)))
+            return True
+        os.environ["WCHAT_REASONING_EFFORT"] = _v
+        if _v == "default":
+            inp_msg("✅ 思考强度已设为 default(不发送 reasoning_effort,由厂商决定)")
+        else:
+            inp_msg("✅ 思考强度已设为 %s" % _v)
         return True
     if action in ("model_pro", "thinking_on", "model_flash", "thinking_off"):
         from wchat_py.cli import inp_msg

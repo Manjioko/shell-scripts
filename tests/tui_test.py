@@ -2473,13 +2473,14 @@ async def _foot_check():
 
     saved = {k: os.environ.get(k) for k in
              ("CT_HOME", "BASE_URL", "WCHAT_API_KEY", "API_KEY", "FLASH_MODEL", "PRO_MODEL",
-              "WCHAT_MODEL", "WCHAT_THINKING", "TOKEN_THRESHOLD", "WCHAT_LAST_PROMPT_TOKENS",
+              "WCHAT_MODEL", "WCHAT_THINKING", "WCHAT_REASONING_EFFORT",
+              "TOKEN_THRESHOLD", "WCHAT_LAST_PROMPT_TOKENS",
               "WEB_SEARCH_PROVIDER", "WCHAT_TF")}
     try:
         os.environ["CT_HOME"] = tmp
         os.environ.pop("WCHAT_NO_SETUP", None)
         for k in ("BASE_URL", "WCHAT_API_KEY", "API_KEY", "PRO_MODEL", "WCHAT_MODEL",
-                  "WCHAT_LAST_PROMPT_TOKENS"):
+                  "WCHAT_REASONING_EFFORT", "WCHAT_LAST_PROMPT_TOKENS"):
             os.environ.pop(k, None)
         os.environ["FLASH_MODEL"] = "deepseek-flash"
         os.environ["WCHAT_THINKING"] = "enabled"   # 默认档现在是 flash + thinking(见 session.set_flash)
@@ -2527,8 +2528,11 @@ async def _foot_check():
             ck("28 左块显示厂商名", "厂商: deepseek" in _txt("foot_vendor"), repr(_txt("foot_vendor")))
             ck("28 右块显示真实模型名(选项 A)",
                "model: deepseek-flash" in _txt("foot_model"), repr(_txt("foot_model")))
-            ck("28 思考态默认显示 think(默认档=flash+thinking)", _txt("foot_think").strip() == "think",
+            ck("28 思考态默认显示 think:on", _txt("foot_think").strip() == "think:on",
                repr(_txt("foot_think")))
+            ck("28 强度默认显示 effort:default ▾",
+               _txt("foot_effort").strip() == "effort:default ▾",
+               repr(_txt("foot_effort")))
             # 初始没有真实 usage → 显示字节粗算(与 /u 同口径),**不是 0**
             _est0 = len(sess.messages_json.encode("utf-8")) * 2 // 5
             ck("28 token 初始显示字节估算(不是 0)",
@@ -2560,13 +2564,13 @@ async def _foot_check():
                _txt("foot_token").strip() == "token: %d/750000 (%d%%)" % (_expect, _expect * 100 // 750000),
                repr(_txt("foot_token")))
 
-            # --- 点 model:弹菜单,四项,当前项被标 ---
+            # --- 点 model:弹菜单,两项(flash/pro);思考/强度已独立到右下角 ---
             await pilot.click("#foot_model")
             await pilot.pause()
             modal = app.screen
             ck("28 弹窗是 PickModal", type(modal).__name__ == "PickModal", type(modal).__name__)
             ol = modal.query_one("#picklist")
-            ck("28 菜单含 4 项(flash/pro/开思考/关思考)", ol.option_count == 4,
+            ck("28 model 菜单只含 2 项(flash/pro),思考已拆出", ol.option_count == 2,
                "n=%d" % ol.option_count)
 
             # --- 鼠标 hover 与 ↑↓ 高亮是**两件事**:hover 绝不能改写 highlighted ---
@@ -2578,9 +2582,6 @@ async def _foot_check():
                repr(ol._mouse_hovering_over))
             ck("28 hover 第 2 行:高亮**不跟随**(仍是 flash)", ol.highlighted == 0,
                repr(ol.highlighted))
-            await pilot.hover("#picklist", offset=(0, 2))
-            await pilot.pause()
-            ck("28 hover 第 3 行:高亮仍不变", ol.highlighted == 0, repr(ol.highlighted))
             # 鼠标移出(悬停别处)→ hover 态自动清空(Textual _on_leave),高亮依然不变
             await pilot.hover(".title")
             await pilot.pause()
@@ -2621,18 +2622,48 @@ async def _foot_check():
             ck("28 切 pro 后底栏显示新模型", "model: deepseek-pro" in _txt("foot_model"),
                repr(_txt("foot_model")))
 
-            # --- 开思考:用**鼠标点击**这条真实路径(点击自己会设 highlighted 再 select) ---
-            await pilot.click("#foot_model")
-            await pilot.pause()
-            ol = app.screen.query_one("#picklist")
-            await pilot.click("#picklist", offset=(0, 2))   # "开启思考 (think)"
+            # --- 独立思考开关:点击 think 直接切换 on/off(不在 model 菜单里) ---
+            await pilot.click("#foot_think")
             for _ in range(100):
                 await asyncio.sleep(0.02)
                 if not app._busy:
                     break
             await pilot.pause()
-            ck("28 开思考后底栏显示 think", _txt("foot_think").strip() == "think",
+            ck("28 点 think 关闭后底栏显示 think:off", _txt("foot_think").strip() == "think:off",
                repr(_txt("foot_think")))
+            ck("28 关闭思考同步环境变量", os.environ.get("WCHAT_THINKING") == "disabled",
+               repr(os.environ.get("WCHAT_THINKING")))
+            await pilot.click("#foot_think")
+            for _ in range(100):
+                await asyncio.sleep(0.02)
+                if not app._busy:
+                    break
+            await pilot.pause()
+            ck("28 再点 think 开启后底栏显示 think:on", _txt("foot_think").strip() == "think:on",
+               repr(_txt("foot_think")))
+
+            # --- 独立强度:effort:default ▾ → 5 档;选 high 写会话/环境,底栏刷新 ---
+            await pilot.click("#foot_effort")
+            await pilot.pause()
+            em = app.screen
+            ck("28 点 effort 弹出 PickModal", type(em).__name__ == "PickModal", type(em).__name__)
+            eol = em.query_one("#picklist")
+            ck("28 强度菜单 5 项(default/low/medium/high/max)", eol.option_count == 5,
+               "n=%d" % eol.option_count)
+            ck("28 强度当前项是 default", eol.highlighted == 0, repr(eol.highlighted))
+            await pilot.click("#picklist", offset=(0, 3))   # high
+            for _ in range(100):
+                await asyncio.sleep(0.02)
+                if not app._busy:
+                    break
+            await pilot.pause()
+            ck("28 选 high → 环境变量 WCHAT_REASONING_EFFORT=high",
+               os.environ.get("WCHAT_REASONING_EFFORT") == "high",
+               repr(os.environ.get("WCHAT_REASONING_EFFORT")))
+            ck("28 选 high → 会话字段更新", sess.reasoning_effort == "high",
+               repr(sess.reasoning_effort))
+            ck("28 选 high → 底栏显示 effort:high ▾",
+               _txt("foot_effort").strip() == "effort:high ▾", repr(_txt("foot_effort")))
 
             # --- 换厂商:改配置 + 重载环境,上下文不动 ---
             _msgs_before = sess.messages_json
@@ -2672,8 +2703,10 @@ async def _foot_check():
             ck("28 切厂商会话上下文未动", sess.messages_json == _msgs_before)
             ck("28 切厂商后底栏厂商名更新", "厂商: qwen" in _txt("foot_vendor"),
                repr(_txt("foot_vendor")))
-            ck("28 切厂商后思考态回到默认(think)", _txt("foot_think").strip() == "think",
+            ck("28 切厂商后思考态回到默认(think:on)", _txt("foot_think").strip() == "think:on",
                repr(_txt("foot_think")))
+            ck("28 切厂商后强度保持会话级(effort:high)", _txt("foot_effort").strip() == "effort:high ▾",
+               repr(_txt("foot_effort")))
 
             # --- 键盘等价物:敲 /stm、/stg 弹同一套菜单(否则只能鼠标点) ---
             app._handle_line_text("/stm")
@@ -2861,6 +2894,174 @@ except Exception as _e:
     import traceback
     traceback.print_exc()
     ck("29 弹窗 × 检查无异常", False, repr(_e))
+
+
+# ───────────── 30) /l 历史菜单:行尾 × 移入 .trash + 当前历史保护 + 删后编号 ──
+async def _history_delete_check():
+    """真实 TUI 路径:HistoryPickModal 每行尾红色 ×,点击移入 .trash 并刷新;
+    当前正在使用的历史禁止删(提示且文件保留);点行文本不误删;删到尾页自动回退;
+    删后仍可输入编号回车回传;非 .trash 目录/.trash 文件不出现在列表。"""
+    import json as _json
+    import tempfile as _tf
+    import threading as _th
+    import time as _time
+    from wchat_py import render as _render
+    td = os.path.realpath(_tf.mkdtemp(prefix="tui_hist_del_"))
+    _env_keys = ("WCHAT_HISTORY_DIR", "WCHAT_CHAT_TITLE", "WCHAT_HISTORY_NAME")
+    _env_old = {k: os.environ.get(k) for k in _env_keys}
+    _orig_line_hook = _render._LINE_HOOK[0]
+    names = []
+    try:
+        now = _time.time()
+        for i in range(12):
+            n = "h-%02d.json" % i
+            pth = os.path.join(td, n)
+            with open(pth, "w", encoding="utf-8") as f:
+                f.write(_json.dumps([{"role": "system", "content": "S"},
+                                     {"role": "user", "content": "msg-%02d" % i}]))
+            os.utime(pth, (now - i, now - i))       # h-00 最新
+            names.append(n)
+        os.environ["WCHAT_HISTORY_DIR"] = td
+        os.environ.pop("WCHAT_CHAT_TITLE", None)
+        os.environ.pop("WCHAT_HISTORY_NAME", None)
+
+        app = tui.make_app(lambda *a: None, banner="")
+        async with app.run_test(size=(100, 34)) as pilot:
+            await pilot.pause()
+
+            async def _open(choices):
+                res = {}
+
+                def _w():
+                    res["v"] = app._line_blocking("请选择历史编号(回车=1)", list(choices))
+                th = _th.Thread(target=_w, daemon=True)
+                th.start()
+                shown = False
+                for _ in range(80):
+                    await pilot.pause(); await asyncio.sleep(0.03)
+                    if app.screen.__class__.__name__ == "HistoryPickModal":
+                        shown = True; break
+                ck("30 弹出 HistoryPickModal", shown, app.screen.__class__.__name__)
+                return th, res
+
+            async def _finish(th, res, key=None, value=None):
+                if value is not None:
+                    app.screen.query_one("#imput", Input).value = value
+                if key is not None:
+                    await pilot.press(key)
+                for _ in range(80):
+                    await pilot.pause(); await asyncio.sleep(0.02)
+                    if not th.is_alive():
+                        break
+                th.join(timeout=3)
+                await pilot.pause()
+                return res.get("v")
+
+            th, res = await _open(names)
+            m = app.screen
+            hl = m.query_one("#hist_list", Static)
+            _content = getattr(hl, "content", None)
+            _txt = getattr(_content, "plain", str(_content))
+            _spans = list(getattr(_content, "spans", []) or [])
+            ck("30 历史列表每行带 ×(10 行首屏)",
+               _txt.count("×") == 10 and "1. h-00.json  ×" in _txt, repr(_txt[:120]))
+            ck("30 × 为红色 span(每行一个)",
+               sum(1 for sp in _spans if "red" in str(sp.style).lower()) == 10,
+               repr([(sp.start, sp.end, str(sp.style)) for sp in _spans][:4]))
+            ck("30 首屏 10 行(第 2 页仅 2 行)", len(m._row_meta) == 10, repr(len(m._row_meta)))
+
+            # 点行内文本(不是 ×):不删除、不关闭
+            await pilot.click("#hist_list", offset=(1, 0))
+            await pilot.pause()
+            ck("30 点行文本不误删", os.path.exists(os.path.join(td, "h-00.json")),
+               repr(os.listdir(td)))
+            ck("30 点行文本不关闭弹窗",
+               app.screen.__class__.__name__ == "HistoryPickModal",
+               app.screen.__class__.__name__)
+
+            # 点第 2 行 × → h-01.json 移入 .trash,列表序号顺延
+            idx, xc = m._row_meta[1]
+            await pilot.click("#hist_list", offset=(xc, 1))
+            await pilot.pause(); await asyncio.sleep(0.05); await pilot.pause()
+            _trash = os.path.join(td, ".trash")
+            _trash_files = os.listdir(_trash) if os.path.isdir(_trash) else []
+            ck("30 点 × 后文件不在历史目录",
+               not os.path.exists(os.path.join(td, "h-01.json")))
+            ck("30 点 × 后文件出现在 .trash(可恢复)",
+               any(f.endswith("_h-01.json") for f in _trash_files), repr(_trash_files))
+            _txt2 = getattr(m.query_one("#hist_list", Static).content, "plain", "")
+            _hint2 = getattr(m.query_one("#hist_page").content, "plain",
+                             str(m.query_one("#hist_page").content))
+            ck("30 删除后列表立即刷新并重排编号(2. h-02.json)",
+               "2. h-02.json  ×" in _txt2 and "h-01.json" not in _txt2, repr(_txt2[:120]))
+            ck("30 删除后提示已移到 .trash",
+               "已移到 .trash: h-01.json" in _hint2, repr(_hint2))
+            ck("30 删除后内部分页列表同步缩短(11 条)",
+               len(m._choices) == 11 and len(m._row_meta) == 10, repr(m._choices))
+
+            # 当前正在使用的历史(h-00)禁止删除:提示且仍在
+            os.environ["WCHAT_CHAT_TITLE"] = "h-00.json"
+            idx0, xc0 = m._row_meta[0]
+            await pilot.click("#hist_list", offset=(xc0, 0))
+            await pilot.pause(); await asyncio.sleep(0.03); await pilot.pause()
+            _hint3 = getattr(m.query_one("#hist_page").content, "plain",
+                             str(m.query_one("#hist_page").content))
+            ck("30 当前正在使用的历史禁止删除(文件仍在)",
+               os.path.exists(os.path.join(td, "h-00.json")) and "h-00.json" in m._choices)
+            ck("30 当前历史删除被拒给明确提示",
+               "当前正在使用的历史记录不能删除" in _hint3, repr(_hint3))
+            os.environ.pop("WCHAT_CHAT_TITLE", None)
+
+            # 翻到第 2 页(仅 h-11)删掉 → 自动回退到第 1 页
+            await pilot.press("n")
+            await pilot.pause()
+            _hint4 = getattr(m.query_one("#hist_page").content, "plain",
+                             str(m.query_one("#hist_page").content))
+            ck("30 l/n 翻页仍可用(第 2/2 页)", "2/2" in _hint4 and len(m._row_meta) == 1,
+               repr((_hint4, m._row_meta)))
+            idx_last, xc_last = m._row_meta[0]
+            await pilot.click("#hist_list", offset=(xc_last, 0))
+            await pilot.pause(); await asyncio.sleep(0.05); await pilot.pause()
+            _hint5 = getattr(m.query_one("#hist_page").content, "plain",
+                             str(m.query_one("#hist_page").content))
+            ck("30 删空尾页自动回退第 1 页(1/1)",
+               "1/1" in _hint5 and m._page == 0 and len(m._choices) == 10,
+               repr((_hint5, m._page, len(m._choices))))
+            ck("30 删掉尾页项后回到首屏列表",
+               "1. h-00.json  ×" in getattr(m.query_one("#hist_list", Static).content, "plain", ""))
+
+            # 删后仍可输入编号回车(保留键盘路径);回传的是用户输入的编号
+            _got = await _finish(th, res, key="enter", value="2")
+            ck("30 删除后仍可键盘输入编号回车回传", _got == "2", repr(_got))
+
+            # 新弹窗确认已删的 h-01/h-11 不再出现
+            th2, res2 = await _open([n for n in names if n not in ("h-01.json", "h-11.json")])
+            _txt_new = getattr(app.screen.query_one("#hist_list", Static).content, "plain", "")
+            ck("30 新弹窗列表不再含已删历史且保留其余",
+               "h-00.json" in _txt_new and "h-01.json" not in _txt_new
+               and "h-11.json" not in _txt_new, repr(_txt_new[:120]))
+            await _finish(th2, res2, key="escape")
+            ck("30 Esc 取消仍返回 None", res2.get("v") is None, repr(res2.get("v")))
+    finally:
+        _render._LINE_HOOK[0] = _orig_line_hook
+        for k, v in _env_old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        try:
+            import shutil as _sh
+            _sh.rmtree(td, ignore_errors=True)
+        except Exception:
+            pass
+
+
+try:
+    asyncio.run(_history_delete_check())
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("30 /l 历史删除检查无异常", False, repr(_e))
 
 
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))

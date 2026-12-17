@@ -334,5 +334,92 @@ finally:
     for _k in ("WCHAT_HISTORY_DIR", "WCHAT_MODEL", "FLASH_MODEL", "BASE_URL", "WCHAT_THINKING"):
         os.environ.pop(_k, None)
 
+# ── 思考强度元命令:校验合法值、同步 Session + 环境变量 ──────────────────────
+_es = Session()
+_e_old = os.environ.get("WCHAT_REASONING_EFFORT")
+try:
+    _o = _cap(lambda: _default_meta("reasoning_effort", "HIGH", session=_es))
+    ck("reasoning_effort 元命令:设 high + 写入会话/环境",
+       _es.reasoning_effort == "high" and os.environ.get("WCHAT_REASONING_EFFORT") == "high",
+       "%r/%r" % (_es.reasoning_effort, os.environ.get("WCHAT_REASONING_EFFORT")))
+    ck("reasoning_effort 元命令:回执说明当前档位", "思考强度已设为 high" in _o, repr(_o))
+    _o = _cap(lambda: _default_meta("reasoning_effort", "default", session=_es))
+    ck("reasoning_effort 元命令:default 明说不发送字段",
+       _es.reasoning_effort == "default" and os.environ.get("WCHAT_REASONING_EFFORT") == "default"
+       and "不发送 reasoning_effort" in _o, repr(_o))
+    _o = _cap(lambda: _default_meta("reasoning_effort", "ultra", session=_es))
+    ck("reasoning_effort 元命令:非法值不改动并列出可用档位",
+       _es.reasoning_effort == "default" and os.environ.get("WCHAT_REASONING_EFFORT") == "default"
+       and "未知思考强度" in _o and "default / low / medium / high / max" in _o, repr(_o))
+finally:
+    if _e_old is None:
+        os.environ.pop("WCHAT_REASONING_EFFORT", None)
+    else:
+        os.environ["WCHAT_REASONING_EFFORT"] = _e_old
+
+# ── /l 弹窗内删掉一条后:编号按**当前目录**重新解析,不再用打开菜单时的旧快照 ──
+_ld = tempfile.mkdtemp(prefix="repl_l_trash_")
+try:
+    import time as _time
+    from wchat_py import render as _render
+    _new = os.path.join(_ld, "new.json")
+    _old = os.path.join(_ld, "old.json")
+    with open(_new, "w", encoding="utf-8") as _f:
+        _f.write(json.dumps([{"role": "system", "content": "S"},
+                             {"role": "user", "content": "NEW-MSG"}]))
+    with open(_old, "w", encoding="utf-8") as _f:
+        _f.write(json.dumps([{"role": "system", "content": "S"},
+                             {"role": "user", "content": "OLD-MSG"}]))
+    _now = _time.time()
+    os.utime(_old, (_now - 100, _now - 100))
+    os.utime(_new, (_now, _now))
+    _env_bak = {k: os.environ.get(k) for k in
+                ("WCHAT_HISTORY_DIR", "WCHAT_CHAT_TITLE", "WCHAT_HISTORY_NAME")}
+    _orig_read_line = _render.read_line
+    _orig_line_hook = _render._LINE_HOOK[0]
+    _orig_rh2 = _repl._render_history
+    _seen2 = []
+    _repl._render_history = lambda msgs, header="": _seen2.append(msgs)
+    try:
+        os.environ["WCHAT_HISTORY_DIR"] = _ld
+        os.environ.pop("WCHAT_CHAT_TITLE", None)
+        os.environ.pop("WCHAT_HISTORY_NAME", None)
+        _render.set_line_hook(lambda q, c=None: None)   # 判为 TUI 路径
+
+        # 模拟弹窗里点了 new.json 行尾 × 删除,再输入 1 回车
+        def _del_new_and_pick(q, choices=None):
+            os.remove(_new)
+            return "1"
+        _render.read_line = _del_new_and_pick
+        _s3 = Session(messages_json="[]", msg_count=0)
+        _default_meta("list_history", "", session=_s3)
+        _loaded = json.dumps(_seen2[-1], ensure_ascii=False) if _seen2 else ""
+        ck("/l 弹窗删掉最新一条后,回车 1 加载剩余里的最新(old.json)",
+           "OLD-MSG" in _loaded and "NEW-MSG" not in _loaded, repr(_loaded[:200]))
+
+        # 全部被删:不再按旧快照加载,明确报无历史
+        _seen2.clear()
+        os.remove(_old)
+
+        def _pick_all_gone(q, choices=None):
+            return "1"
+        _render.read_line = _pick_all_gone
+        _s4 = Session(messages_json="[]", msg_count=0)
+        _o4 = _cap(lambda: _default_meta("list_history", "", session=_s4))
+        ck("/l 历史被删空后不再按旧快照加载并提示(无历史)",
+           not _seen2 and "(无历史)" in _o4, repr(_o4))
+    finally:
+        _render.read_line = _orig_read_line
+        _render._LINE_HOOK[0] = _orig_line_hook
+        _repl._render_history = _orig_rh2
+        for _k, _v in _env_bak.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
+finally:
+    import shutil as _sh3
+    _sh3.rmtree(_ld, ignore_errors=True)
+
 print("RESULT total=%d pass=%d fail=%d" % (p + f, p, f))
 sys.exit(0 if f == 0 else 1)

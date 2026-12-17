@@ -787,6 +787,227 @@ async def run_plus_button_checks():
         _sh.rmtree(_d, ignore_errors=True)
 
 
+async def run_git_branch_checks():
+    """工作目录栏 git 分支:显示 `git(<分支>)` 且红色;checkout 后轮询动态更新;非仓库不显示。"""
+    import subprocess as _sp
+    import tempfile as _tf
+    import shutil as _sh
+    _fix_env()
+    tmp = os.path.realpath(_tf.mkdtemp(prefix="wchat_gitbranch_"))
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+    def _g(*a):
+        return _sp.run(["git", "-C", tmp, *a], capture_output=True, text=True, env=env)
+    import wchat_py.tui as _t
+    _old_wr = os.environ.get("WORK_ROOT")
+    try:
+        _g("init", "-q")
+        _g("checkout", "-q", "-b", "feature/abc/efg")
+        open(os.path.join(tmp, "a.txt"), "w").write("a\n")
+        _g("add", "a.txt")
+        _g("commit", "-q", "-m", "init")
+        os.environ["WORK_ROOT"] = tmp
+        print("=== 17. 工作目录栏 git 分支显示 + 动态刷新 ===")
+        app = _t.make_app(lambda *a: None, banner="")
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            bar = app.query_one("#workdirbar")
+            _txt = getattr(bar, "content", "")
+            _plain = getattr(_txt, "plain", str(_txt))
+            ck("工作目录栏显示 git(<分支>)", "git(feature/abc/efg)" in _plain, repr(_plain))
+            _spans = list(getattr(_txt, "spans", []) or [])
+            _red = ["%s|%s" % (_plain[sp.start:sp.end], sp.style) for sp in _spans
+                    if "red" in str(sp.style).lower()]
+            _br_i = _plain.find("git(feature/abc/efg)")
+            _br_txt = _plain[_br_i:_br_i + len("git(feature/abc/efg)")] if _br_i >= 0 else ""
+            # 分支名本身应是红色 span;git( 与 ) 不应落在红色 span 内
+            _red_is_branch = any(r.split("|", 1)[0] == "feature/abc/efg" for r in _red)
+            _prefix_gray = not any(
+                (_plain[sp.start:sp.end] in ("git(", "git(feature/abc/efg)", ")"))
+                and "red" in str(sp.style).lower()
+                for sp in _spans if sp.start >= _br_i >= 0 and sp.end <= _br_i + 20)
+            ck("仅括号内分支名红色,git( 与 ) 仍为默认灰",
+               _br_txt == "git(feature/abc/efg)" and _red_is_branch and _prefix_gray,
+               repr((_br_txt, _red, [(sp.start, sp.end, str(sp.style)) for sp in _spans])))
+            ck("分支显示后工作目录栏仍 1 行高", bar.region.height == 1, repr(bar.region))
+            # 外部切换分支 → 轮询动态刷新
+            _g("checkout", "-q", "-b", "feature/next/branch")
+            got = ""
+            for _ in range(30):
+                app._git_poll_tick()
+                await asyncio.sleep(0.05)
+                await pilot.pause()
+                got = getattr(bar, "content", None)
+                got = getattr(got, "plain", str(got))
+                if "git(feature/next/branch)" in got:
+                    break
+            ck("git checkout 后工作目录栏分支动态变为新分支",
+               "git(feature/next/branch)" in got and "feature/abc/efg" not in got, repr(got))
+            # detached HEAD 用短 commit
+            _g("checkout", "-q", "--detach", "HEAD")
+            sha = _sp.run(["git", "-C", tmp, "rev-parse", "--short", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+            got2 = ""
+            for _ in range(30):
+                app._git_poll_tick()
+                await asyncio.sleep(0.05)
+                await pilot.pause()
+                got2 = getattr(bar, "content", None)
+                got2 = getattr(got2, "plain", str(got2))
+                if ("git(%s)" % sha) in got2:
+                    break
+            ck("detached HEAD 显示 git(<短commit>)", bool(sha) and ("git(%s)" % sha) in got2,
+               repr(got2))
+            # 非 git 目录不显示 git(...)
+            tmp2 = os.path.realpath(_tf.mkdtemp(prefix="wchat_nogit_"))
+            try:
+                os.environ["WORK_ROOT"] = tmp2
+                app._refresh_workdir()
+                await pilot.pause()
+                _plain2 = getattr(bar, "content", "")
+                _plain2 = getattr(_plain2, "plain", str(_plain2))
+                ck("非 git 仓库不显示 git(...)", "git(" not in _plain2, repr(_plain2))
+            finally:
+                _sh.rmtree(tmp2, ignore_errors=True)
+    finally:
+        if _old_wr is None:
+            os.environ.pop("WORK_ROOT", None)
+        else:
+            os.environ["WORK_ROOT"] = _old_wr
+        _sh.rmtree(tmp, ignore_errors=True)
+
+
+async def run_footer_fit_checks():
+    """底部状态行宽屏/80/60 列自适应:信息不重叠、不裁切;effort 独立展示;resize 即刷新。"""
+    import time as _time
+    _fix_env()
+    print("=== 18. 底部状态行自适应:宽屏全标签 / 80 列缩写 / 60 列截断 model,不重叠 ===")
+    _keys = ("FLASH_MODEL", "WCHAT_MODEL", "WCHAT_THINKING", "WCHAT_REASONING_EFFORT",
+             "TOKEN_THRESHOLD", "WCHAT_LAST_PROMPT_TOKENS", "WCHAT_NO_SETUP")
+    _saved = {k: os.environ.get(k) for k in _keys}
+    try:
+        os.environ["WCHAT_NO_SETUP"] = "1"
+        os.environ["FLASH_MODEL"] = "deepseek-v4.1-flash"
+        os.environ.pop("WCHAT_MODEL", None)
+        os.environ["WCHAT_THINKING"] = "enabled"
+        os.environ["WCHAT_REASONING_EFFORT"] = "default"
+        os.environ["TOKEN_THRESHOLD"] = "750000"
+        os.environ["WCHAT_LAST_PROMPT_TOKENS"] = "375000"
+        from wchat_py.render import display_width as _dw
+        from textual.widgets import Static as _Static
+
+        def _txt(app, wid):
+            w = app.query_one("#" + wid, _Static)
+            r = getattr(w, "content", "")
+            return getattr(r, "plain", str(r))
+
+        def _layout_ok(app, width, label):
+            ids = ["foot_vendor", "foot_spacer", "foot_model", "foot_think",
+                   "foot_effort", "foot_token"]
+            items = []
+            for i in ids:
+                w = app.query_one("#" + i)
+                r = w.region
+                t = _txt(app, i) if i != "foot_spacer" else ""
+                items.append((i, r, t))
+            items.sort(key=lambda x: x[1].x)
+            ok_in = all(r.x >= 0 and r.right <= width and r.y == items[0][1].y for _, r, _ in items)
+            ok_overlap = all(items[k][1].right <= items[k + 1][1].x for k in range(len(items) - 1))
+            ok_clip = True
+            for i, r, t in items:
+                if i == "foot_spacer":
+                    continue
+                # 文本本身宽度 + 控件内边距(padding)不得超出布局区
+                need = _dw(t) + (2 if i in ("foot_think", "foot_effort") else (1 if i == "foot_token" else 0))
+                if need > r.width:
+                    ok_clip = False
+            ck("%s:各段同一行且在屏内/互不重叠/文本不裁切" % label,
+               ok_in and ok_overlap and ok_clip,
+               repr([(i, (r.x, r.y, r.width), t) for i, r, t in items]))
+            return items
+
+        app = tui.make_app(lambda *a: None, banner="")
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+
+            async def _settle():
+                for _ in range(5):
+                    await pilot.pause(); await asyncio.sleep(0.04)
+                await pilot.pause()
+
+            # 120 列:完整标签 + 完整 token 文案
+            ck("120 列完整显示厂商标签", _txt(app, "foot_vendor").startswith("厂商: "),
+               repr(_txt(app, "foot_vendor")))
+            ck("120 列完整显示 model 标签",
+               _txt(app, "foot_model") == "model: deepseek-v4.1-flash ▾",
+               repr(_txt(app, "foot_model")))
+            ck("120 列 think 独立展示 think:on", _txt(app, "foot_think") == "think:on",
+               repr(_txt(app, "foot_think")))
+            ck("120 列独立显示 effort:default ▾",
+               _txt(app, "foot_effort") == "effort:default ▾", repr(_txt(app, "foot_effort")))
+            ck("120 列完整 token 文案",
+               _txt(app, "foot_token") == "token: 375000/750000 (50%)",
+               repr(_txt(app, "foot_token")))
+            _layout_ok(app, 120, "120 列")
+
+            # 100 列:先只缩 token,厂商/model/effort 完整标签仍保留
+            await pilot.resize_terminal(100, 30)
+            await _settle()
+            ck("100 列只缩 token,保留 effort:default ▾ 完整标签",
+               _txt(app, "foot_effort") == "effort:default ▾"
+               and _txt(app, "foot_model") == "model: deepseek-v4.1-flash ▾"
+               and _txt(app, "foot_vendor").startswith("厂商: ")
+               and _txt(app, "foot_token") == "375k/750k (50%)", repr((
+                   _txt(app, "foot_vendor"), _txt(app, "foot_model"),
+                   _txt(app, "foot_effort"), _txt(app, "foot_token"))))
+            _layout_ok(app, 100, "100 列")
+
+            # 80 列:缩写成值+▾ 与 k-token;不重叠、不裁切(旧固定阈值 78 下这里会叠字)
+            await pilot.resize_terminal(80, 30)
+            await _settle()
+            ck("80 列自动缩写厂商标签", _txt(app, "foot_vendor").endswith(" ▾")
+               and not _txt(app, "foot_vendor").startswith("厂商:"), repr(_txt(app, "foot_vendor")))
+            ck("80 列 model 名仍完整且不带 model: 前缀",
+               _txt(app, "foot_model") == "deepseek-v4.1-flash ▾",
+               repr(_txt(app, "foot_model")))
+            ck("80 列 thinking 仍独立可见", _txt(app, "foot_think") == "think:on",
+               repr(_txt(app, "foot_think")))
+            ck("80 列 effort 缩写为 eff:default ▾",
+               _txt(app, "foot_effort") == "eff:default ▾", repr(_txt(app, "foot_effort")))
+            ck("80 列 token 缩写为 k 单位",
+               _txt(app, "foot_token") == "375k/750k (50%)", repr(_txt(app, "foot_token")))
+            _layout_ok(app, 80, "80 列")
+
+            # 60 列:仍放不下时截断 model 名但保留 ▾ 与全部其他段,仍不重叠
+            await pilot.resize_terminal(60, 30)
+            await _settle()
+            _mtxt = _txt(app, "foot_model")
+            ck("60 列超窄时 model 名截断并保留 ▾",
+               "▾" in _mtxt and "deepseek-v4.1-flash" not in _mtxt, repr(_mtxt))
+            ck("60 列 effort/think/token 仍可见",
+               _txt(app, "foot_effort") == "eff:default ▾"
+               and _txt(app, "foot_think") == "think:on"
+               and _txt(app, "foot_token") == "375k/750k (50%)", repr((
+                   _txt(app, "foot_effort"), _txt(app, "foot_think"), _txt(app, "foot_token"))))
+            _layout_ok(app, 60, "60 列")
+
+            # 放大回 120 列:恢复完整标签/完整 token(宽度变化触发刷新)
+            await pilot.resize_terminal(120, 30)
+            await _settle()
+            ck("resize 回 120 列恢复完整 effort:default ▾",
+               _txt(app, "foot_effort") == "effort:default ▾", repr(_txt(app, "foot_effort")))
+            ck("resize 回 120 列恢复完整 model 标签",
+               _txt(app, "foot_model") == "model: deepseek-v4.1-flash ▾",
+               repr(_txt(app, "foot_model")))
+            _layout_ok(app, 120, "恢复 120 列")
+    finally:
+        for k, v in _saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def main():
     try:
         asyncio.run(run_checks())
@@ -830,6 +1051,18 @@ def main():
         import traceback
         traceback.print_exc()
         ck("加号多选检查跑通(无异常)", False, repr(e))
+    try:
+        asyncio.run(run_git_branch_checks())
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        ck("工作目录 git 分支检查跑通(无异常)", False, repr(e))
+    try:
+        asyncio.run(run_footer_fit_checks())
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        ck("底部状态行自适应检查跑通(无异常)", False, repr(e))
     print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
     return 0 if F == 0 else 1
 

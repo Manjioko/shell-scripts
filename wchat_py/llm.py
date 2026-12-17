@@ -259,22 +259,25 @@ def _thinking_type(v):
 
 
 def _standard_reasoning_effort():
-    """标准模式默认不发 reasoning_effort(各模型支持值不同,发了可能 400)。
-
-    用户确实要控制时可在配置/环境里显式给 `WCHAT_REASONING_EFFORT`(如 high / none),
-    这时原样作为标准字段发给网关。
-    """
+    """标准模式默认不发 reasoning_effort(default 等同不发送,由厂商决定)。"""
     return (os.environ.get("WCHAT_REASONING_EFFORT") or "").strip()
 
 
-def build_kwargs(model, messages, tools, thinking, base_url="", style=None):
+def _effort_value(v):
+    """request/env 的强度归一:default/空 → ""(不发送);其余原样小写。"""
+    s = str(v if v is not None else "").strip().lower()
+    return "" if s in ("", "default") else s
+
+
+def build_kwargs(model, messages, tools, thinking, base_url="", style=None,
+                 reasoning_effort=None):
     """把请求体各字段整理成 `client.chat.completions.create(**kwargs)`。
 
-    legacy(旧三家)沿用原形状:`reasoning_effort` 带图且关思考取 `none` 否则 `high`,
-    外加 `extra_body.thinking`。标准 OpenAI 兼容网关(base_url 命中标准/通用风格)只发
-    标准字段;不小心把旧厂商私有字段塞进去会被拒或转译失败。
-
-    `base_url=""` 且不传 style 时保持 legacy(直接调用方与历史自测的兼容契约)。
+    `reasoning_effort`:
+      · None(旧直接调用方)保持历史契约:标准端读 env,legacy 走 带图+关思考→none/否则 high;
+      · 传入 request 值(运行时 `_call_llm` 总是传):default/空 ⇒ **不发送**该字段,
+        其余(low/medium/high/max)原样发送,是否被模型支持由厂商决定(不支持会报错)。
+    辅助请求走 `build_nonstream_kwargs`,**不**受思考强度影响。
     """
     if style is None:
         style = api_style(base_url, model) if base_url else "legacy"
@@ -285,13 +288,20 @@ def build_kwargs(model, messages, tools, thinking, base_url="", style=None):
         "stream_options": {"include_usage": True},
     }
     if style == "openai":
-        eff = _standard_reasoning_effort()
+        eff = _effort_value(_standard_reasoning_effort() if reasoning_effort is None
+                            else reasoning_effort)
         if eff:
             kw["reasoning_effort"] = eff
     else:
         thinking = _thinking_type(thinking)
-        effort = "none" if (thinking == "disabled" and _has_image(messages)) else "high"
-        kw["reasoning_effort"] = effort
+        if reasoning_effort is None:
+            # 旧直接调用/历史自测兼容路径
+            effort = "none" if (thinking == "disabled" and _has_image(messages)) else "high"
+            kw["reasoning_effort"] = effort
+        else:
+            eff = _effort_value(reasoning_effort)
+            if eff:
+                kw["reasoning_effort"] = eff
         kw["extra_body"] = {"thinking": {"type": thinking}}
     if tools:
         kw["tools"] = tools
@@ -299,7 +309,11 @@ def build_kwargs(model, messages, tools, thinking, base_url="", style=None):
 
 
 def build_nonstream_kwargs(model, messages, tools=None, base_url="", style=None):
-    """非流式调用(审批器/标题/压缩等)的 kwargs;同样按端点风格决定是否带私有字段。"""
+    """非流式辅助调用(审批器/标题/压缩/技能)的 kwargs;不发送 reasoning_effort。
+
+    主对话的思考强度是会话级选项,但产物不传给辅助请求(它们要快/省,且部分上游
+    不支持该字段)。legacy 仍发 thinking disabled;标准端只发基础字段。
+    """
     if style is None:
         style = api_style(base_url, model) if base_url else "legacy"
     kw = {
@@ -307,11 +321,7 @@ def build_nonstream_kwargs(model, messages, tools=None, base_url="", style=None)
         "messages": messages,
         "stream": False,
     }
-    if style == "openai":
-        eff = _standard_reasoning_effort()
-        if eff:
-            kw["reasoning_effort"] = eff
-    else:
+    if style != "openai":
         kw["extra_body"] = {"thinking": {"type": "disabled"}}
     if tools:
         kw["tools"] = tools
@@ -455,7 +465,8 @@ def cmd_stream(argv) -> int:
     # 不能再靠解析请求体文本(切换后请求体里只剩 [[IMGREF:id]] 标记,数出来是 0)。
     _emit({"t": "start", "v": {"image_parts": image_parts(msgs)}})
     kwargs = build_kwargs(req.get("model", ""), msgs, tools,
-                          req.get("thinking", "disabled"), base_url=base_url)
+                          req.get("thinking", "disabled"), base_url=base_url,
+                          reasoning_effort=req.get("reasoning_effort"))
     to = _build_timeout(req)
     if to is not None:
         kwargs["timeout"] = to

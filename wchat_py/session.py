@@ -13,6 +13,14 @@ import sys
 import threading
 import time
 
+EFFORT_CHOICES = ("default", "low", "medium", "high", "max")
+
+
+def norm_effort(v):
+    """思考强度归一:空/default → default;其余去空白转小写。"""
+    s = str(v if v is not None else "").strip().lower()
+    return s if s and s != "default" else "default"
+
 
 @dataclass
 class Session:
@@ -32,6 +40,7 @@ class Session:
     autocal: int = 1
     calib_count: int = 0
     thinking: str = "enabled"
+    reasoning_effort: str = "default"   # default/low/medium/high/max;仅主对话生效
     think_full: str = ""          # 思考文本展示档位:1/on=整段,其余=两行(默认)
     web_provider: str = "none"
     web_timeout: int = 0
@@ -83,6 +92,7 @@ class Session:
             autocal=i("IMG_TOKENS_AUTOCAL", 1),
             calib_count=i("WCHAT_CALIB_COUNT", 0),
             thinking=e.get("WCHAT_THINKING", "enabled"),
+            reasoning_effort=norm_effort(e.get("WCHAT_REASONING_EFFORT", "default")),
             think_full=e.get("WCHAT_THINK_FULL", ""),
             web_provider=e.get("WEB_SEARCH_PROVIDER", "none"),
             web_timeout=i("WEB_SEARCH_TIMEOUT", 0),
@@ -118,6 +128,67 @@ def history_list(history_dir):
     except OSError:
         return []
     return sorted(n for n in names if n.endswith(".json"))
+
+
+def current_history_filename():
+    """当前会话正在使用/会写入的历史文件名(带 .json);无则空串。
+
+    已载入历史时 WCHAT_CHAT_TITLE 就是实际磁盘文件名(可能带空格等非标题字符):
+    以 `.json` 结尾时按 basename 原样保护;否则按保存规则清洗补 `.json`。
+    """
+    t = (os.environ.get("WCHAT_HISTORY_NAME")
+         or os.environ.get("WCHAT_CHAT_TITLE") or "").strip()
+    if not t:
+        return ""
+    if t.lower().endswith(".json"):
+        return os.path.basename(t)      # /l 载入后 WCHAT_CHAT_TITLE 就是磁盘 basename
+    return history_name(t)              # 生成标题:与 save_history 同一清洗规则
+
+
+def trash_history(history_dir, filename):
+    """把一条历史文件移入 `<history_dir>/.trash/`(可恢复)。返回 (ok, 目标路径或原因)。
+
+    只接受历史目录下的裸 .json 文件名;拒绝删除当前会话正在使用的历史文件 ——
+    否则下一轮自动保存会把同名文件重新建出来,用户会以为"删不掉"。
+    """
+    if not history_dir:
+        return False, "未配置历史目录"
+    raw = str(filename or "")
+    name = os.path.basename(raw)
+    if not name or name != raw or not name.lower().endswith(".json") or name.startswith("."):
+        return False, "不是合法的历史文件名"
+    try:
+        raw_t = (os.environ.get("WCHAT_HISTORY_NAME")
+                 or os.environ.get("WCHAT_CHAT_TITLE") or "").strip()
+        protected = {current_history_filename()}
+        if raw_t:
+            protected.add(history_name(raw_t))          # 下次保存会写入的名字
+            if raw_t.lower().endswith(".json"):
+                protected.add(os.path.basename(raw_t))  # 手工命名/已载入的实际文件名
+        if name in protected:
+            return False, "当前正在使用的历史记录不能删除"
+    except Exception:
+        pass
+    src = os.path.join(history_dir, name)
+    try:
+        if not os.path.lexists(src) or os.path.isdir(src):
+            return False, "历史文件已不存在"
+        trash = os.path.join(history_dir, ".trash")
+        os.makedirs(trash, exist_ok=True)
+        try:
+            os.chmod(trash, 0o700)
+        except OSError:
+            pass
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        dst = os.path.join(trash, "%s_%s" % (stamp, name))
+        n = 1
+        while os.path.lexists(dst):
+            dst = os.path.join(trash, "%s-%d_%s" % (stamp, n, name))
+            n += 1
+        os.replace(src, dst)
+        return True, dst
+    except OSError as e:
+        return False, "移到 .trash 失败: %s" % e
 
 
 def messages_list(messages_json):
@@ -374,6 +445,15 @@ def set_flash(s):
 def thinking_on(s):
     s.thinking = "enabled"
     return s.thinking
+
+
+def set_reasoning_effort(s, value):
+    """设会话思考强度;只接受 default/low/medium/high/max,非法返回 None(不改)。"""
+    v = norm_effort(value)
+    if v not in EFFORT_CHOICES:
+        return None
+    s.reasoning_effort = v
+    return v
 
 
 def set_auto(s, tier):

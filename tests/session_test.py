@@ -9,7 +9,9 @@ from wchat_py.session import (Session, usage_lines, save_history, messages_list,
                                model_status_lines, set_pro, set_flash, thinking_on, set_auto,
                                auto_off, add_image, orchestrate_turn, orchestrate, seed_system, enter_auto,
                                record_allow, record_deny, make_checkpoint, Aborted, refresh_usage,
-                               PENDING_PREFIX)  # noqa: E402
+                               PENDING_PREFIX, EFFORT_CHOICES, norm_effort,
+                               set_reasoning_effort, trash_history,
+                               current_history_filename, history_list)  # noqa: E402
 from wchat_py import msgstore  # noqa: E402
 
 p = f = 0
@@ -506,6 +508,115 @@ ck("请求层含 image_url data:image/png",
    bool(_imgs) and _imgs[0]["image_url"]["url"].startswith("data:image/png"),
    str(_imgs)[:80])
 ck("图片消费后清空", _si.input_images == [])
+
+# ── 思考强度:会话级字段 + 合法值校验(菜单/命令与请求都读它) ──────────────────
+ck("EFFORT_CHOICES 五档", EFFORT_CHOICES == ("default", "low", "medium", "high", "max"),
+   repr(EFFORT_CHOICES))
+ck("norm_effort 空/default → default",
+   norm_effort("") == "default" and norm_effort(None) == "default" and norm_effort(" Default ") == "default")
+ck("norm_effort 去空白转小写", norm_effort(" HIGH ") == "high")
+_ef = Session.from_env({"WCHAT_REASONING_EFFORT": " Max "})
+ck("Session.from_env 读思考强度并归一", _ef.reasoning_effort == "max", repr(_ef.reasoning_effort))
+_ef2 = Session.from_env({})
+ck("Session.from_env 缺省思考强度 default", _ef2.reasoning_effort == "default", repr(_ef2.reasoning_effort))
+for _v in EFFORT_CHOICES:
+    ck("set_reasoning_effort 接受 %s" % _v,
+       set_reasoning_effort(_ef, _v) == _v and _ef.reasoning_effort == _v)
+_keep = _ef.reasoning_effort
+ck("set_reasoning_effort 非法值返回 None 且不改动",
+   set_reasoning_effort(_ef, "ultra") is None and _ef.reasoning_effort == _keep)
+
+# ── 历史删除:只移 .trash,拒绝当前正在使用的/非法路径 ─────────────────────────
+_hd = tempfile.mkdtemp(prefix="sess_trash_")
+try:
+    _wa = os.path.join(_hd, "a.json")
+    _wb = os.path.join(_hd, "b.json")
+    _wc = os.path.join(_hd, "my chat.json")
+    _wd = os.path.join(_hd, "dir.json")
+    for _pth in (_wa, _wb, _wc):
+        with open(_pth, "w", encoding="utf-8") as _fp:
+            _fp.write('[{"role":"user","content":"hi"}]')
+    os.mkdir(_wd)
+    _env_bak = {k: os.environ.get(k) for k in
+                ("WCHAT_HISTORY_NAME", "WCHAT_CHAT_TITLE")}
+    try:
+        os.environ.pop("WCHAT_HISTORY_NAME", None)
+        os.environ.pop("WCHAT_CHAT_TITLE", None)
+        ck("current_history_filename 无标题为空", current_history_filename() == "")
+        os.environ["WCHAT_CHAT_TITLE"] = "a.json"      # /l 载入后就是磁盘 basename
+        ck("current_history_filename 已载入 .json 原样保护",
+           current_history_filename() == "a.json", repr(current_history_filename()))
+        _ok, _why = trash_history(_hd, "a.json")
+        ck("禁止删除当前正在使用的历史文件",
+           (not _ok) and "当前正在使用" in _why and os.path.exists(_wa), repr((_ok, _why)))
+        # 正常生成标题(无 .json)按保存规则映射到 .json
+        os.environ["WCHAT_CHAT_TITLE"] = "my chat"
+        ck("current_history_filename 非 .json 按保存规则补全",
+           current_history_filename() == "my_chat.json", repr(current_history_filename()))
+        os.environ["WCHAT_CHAT_TITLE"] = "my chat.json"
+        ck("current_history_filename 载入手工空格文件名原样保护",
+           current_history_filename() == "my chat.json", repr(current_history_filename()))
+        _ok, _why = trash_history(_hd, "my chat.json")
+        ck("禁止删除当前使用的带空格历史文件", not _ok and os.path.exists(_wc), repr((_ok, _why)))
+        # 显式 WCHAT_HISTORY_NAME 优先保护
+        os.environ["WCHAT_CHAT_TITLE"] = "something-else"
+        os.environ["WCHAT_HISTORY_NAME"] = "b.json"
+        _ok, _why = trash_history(_hd, "b.json")
+        ck("WCHAT_HISTORY_NAME 优先保护当前历史文件", not _ok and os.path.exists(_wb),
+           repr((_ok, _why)))
+        os.environ.pop("WCHAT_HISTORY_NAME", None)
+        os.environ.pop("WCHAT_CHAT_TITLE", None)
+        # 生成标题恰以 .json 结尾:保存名(清洗后)与实际 basename 都算当前历史
+        os.environ["WCHAT_CHAT_TITLE"] = "show config.json"
+        ck("current_history_filename 带 .json 生成标题保护实际 basename",
+           current_history_filename() == "show config.json", repr(current_history_filename()))
+        _ok, _why = trash_history(_hd, "show_config.json")
+        ck("title 为 'show config.json' 时也保护保存目标 show_config.json",
+           not _ok and "当前正在使用" in _why, repr((_ok, _why)))
+        os.environ.pop("WCHAT_CHAT_TITLE", None)
+        # 普通标题含斜杠:按 save_history 清洗结果保护(不是只取 basename)
+        os.environ["WCHAT_CHAT_TITLE"] = "a/b"
+        ck("current_history_filename 非 .json 标题不做 basename 截断",
+           current_history_filename() == "ab.json", repr(current_history_filename()))
+        os.environ.pop("WCHAT_CHAT_TITLE", None)
+
+        # 非法名字/路径一律拒绝
+        for _bad in ("../a.json", "/tmp/a.json", "sub/a.json", ".hidden.json",
+                     "a.txt", "dir.json", "", "."):
+            _ok, _why = trash_history(_hd, _bad)
+            ck("trash_history 拒绝非法名 %r" % _bad, not _ok, repr((_ok, _why)))
+        ck("非法尝试未移动任何历史", os.path.exists(_wa) and os.path.exists(_wb))
+
+        # 删除 b.json → 移到 .trash/<时间戳>_b.json,原文件立刻从列表消失,内容保留
+        _ok, _dst = trash_history(_hd, "b.json")
+        ck("trash_history 成功移入 .trash", _ok and os.path.exists(_dst)
+           and os.path.dirname(_dst) == os.path.join(_hd, ".trash"),
+           repr((_ok, _dst)))
+        ck("原历史文件已不在目录", not os.path.exists(_wb))
+        ck("移到 .trash 的文件可恢复(内容一致)",
+           bool(_dst) and os.path.exists(_dst)
+           and open(_dst, encoding="utf-8").read() == '[{"role":"user","content":"hi"}]')
+        ck("history_list 不含 .trash 内文件",
+           history_list(_hd) == ["a.json", "dir.json", "my chat.json"], repr(history_list(_hd)))
+        # 同名再次删除:目标不覆盖,生成独立备份名
+        with open(_wb, "w", encoding="utf-8") as _fp:
+            _fp.write("second")
+        _ok2, _dst2 = trash_history(_hd, "b.json")
+        ck("同秒同名再删不覆盖旧 .trash 文件",
+           _ok2 and _dst2 != _dst and os.path.exists(_dst) and os.path.exists(_dst2),
+           repr((_ok, _dst, _ok2, _dst2)))
+        ck("第二次备份内容保留", bool(_dst2) and open(_dst2, encoding="utf-8").read() == "second")
+        _ok, _why = trash_history(_hd, "b.json")
+        ck("已不存在的历史返回失败", not _ok and "不存在" in _why, repr((_ok, _why)))
+    finally:
+        for _k, _v in _env_bak.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
+finally:
+    import shutil as _sh
+    _sh.rmtree(_hd, ignore_errors=True)
 
 print("RESULT total=%d pass=%d fail=%d" % (p + f, p, f))
 sys.exit(0 if f == 0 else 1)

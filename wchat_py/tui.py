@@ -1072,9 +1072,29 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 return
             await super()._on_key(event)
 
+    class _HistList(Static):
+        """历史候选列表(可点击每行尾的 × 删除)。点击由独立控件接住,不依赖 App.on_click。"""
+
+        def __init__(self, owner=None, *args, **kwargs):
+            super().__init__("", *args, **kwargs)
+            self._owner = owner
+
+        def on_click(self, event):
+            try:
+                y = int(getattr(event, "y", -1))
+                x = int(getattr(event, "x", -1))
+            except Exception:
+                return
+            try:
+                if self._owner is not None and self._owner._click_row(y, x):
+                    event.stop()
+            except Exception:
+                pass
+
     class HistoryPickModal(ModalScreen):
         """从编号列表里选一条(如加载历史):候选(每页 10 条)列在输入框上方,l/n 翻页,
-        底下输入编号。dismiss 输入的字符串(与 read_line 一致)。"""
+        行尾红色 × 可把该历史移到 .trash,底下仍可输入编号回车加载。
+        dismiss 输入的字符串(与 read_line 一致)。"""
         BINDINGS = [("escape", "cancel", "取消")]
         PER = 10
 
@@ -1083,6 +1103,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._question = question
             self._choices = [str(c) for c in (choices or [])]
             self._page = 0
+            self._row_meta = []      # [(全局下标, × 的起始列), ...]
+            self._notice = ""
 
         @property
         def _pages(self):
@@ -1094,7 +1116,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 with Horizontal(classes="dlghead"):
                     yield Label(Text(self._question[:120]))
                     yield CloseX("×", classes="closex")
-                yield Static("", id="hist_list")
+                yield _HistList(self, id="hist_list")
                 yield Label(Text("", style="dim"), id="hist_page")
                 yield _PageInput(self, id="imput", placeholder="输入编号 · 回车确认 · Esc 取消")
 
@@ -1114,18 +1136,68 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 self._render_page()
 
         def _render_page(self):
+            try:
+                from wchat_py.render import display_width as _dw
+            except Exception:
+                _dw = lambda t: len(str(t or ""))
             start = self._page * self.PER
             end = min(start + self.PER, len(self._choices))
-            rows = []
+            out = Text()
+            meta = []
             for i in range(start, end):
                 name = self._choices[i].replace("\n", " ").replace("\r", " ").replace("\t", " ")
-                rows.append("%d. %s" % (i + 1, name[:80]))   # 1 基(与 list_history 解析一致)
+                prefix = "%d. %s" % (i + 1, name[:80])   # 1 基(与 list_history 解析一致)
+                if meta:
+                    out.append("\n")
+                out.append(prefix)
+                out.append("  ")
+                xclose = _dw(prefix + "  ")
+                out.append("×", style="red")
+                meta.append((i, xclose))
+            self._row_meta = meta
             try:
-                self.query_one("#hist_list", Static).update(Text("\n".join(rows) or "(无)"))
+                self.query_one("#hist_list", Static).update(out if meta else Text("(无历史)"))
                 hint = "第 %d/%d 页 · l=上一页 n=下一页" % (self._page + 1, self._pages)
+                if self._notice:
+                    hint += "\n" + self._notice
                 self.query_one("#hist_page", Label).update(Text(hint, style="dim"))
             except Exception:
                 pass
+
+        def _click_row(self, y, x):
+            if not (0 <= y < len(self._row_meta)):
+                return False
+            idx, xclose = self._row_meta[y]
+            if not (xclose <= x <= xclose + 2):
+                return False
+            try:
+                from wchat_py import session as _sessmod
+                d = os.environ.get("WCHAT_HISTORY_DIR", "")
+                name = self._choices[idx]
+                ok, detail = _sessmod.trash_history(d, name)
+            except Exception as e:
+                ok, detail = False, str(e)
+            if not ok:
+                self._notice = "⚠ %s" % detail
+                self._render_page()
+                return True
+            try:
+                self._choices.pop(idx)
+            except Exception:
+                pass
+            if not self._choices:
+                self._page = 0
+            else:
+                maxp = (len(self._choices) - 1) // self.PER
+                if self._page > maxp:
+                    self._page = maxp
+            self._notice = "已移到 .trash: %s" % name
+            try:
+                self.query_one("#imput", Input).value = ""
+            except Exception:
+                pass
+            self._render_page()
+            return True
 
         def on_input_submitted(self, event):
             self.dismiss(event.value)
@@ -1311,7 +1383,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
     class FootModelBar(Static):
-        """底部状态行右侧「model: xxx ▾」:点击 → 弹 flash/pro/思考 三项菜单。"""
+        """底部状态行右侧「model: xxx ▾」:点击 → 弹 flash/pro 模型菜单。"""
 
         def on_click(self, event):
             try:
@@ -1320,6 +1392,32 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
             try:
                 self.app._open_foot_model()
+            except Exception:
+                pass
+
+    class FootThinkBar(Static):
+        """底部状态行「think:on / think:off」:点击直接切换思考开关。"""
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                self.app._toggle_foot_think()
+            except Exception:
+                pass
+
+    class FootEffortBar(Static):
+        """底部状态行「effort:default ▾」:点击弹 default/low/medium/high/max 选择。"""
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                self.app._open_foot_effort()
             except Exception:
                 pass
 
@@ -1589,6 +1687,28 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if path:
                 amap[path] = status
         return amap
+
+    def _collect_git_branch(root):
+        """当前工作根的 git 分支名;detached HEAD 用短 commit;非 git 仓库 → ""。
+
+        用符号引用而非解析 .git/HEAD:兼容 worktree / submodule / 上层仓库;
+        超时与异常都静默退化为空(不阻断启动/刷新,也不显示假分支)。
+        """
+        import subprocess as _sp
+        try:
+            r = _sp.run(["git", "-C", str(root), "symbolic-ref", "--short", "-q", "HEAD"],
+                        capture_output=True, text=True, timeout=5)
+            br = (r.stdout or "").strip()
+            if r.returncode == 0 and br:
+                return br
+            r2 = _sp.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+                         capture_output=True, text=True, timeout=5)
+            sha = (r2.stdout or "").strip()
+            if r2.returncode == 0 and sha:
+                return sha
+        except Exception:
+            pass
+        return ""
 
     # ---- 图片/视频预览辅助 ----
     IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tiff", ".tif"}
@@ -2056,7 +2176,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #foot_vendor:hover { color: #bd93f9; }
         #foot_model { width: auto; color: #6a6a6a; pointer: pointer; }
         #foot_model:hover { color: #bd93f9; }
-        #foot_think { width: auto; color: #6a6a6a; padding: 0 1; }
+        #foot_think, #foot_effort { width: auto; color: #6a6a6a; padding: 0 1; pointer: pointer; }
+        #foot_think:hover, #foot_effort:hover { color: #bd93f9; }
         #foot_token { width: auto; color: #6a6a6a; text-align: right; dock: right; padding: 0 0 0 1; }
         /* 通用单选弹窗(换厂商 / 换模型共用):标题 + 列表 + 快捷键提示。
            观感与 `/` 菜单、WorkdirMenuModal 统一:round #6a6a6a 灰边框、遮罩 70%。 */
@@ -2166,6 +2287,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._search_idx = -1
             # git 改动集合(相对路径→状态码),用于目录树标色 + 预览 diff。非 git 仓库为空。
             self._git_changed = _collect_git_changes(self._workdir_full)
+            self._git_branch = _collect_git_branch(self._workdir_full)
             # 自动刷新:记录当前预览的文件 + 其 diff 指纹;定时器轮询 git,有变化才重渲染。
             self._current_preview_path = None
             self._current_preview_sig = None
@@ -2237,7 +2359,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 yield FootVendorBar("", id="foot_vendor")
                 yield Static("", id="foot_spacer")
                 yield FootModelBar("", id="foot_model")
-                yield Static("", id="foot_think")
+                yield FootThinkBar("", id="foot_think")
+                yield FootEffortBar("", id="foot_effort")
                 yield Static("", id="foot_token")
 
         # ---- 三栏布局:目录收起 / 文件预览 的动作与状态同步 ----
@@ -2270,50 +2393,56 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
         def _git_poll_tick(self):
-            """每 2 秒轮询 git 状态(后台线程跑子进程,绝不阻塞主线程 UI/滚动)。
-            有变化才回主线程刷新目录树标色 + 当前预览 diff。
-            仅在「目录已展开 或 预览可见」时工作;上一次没跑完则跳过(防线程堆积)。"""
+            """每 2 秒轮询 git(后台线程跑子进程,绝不阻塞主线程 UI/滚动)。
+
+            · 分支名**始终**轮询(目录/预览收起时也要能动态看到 git checkout 变化);
+            · 目录树改动状态 + 当前预览 diff 仅在「目录已展开 或 预览可见」时算;
+            · 上一次没跑完则跳过(防线程堆积)。
+            """
             try:
-                if self._dir_collapsed and not self._has_filepreview:
-                    return
                 if getattr(self, "_git_poll_busy", False):
                     return
                 self._git_poll_busy = True
             except Exception:
                 return
+            _need_map = (not self._dir_collapsed) or self._has_filepreview
 
             def _worker():
-                new_map = {}
+                branch = None
+                new_map = None
                 preview = None
+                root = self._workdir_full
                 try:
-                    root = self._workdir_full
-                    new_map = _collect_git_changes(root)
-                    # 预览指纹也在后台算(含 _git_diff 子进程),不占主线程
-                    try:
-                        if (self._has_filepreview and not self._dir_collapsed
-                                and self._current_preview_path):
-                            _p = self._current_preview_path
-                            if _file_kind(_p) not in ("image", "video"):
-                                _rel = os.path.relpath(str(_p), root)
-                                _st = new_map.get(_rel)
-                                _new_sig = None
-                                if _st:
-                                    _dt, _ok = _git_diff(root, _rel)
-                                    if _ok and _dt.strip():
-                                        _new_sig = (_st, _dt)
-                                if _new_sig is None:
-                                    try:
-                                        _s = os.stat(str(_p))
-                                        _new_sig = (_st, _s.st_mtime_ns, _s.st_size)
-                                    except Exception:
-                                        _new_sig = (_st,)
-                                preview = (_p, _new_sig)
-                    except Exception:
-                        preview = None
+                    branch = _collect_git_branch(root)
+                    if _need_map:
+                        new_map = _collect_git_changes(root)
+                        # 预览指纹也在后台算(含 _git_diff 子进程),不占主线程
+                        try:
+                            if (self._has_filepreview and not self._dir_collapsed
+                                    and self._current_preview_path):
+                                _p = self._current_preview_path
+                                if _file_kind(_p) not in ("image", "video"):
+                                    _rel = os.path.relpath(str(_p), root)
+                                    _st = new_map.get(_rel)
+                                    _new_sig = None
+                                    if _st:
+                                        _dt, _ok = _git_diff(root, _rel)
+                                        if _ok and _dt.strip():
+                                            _new_sig = (_st, _dt)
+                                    if _new_sig is None:
+                                        try:
+                                            _s = os.stat(str(_p))
+                                            _new_sig = (_st, _s.st_mtime_ns, _s.st_size)
+                                        except Exception:
+                                            _new_sig = (_st,)
+                                    preview = (_p, _new_sig)
+                        except Exception:
+                            preview = None
                 except Exception:
                     pass
                 try:
-                    self.call_from_thread(self._apply_git_poll, new_map, preview)
+                    self.call_from_thread(self._apply_git_poll, new_map, preview,
+                                           branch, self._workdir_full)
                 except Exception:
                     pass
 
@@ -2323,10 +2452,20 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 self._git_poll_busy = False
 
-        def _apply_git_poll(self, new_map, preview):
-            """后台轮询结果回主线程:只做轻量 UI 更新(标色刷新/预览重渲染)。"""
+        def _apply_git_poll(self, new_map, preview, branch=None, root=None):
+            """后台轮询结果回主线程:分支变化即时刷新工作目录栏;改动映射/预览照旧。"""
             try:
-                if new_map != self._git_changed:
+                _stale = (root is not None and root != self._workdir_full)
+                if _stale:
+                    try:
+                        self._git_poll_busy = False
+                    except Exception:
+                        pass
+                    return
+                if branch is not None and branch != getattr(self, "_git_branch", ""):
+                    self._git_branch = branch
+                    self._refresh_workdir()
+                if new_map is not None and new_map != self._git_changed:
                     self._git_changed = new_map
                     try:
                         tree = self.query_one("#dirtree")
@@ -3586,6 +3725,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             """-simplest:本轮结束,把仍在等待的状态行收成「处理完成」并停动画。"""
             self._simplest_flip_done()
 
+        def on_resize(self, event):
+            """终端尺寸变化后按新宽度重算底栏(标签缩写/截断依赖屏宽);挂载前静默跳过。"""
+            try:
+                self.call_after_refresh(self._foot_refresh)
+            except Exception:
+                pass
+
         def on_mount(self):
             if banner:
                 self._mount(Text.from_ansi(banner))
@@ -3933,8 +4079,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             只更新变化了的控件,避免每 0.04s 触发一次重绘。"""
             try:
                 model = os.environ.get("WCHAT_MODEL") or os.environ.get("FLASH_MODEL") or ""
-                think = "think" if (os.environ.get("WCHAT_THINKING") or "disabled") == "enabled" \
-                    else "default"
+                think = "think:on" if (os.environ.get("WCHAT_THINKING") or "disabled") == "enabled" \
+                    else "think:off"
+                effort = (os.environ.get("WCHAT_REASONING_EFFORT") or "default").strip().lower() \
+                    or "default"
                 # token 从 token_info 取(真实 usage → 上次真值 → 字节粗算 的降级链);
                 # 没传时退回只读环境变量(仅测试/独立跑 tui 的场景)。
                 used, lim = 0, 0
@@ -3953,29 +4101,70 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     except (TypeError, ValueError):
                         lim = 0
                 pct = int(used * 100 / lim) if lim > 0 else 0
-                # 窄屏(<60 列)缩写成"值 + ▾",省掉中文标签与 token 前缀:
-                # 40 列下完整文案会被容器裁掉最右的 token —— 而 token 恰恰是最该看见的。
                 try:
                     W = self.screen.size.width
                 except Exception:
                     W = 80
-                narrow = W < 78
-                sig = (self._foot_vendor, model, think, used, lim, narrow)
+                # 先按完整文案估宽(含控件 padding / 最小间隔);放不下再统一缩写标签与
+                # token(省掉「厂商:/model:/effort:/token:」前缀);仍放不下才截断 model 名。
+                # 不能只靠固定列阈值:模型名长短差很多,而「effort:default ▾」把宽屏
+                # 总宽又推高约 18 列,80~90 列下会和右侧 token 叠在一起(实测)。
+                try:
+                    from wchat_py.render import display_width as _dw, ellipsis as _ell
+                except Exception:
+                    _dw = lambda t: len(str(t or ""))
+                    _ell = lambda t, n: str(t or "")[:max(0, int(n))]
+                _vend = self._foot_vendor or "?"
+                _model = model or "?"
+                _vendor_full = "厂商: %s ▾" % _vend
+                _vendor_short = "%s ▾" % _vend
+                _model_full = "model: %s ▾" % _model
+                _model_short = "%s ▾" % _model
+                _effort_full = "effort:%s ▾" % effort
+                _effort_short = "eff:%s ▾" % effort
+                _tok_full = "token: %d/%d (%d%%)" % (used, lim, pct)
+                _tok_short = "%dk/%dk (%d%%)" % (used // 1000, lim // 1000, pct)
+                # 固定占位:footbar 左右 padding 2 + #foot_spacer 最小 1 +
+                # #foot_think padding 2 + #foot_effort padding 2 + #foot_token 左 padding 1
+                _fixed = 8
+                _vendor_txt, _model_txt = _vendor_full, _model_full
+                _effort_txt, _tok_txt = _effort_full, _tok_full
+
+                def _row_w(v, m, e, t):
+                    return _fixed + _dw(v) + _dw(m) + _dw(think) + _dw(e) + _dw(t)
+
+                # 按"信息损失最小"逐级压缩:token 单位缩写 → 厂商前缀 → effort 前缀
+                # → model 前缀 → 最后才截断 model 名。这样 90~100 列常能保住
+                #「effort:default ▾」完整标签,只有更窄才退成「eff:default ▾」。
+                if _row_w(_vendor_txt, _model_txt, _effort_txt, _tok_txt) > W:
+                    _tok_txt = _tok_short
+                if _row_w(_vendor_txt, _model_txt, _effort_txt, _tok_txt) > W:
+                    _vendor_txt = _vendor_short
+                if _row_w(_vendor_txt, _model_txt, _effort_txt, _tok_txt) > W:
+                    _effort_txt = _effort_short
+                if _row_w(_vendor_txt, _model_txt, _effort_txt, _tok_txt) > W:
+                    _model_txt = _model_short
+                if _row_w(_vendor_txt, _model_txt, _effort_txt, _tok_txt) > W:
+                    _other = (_fixed + _dw(_vendor_txt) + _dw(think)
+                              + _dw(_effort_txt) + _dw(_tok_txt))
+                    _avail = int(W - _other)
+                    if _avail >= 3:
+                        _model_txt = _ell(_model, _avail - 2) + " ▾"
+                    elif _avail == 2:
+                        _model_txt = " ▾"
+                    elif _avail == 1:
+                        _model_txt = "…"
+                    else:
+                        _model_txt = ""
+                sig = (_vendor_txt, _model_txt, think, _effort_txt, _tok_txt)
                 if sig == self._foot_last:
                     return
                 self._foot_last = sig
-                _vend = self._foot_vendor or "?"
-                self.query_one("#foot_vendor", Static).update(
-                    Text(("%s ▾" % _vend) if narrow else ("厂商: %s ▾" % _vend)))
-                self.query_one("#foot_model", Static).update(
-                    Text(("%s ▾" % (model or "?")) if narrow
-                         else ("model: %s ▾" % (model or "?"))))
+                self.query_one("#foot_vendor", Static).update(Text(_vendor_txt))
+                self.query_one("#foot_model", Static).update(Text(_model_txt))
                 self.query_one("#foot_think", Static).update(Text(think))
-                if narrow:
-                    _tok = "%dk/%dk (%d%%)" % (used // 1000, lim // 1000, pct)
-                else:
-                    _tok = "token: %d/%d (%d%%)" % (used, lim, pct)
-                self.query_one("#foot_token", Static).update(Text(_tok))
+                self.query_one("#foot_effort", Static).update(Text(_effort_txt))
+                self.query_one("#foot_token", Static).update(Text(_tok_txt))
             except Exception:
                 pass
 
@@ -4020,25 +4209,22 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._run_meta("model_group", name)
 
         def _open_foot_model(self):
-            """点底部「model」→ flash / pro / 思考 三项。忙时禁点。"""
+            """点底部「model」→ flash / pro 两项。忙时禁点。"""
             if getattr(self, "_busy", False):
                 self._foot_busy_hint()
                 return
             flash = (os.environ.get("FLASH_MODEL") or "").strip()
             pro = (os.environ.get("PRO_MODEL") or flash).strip()
             cur = (os.environ.get("WCHAT_MODEL") or flash).strip()
-            think_on = (os.environ.get("WCHAT_THINKING") or "disabled") == "enabled"
             # 当前项的判定:模型名可能与 flash/pro 都相同(用户配置里常见),
             # 此时两个都给"当前"会让用户以为可以区分 —— 按实际 model 相等来标,但只标第一个
             # (flash 优先,因为切厂商/默认档都落到 flash)。
             items = [
                 ("model_flash", "flash  — %s" % (flash or "?"), cur == flash),
                 ("model_pro", "pro  — %s" % (pro or "?"), (cur == pro) and (cur != flash)),
-                ("thinking_on", "开启思考 (think)", think_on),
-                ("thinking_off", "关闭思考 (off)", not think_on),
             ]
             try:
-                self.push_screen(PickModal("切换模型 / 思考", items), self._on_foot_model_pick)
+                self.push_screen(PickModal("切换模型", items), self._on_foot_model_pick)
             except Exception:
                 self._focus_input_later()
 
@@ -4046,26 +4232,78 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if not act:
                 self._focus_input_later()
                 return
-            # 同厂商切换:复用既有元命令(model_flash / model_pro / thinking_on / thinking_off),
+            # 同厂商切换:复用既有元命令(model_flash / model_pro),
             # 它们负责改 Session + 环境变量,这里只负责在 worker 里跑完再刷新底栏。
             self._busy = True
             self._run_meta(act, "")
 
+        def _toggle_foot_think(self):
+            """点底部「think:on/off」直接切换思考开关(与 model 菜单分开,避免层级混乱)。"""
+            if getattr(self, "_busy", False):
+                self._foot_busy_hint()
+                return
+            cur_on = (os.environ.get("WCHAT_THINKING") or "disabled") == "enabled"
+            self._busy = True
+            self._run_meta("thinking_off" if cur_on else "thinking_on", "")
+
+        def _open_foot_effort(self):
+            """点底部「effort:xxx ▾」→ default/low/medium/high/max 选择;忙时禁点。"""
+            if getattr(self, "_busy", False):
+                self._foot_busy_hint()
+                return
+            try:
+                from wchat_py.session import EFFORT_CHOICES
+            except Exception:
+                EFFORT_CHOICES = ("default", "low", "medium", "high", "max")
+            cur = (os.environ.get("WCHAT_REASONING_EFFORT") or "default").strip().lower() or "default"
+            labels = {
+                "default": "default  — 不发送 reasoning_effort(厂商默认)",
+                "low": "low  — 低",
+                "medium": "medium  — 中",
+                "high": "high  — 高",
+                "max": "max  — 最高",
+            }
+            items = [(v, labels.get(v, v), cur == v) for v in EFFORT_CHOICES]
+            try:
+                self.push_screen(PickModal("选择思考强度", items), self._on_foot_effort_pick)
+            except Exception:
+                self._focus_input_later()
+
+        def _on_foot_effort_pick(self, act):
+            if not act:
+                self._focus_input_later()
+                return
+            self._busy = True
+            self._run_meta("reasoning_effort", act)
+
         # ---- 输入框上方的工作目录栏:渲染 / 刷新 / 点击菜单 ----
         def _workdir_bar_text(self):
-            """工作目录栏文本:`📁 <路径>  ▾`;折叠态用 `~` 缩家目录,展开态显示全路径。
-            尾部 `▾` 提示"可点开菜单"。"""
+            """工作目录栏文本:`📁 <路径>  git(<分支>)  ▾`;折叠态用 `~` 缩家目录。
+            分支段 `git(`/`)` 与路径同色(整栏统一灰),仅括号内分支名红色高亮;
+            非 git 仓库不显示;尾部 `▾` 提示可点开菜单。"""
             full = getattr(self, "_workdir_full", "") or os.path.realpath(
                 os.environ.get("WORK_ROOT") or os.getcwd())
             disp = full if getattr(self, "_workdir_expanded", False) else _pretty_path(full)
-            return Text("📁 " + disp + "  ▾")
+            t = Text("📁 " + disp)
+            br = getattr(self, "_git_branch", "") or ""
+            if br:
+                # `git(` 与 `)` 保持整栏灰底,括号内的分支名单独红色,便于一眼定位。
+                t.append("  git(")
+                t.append(br, style="red")
+                t.append(")")
+            t.append("  ▾")
+            return t
 
         def _refresh_workdir(self, expand=None):
             """重算全路径并重绘工作目录栏;expand 非 None 时同步展开/折叠态。
-            工作目录在 v1 启动即定(切换目录不在本版范围),这里主要用于挂载时初始化与展开切换。"""
+            切换工作目录时同步重取 git 分支;仅展开态变化/分支轮询刷新时复用已有分支
+            (git 轮询已把新分支写进 `_git_branch`,不在这里重复起子进程)。"""
             try:
+                _old_full = getattr(self, "_workdir_full", "")
                 self._workdir_full = os.path.realpath(
                     os.environ.get("WORK_ROOT") or os.getcwd())
+                if self._workdir_full != _old_full or not hasattr(self, "_git_branch"):
+                    self._git_branch = _collect_git_branch(self._workdir_full)
                 if expand is not None:
                     self._workdir_expanded = bool(expand)
                 bar = self.query_one("#workdirbar", Static)
