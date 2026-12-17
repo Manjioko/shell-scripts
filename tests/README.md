@@ -1639,3 +1639,28 @@ data URL，历史只存 `[[IMGREF:x]]` 标记）。但标记必须转成"已回�
 > **基线变化**：`MCP启动` 122 → **123**（断言从"探测后目录进描述"改成"**也不进**描述"，
 > 理由写在那条断言上方）。全量 `run=89 pass=86 fail=3`，三道红**全部本机既有**
 > （`分层结构` cli 行数 1268 与 HEAD 相同 / `Python版本` 扫 .scratch / `REPL循环` WSL 7 条）。
+---
+
+## `mcp_manage`:模型自助管理 MCP 清单(2026-12)
+
+> **决定**:wchat 仍然不让模型走 shell 改 MCP 清单;新增始终注册的静态工具 `mcp_manage`
+> (与 `mcp_admin` 运行态诊断分开;MCP 关闭/无清单/新机器也可用)。
+>
+> **动作**:`list` 只读看清单;`install` 默认 `dry_run=true` 只校验并返回完整预览
+> (command/args/url 全展示,env/header 只显键名与 `${…} 占位/(字面值)`,不泄字面值),
+> 实际写入必须 `dry_run=false` + 非 auto + 严格人工确认;`remove` 只允许删本工具安装且
+> 未被改动的条目(台账 `~/.ct/mcp/installed.json` 指纹校验),仍需确认。auto 一律拒绝,
+> 无启动参数绕过确认(不做自动放行)。
+>
+> **复用与边界**:写盘完全复用 `mcp_cmd` 的校验/格式保持/`.bak`/600/原子写;安装/移除不执行
+> server、不探测、不 hot reload、不启动 daemon(只调用 `mark_enabled` 让下次会话按需启用);
+> 台账写入失败回滚清单;所有实际写/拒绝写 `kind=mcp_config` 审计;配额默认 5 次/会话
+> (`AUTO_MAX_MCP_INSTALLS`)。shell `wchat mcp add/remove` 仍改道并指向 `mcp_manage`。
+>
+> **新增闸门 `MCP自助安装`(`tests/mcp_manage_test.py`,67/67)** 覆盖:静态 schema/始终注册;
+> 预览不落盘不泄值;auto/非交互/拒绝/配额全拒;人工确认才写且格式保持 600/.bak/台账;
+> 打桩 `mcp_bridge` 抛异常仍能安装(证明无探测);`remove` 只删本工具安装且未改动条目;
+> 坏 JSON 不覆盖、台账失败回滚清单;shell 改道与 CLI 台账清理。
+> 更新既有基线:`mcp_cmd_test` 62/62、`mcp_admin_test` 57/57、`mcp_channel_test` 134/134、
+> `py_tools_test` 9/9、`tools_complete` 20/20、`toolui_test` 141/141、
+> `py_tools_stable` 13/13。

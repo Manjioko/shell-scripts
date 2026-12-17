@@ -20,6 +20,8 @@
   · 一行式:`wchat mcp add 名字 --url https://…` 或 `--command npx --arg -y --arg pkg`;
   · 会话内:`-mcp add …` 由 repl 转到这里(同一条实现,不另起一套)。
 """
+import datetime
+import hashlib
 import json
 import os
 import re
@@ -166,21 +168,246 @@ def build_entry(kind, url="", command="", args=None, env=None, headers=None,
     return e
 
 
-def _preview(name, entry, path):
-    _out("")
-    _out("即将写入 %s" % path)
-    _out("  server 名: %s" % name)
-    for k, v in entry.items():
-        if k in ("env", "headers"):
+def preview_text(name, entry, path, verb="写入"):
+    """把一条待写配置渲染成安全预览:完整 command/args/url,env/header 只给键名与占位标记。"""
+    lines = ["", "即将%s %s" % (verb, path), "  server 名: %s" % name]
+    for k, v in (entry or {}).items():
+        if k in ("env", "headers") and isinstance(v, dict):
             # 只显示键名和"是否占位",不把值打全 —— 值可能长得像凭据
-            shown = ", ".join("%s=%s" % (kk, ("${…} 占位" if str(vv).startswith("${") else "(字面值)"))
+            shown = ", ".join("%s=%s" % (kk, ("${…} 占位" if "${" in str(vv) else "(字面值)"))
                               for kk, vv in v.items())
-            _out("  %-10s %s" % (k + ":", shown))
-        elif k == "args":
-            _out("  %-10s %s" % (k + ":", " ".join(str(x) for x in v)))
+            lines.append("  %-10s %s" % (k + ":", shown))
+        elif k == "args" and isinstance(v, list):
+            lines.append("  %-10s %s" % (k + ":", " ".join(str(x) for x in v)))
         else:
-            _out("  %-10s %s" % (k + ":", v))
-    _out("")
+            lines.append("  %-10s %s" % (k + ":", v))
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _preview(name, entry, path):
+    _out(preview_text(name, entry, path).rstrip("\n"))
+
+
+def validate_pair(name, entry):
+    """校验单条 (name, entry);合法返回空串,不合法返回人话错误。"""
+    if not isinstance(entry, dict):
+        return "server 条目必须是对象"
+    for _f in ("env", "headers"):
+        _v = entry.get(_f)
+        if _v is not None and not isinstance(_v, dict):
+            return "%s 必须是键值对象" % _f
+    bad = _validate_env(list((entry.get("env") or {}).items())
+                        + list((entry.get("headers") or {}).items()))
+    if bad:
+        return ("这些值看起来是**真实密钥**(%s)。清单文件会被复制/同步/提交,\n"
+                "请改成 ${环境变量名} 占位,例如 TOKEN=${GITHUB_TOKEN}。" % ", ".join(bad))
+    if not re.match(r"^[A-Za-z0-9._-]+$", name or ""):
+        return "server 名只能用字母/数字/点/下划线/横线: %r" % name
+    if not (entry.get("command") or entry.get("baseUrl") or entry.get("url")):
+        return "'%s' 既没有 command 也没有 url,连不上任何东西。" % name
+    return ""
+
+
+def validate_pairs(pairs):
+    for name, entry in pairs or []:
+        err = validate_pair(name, entry)
+        if err:
+            return err
+    return ""
+
+
+def _backup_config(path):
+    if os.path.isfile(path):
+        try:
+            bak = path + ".bak"
+            shutil.copyfile(path, bak)
+            os.chmod(bak, 0o600)
+            return bak
+        except OSError:
+            pass
+    return ""
+
+
+def read_raw(path):
+    """读文件旧字节(工具写台账失败时回滚配置用);不存在返回 None。"""
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def restore_raw(path, raw):
+    """按旧字节恢复配置文件;raw=None 表示原来不存在。"""
+    try:
+        if raw is None:
+            if os.path.isfile(path):
+                os.remove(path)
+            return True
+        tmp = path + ".restore.%d" % os.getpid()
+        with open(tmp, "wb") as f:
+            f.write(raw)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def prepare_add(pairs, path=None):
+    """校验并准备一次 add(不写盘)。返回 (path, data, preview)。非法抛 ValueError。"""
+    path = path or _config_path()
+    if not pairs:
+        raise ValueError("没有可添加的 server。已取消,什么都没写。")
+    err = validate_pairs(pairs)
+    if err:
+        raise ValueError(err + "\n已取消,什么都没写。")
+    try:
+        data = _load(path)
+    except ValueError as e:
+        raise ValueError(
+            "清单读不了(%s): %s\n  这份文件不是合法 JSON,先修好它(或备份后删掉,下次启动会重建)。已取消。"
+            % (path, e))
+    servers = data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        raise ValueError("清单里的 mcpServers 不是对象。已取消,什么都没写。")
+    dup = [n for n, _ in pairs if n in servers]
+    if dup:
+        lines = []
+        for n in dup:
+            lines.append("已存在同名 server '%s': %s"
+                         % (n, json.dumps(servers[n], ensure_ascii=False)[:160]))
+        lines.append("想改它:先 `wchat mcp remove 名字`,再重新 add。")
+        lines.append("(不提供静默覆盖:覆盖掉的那份配置里可能有你手写的 env 引用)")
+        lines.append("已取消,什么都没写。")
+        raise ValueError("\n".join(lines))
+    for n, e in pairs:
+        servers[n] = e
+    preview = "".join(preview_text(n, e, path) for n, e in pairs)
+    return path, data, preview
+
+
+def commit_config(path, data):
+    """备份并原子写入清单。返回 (ok, err, bak_path)。"""
+    bak = _backup_config(path)
+    try:
+        _dump_preserving(path, data,
+                         _detect_indent(path) if os.path.isfile(path) else 4,
+                         _trailing_newline(path))
+    except OSError as e:
+        return False, "写入失败: %s" % e, bak
+    return True, "", bak
+
+
+def prepare_remove(name, path=None):
+    """校验并准备移除一个条目(不写盘)。返回 (path, data, old_entry)。非法抛 ValueError。"""
+    path = path or _config_path()
+    if not name:
+        raise ValueError("remove 需要 server 名。")
+    try:
+        data = _load(path)
+    except ValueError as e:
+        raise ValueError("清单读不了(%s): %s" % (path, e))
+    servers = data.get("mcpServers") or {}
+    if not isinstance(servers, dict):
+        raise ValueError("清单里的 mcpServers 不是对象。")
+    if name not in servers:
+        raise ValueError("清单里没有 '%s'。现有: %s"
+                         % (name, ", ".join(str(x) for x in servers) or "(空)"))
+    old = servers.pop(name)
+    return path, data, old
+
+
+# ---------------------------------------------------------------- 工具安装台账
+def entry_digest(entry):
+    """条目的稳定指纹:用来断定'清单里这条仍是 mcp_manage 装进去的那份'。"""
+    raw = json.dumps(entry or {}, ensure_ascii=False, sort_keys=True,
+                     separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _ledger_path():
+    ct = os.environ.get("CT_HOME") or os.path.join(
+        os.environ.get("HOME") or "", ".ct")
+    return os.path.join(ct, "mcp", "installed.json")
+
+
+def ledger_read():
+    p = _ledger_path()
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and isinstance(d.get("servers"), dict):
+            return d
+    except Exception:
+        pass
+    return {"version": 1, "servers": {}}
+
+
+def _ledger_write(d):
+    p = _ledger_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    try:
+        os.chmod(os.path.dirname(p), 0o700)
+    except OSError:
+        pass
+    tmp = p + ".tmp.%d" % os.getpid()
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.write("\n")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, p)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def ledger_get(name):
+    rec = (ledger_read().get("servers") or {}).get(str(name or ""))
+    return rec if isinstance(rec, dict) else None
+
+
+def ledger_record(pairs):
+    """记录通过 mcp_manage 安装的条目(只存摘要与指纹,不存 env/header 值)。"""
+    try:
+        d = ledger_read()
+        servers = d.setdefault("servers", {})
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        for name, entry in pairs or []:
+            servers[name] = {
+                "installed_at": now,
+                "entry_sha256": entry_digest(entry),
+                "kind": "http" if (entry or {}).get("baseUrl") else "stdio",
+            }
+        _ledger_write(d)
+        return True
+    except Exception:
+        return False
+
+
+def ledger_forget(name):
+    """移除台账记录(CLI 增删或 mcp_manage 删除后调用);没有记录也算成功。"""
+    try:
+        d = ledger_read()
+        servers = d.setdefault("servers", {})
+        if name not in servers:
+            return True
+        servers.pop(name, None)
+        _ledger_write(d)
+        return True
+    except Exception:
+        return False
 
 
 def _parse_flags(argv):
@@ -397,42 +624,13 @@ def _do_add(argv):
             return 1
         pairs = [got]
 
-    # ---------------- 校验(全部在写盘之前,一次说清)----------------
-    for name, entry in pairs:
-        bad = _validate_env(list((entry.get("env") or {}).items())
-                            + list((entry.get("headers") or {}).items()))
-        if bad:
-            _out("⚠ 这些值看起来是**真实密钥**(%s)。清单文件会被复制/同步/提交," % ", ".join(bad))
-            _out("  请改成 ${环境变量名} 占位,例如 TOKEN=${GITHUB_TOKEN}。")
-            _out("  已取消,什么都没写。")
-            return 2
-        if not re.match(r"^[A-Za-z0-9._-]+$", name or ""):
-            _out("⚠ server 名只能用字母/数字/点/下划线/横线: %r" % name)
-            return 2
-        if not (entry.get("command") or entry.get("baseUrl") or entry.get("url")):
-            _out("⚠ '%s' 既没有 command 也没有 url,连不上任何东西。已取消。" % name)
-            return 2
-
     try:
-        data = _load(path)
+        path, data, preview = prepare_add(pairs, path)
     except ValueError as e:
-        # 绝不"顺手修好"用户手写坏的 JSON:那会把他的原内容一起改掉
-        _out("⚠ 清单读不了(%s): %s" % (path, e))
-        _out("  这份文件不是合法 JSON,先修好它(或备份后删掉,下次启动会重建)。已取消。")
+        for _i, _ln in enumerate(str(e).splitlines()):
+            _out(("⚠ " if _i == 0 else "  ") + _ln)
         return 2
-    servers = data.setdefault("mcpServers", {})
-    dup = [n for n, _ in pairs if n in servers]
-    if dup:
-        for n in dup:
-            _out("⚠ 已存在同名 server '%s': %s"
-                 % (n, json.dumps(servers[n], ensure_ascii=False)[:160]))
-        _out("  想改它:先 `wchat mcp remove 名字`,再重新 add。")
-        _out("  (不提供静默覆盖:覆盖掉的那份配置里可能有你手写的 env 引用)")
-        _out("  已取消,什么都没写。")
-        return 2
-
-    for name, entry in pairs:
-        _preview(name, entry, path)
+    _out(preview.rstrip("\n"))
     if o["dry"]:
         _out("--dry-run:没有写入。")
         return 0
@@ -442,27 +640,19 @@ def _do_add(argv):
             _out("已取消,什么都没写。")
             return 1
 
-    # 备份一次:手改 JSON 出错的代价远高于多一个文件(seed 从不覆盖用户文件,这里同理)
-    bak = ""
-    if os.path.isfile(path):
-        try:
-            bak = path + ".bak"
-            shutil.copyfile(path, bak)
-            os.chmod(bak, 0o600)
-        except OSError:
-            bak = ""
-    for name, entry in pairs:
-        servers[name] = entry
-    try:
-        _dump_preserving(path, data,
-                         _detect_indent(path) if os.path.isfile(path) else 4,
-                         _trailing_newline(path))
-    except OSError as e:
-        _out("⚠ 写入失败: %s" % e)
+    ok, err, bak = commit_config(path, data)
+    if not ok:
+        _out("⚠ %s" % err)
         return 1
     _out("✅ 已写入 %s" % path)
     if bak:
         _out("   备份: %s" % bak)
+    # CLI 用户自己添加的条目归用户管理:清掉同名残留台账,不归模型 remove
+    for _n, _e in pairs:
+        try:
+            ledger_forget(_n)
+        except Exception:
+            pass
     # 让"下次启动不再需要 -mcp":用户刚刚表达过要用 MCP。
     try:
         from wchat_py import mcp_boot
@@ -475,34 +665,24 @@ def _do_add(argv):
                                               else ",".join(n for n, _ in pairs)))
     return 0
 
-
 def _do_remove(argv):
     if not argv:
         _out("用法: wchat mcp remove <名字>")
         return 2
     name = argv[0]
-    path = _config_path()
     try:
-        data = _load(path)
+        path, data, old = prepare_remove(name, _config_path())
     except ValueError as e:
-        _out("⚠ 清单读不了(%s): %s" % (path, e))
-        return 2
-    servers = data.get("mcpServers") or {}
-    if name not in servers:
-        _out("清单里没有 '%s'。现有: %s" % (name, ", ".join(servers) or "(空)"))
+        _out("⚠ %s" % str(e).splitlines()[0])
         return 1
-    old = servers.pop(name)
-    try:
-        bak = path + ".bak"
-        shutil.copyfile(path, bak)
-        os.chmod(bak, 0o600)
-    except OSError:
-        bak = ""
-    try:
-        _dump_preserving(path, data, _detect_indent(path), _trailing_newline(path))
-    except OSError as e:
-        _out("⚠ 写入失败: %s" % e)
+    ok, err, bak = commit_config(path, data)
+    if not ok:
+        _out("⚠ %s" % err)
         return 1
+    try:
+        ledger_forget(name)
+    except Exception:
+        pass
     _out("✅ 已从清单移除 '%s'(内容如下,备份在 %s)"
          % (name, bak or "(备份失败)"))
     _out("   %s" % json.dumps(old, ensure_ascii=False)[:200])

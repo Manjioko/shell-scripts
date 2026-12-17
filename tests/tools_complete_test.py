@@ -24,6 +24,7 @@ ARGS = {
     "read_image": {"path": "/nonexistent-xyz.png"},
     "read_skill": {"name": "__no_such_skill__"},
     "skill": {"action": "list"},
+    "mcp_manage": {"action": "list"},
     "run_shell_command": {"command": "true"},
     "web_fetch": {"url": "not-a-url"},
     "web_search": {"query": "x"},

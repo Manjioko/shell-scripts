@@ -126,8 +126,9 @@ def _base_specs():
         {"type": "function", "function": {
             "name": "mcp_admin",
             "description":
-                "MCP 的**唯一**管理入口(状态/诊断/重试/重启)。"
-                "**MCP 的启停与排障只走这个工具,不要用 run_shell_command 去跑 "
+                "MCP 的**运行态**唯一管理入口(状态/诊断/重试/重启);"
+                "清单的安装/移除请用 mcp_manage 工具。"
+                "**MCP 的运行态启停与排障只走这个工具,不要用 run_shell_command 去跑 "
                 "`npx mcporter` / `pkill` / `ps` 之类** —— 你会读到错的配置文件、"
                 "误杀别家程序的 daemon,而且那份清单不是我们的。\n"
                 "action=status:清单路径 + 声明的 server + 各自健康 + daemon pid/连接数。\n"

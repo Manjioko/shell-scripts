@@ -724,7 +724,9 @@ mcp_boot >/dev/null 2>&1; tools | jq -r '[.[].function.name]|join(\",\")'")
 ck "-mcp 打开时新增的正是三条通道" "$(printf '%s' "$names_on" | grep -oc 'mcp_tools,mcp_schema,mcp_call')" "1"
 ckn "打开后 schema 变大(说明真注册了)" "$on" "$off"
 off_names=$(run "MCP_ENABLE=0; tools | jq -r '[.[].function.name]|join(\",\")'")
-ck "关闭时不含任何 mcp_ 通道" "$(printf '%s' "$off_names" | grep -c 'mcp_')" "0"
+ck "关闭时不注册动态 mcp_* 通道(仅静态 mcp_manage 常驻)" \
+   "$(printf '%s' "$off_names" | tr ',' '\n' | grep -Ec '^mcp_(tools|schema|call|admin)$')" "0"
+ck "关闭时静态 mcp_manage 仍可识别" "$(printf '%s' "$off_names" | grep -c 'mcp_manage')" "1"
 ck "分发白名单点名三条通道" "$(grep -c 'mcp_tools|mcp_schema|mcp_call)' "$REAL")" "1"
 # 注册之外还得有道执行期闸门:不注册 ≠ 不能被调用(历史里出现过 mcp_* 的会话、
 # 或不守注册表的网关都能把它发回来)。上一版冒烟就是靠这条才发现漏了。

@@ -257,5 +257,81 @@
                     "required": ["action"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "mcp_manage",
+                "description": "管理 MCP 清单(查看/安装/移除)。**只改配置文件,不执行 server、不探测、不热加载**;安装默认只预览,实际写入必须用户在非 auto 场景确认;不要用 shell 跑 wchat mcp add/remove,也不要直接改 ~/.ct/mcporter.json。\n· action=list:只读列出清单里的 server(不启动/不探测);运行态/健康检查用 mcp_admin。\n· action=install:**默认 dry_run=true 只预览**,把完整 command/args 或 url、env/header 键名(不泄值)转述给用户确认;得到明确同意后再传 dry_run=false。支持结构化字段(name + url 或 name + command/args/env/headers/description/allowed_tools)或 json 原始片段(兼容 README 的 mcpServers JSON)。重名不覆盖;明文密钥拒绝。\n· action=remove:只允许移除通过本工具安装且未被改动的 server(有安装台账),需用户确认;手写/seed/CLI 添加的请用户自己跑 wchat mcp remove。\n安装/移除后本会话不生效:请退出重开 wchat 或由用户运行 wchat -mcp=<名字> 验证。auto 档不做任何清单写入。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": [
+                                "list",
+                                "install",
+                                "remove"
+                            ],
+                            "description": "list=看清单(默认);install=安装(默认只预览 dry_run=true);remove=移除本工具安装且未改动的 server"
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "install 必填(server 名;json 形式可作 name 提示);remove 必填(要移除的 server 名)。只允许字母/数字/点/下划线/横线"
+                        },
+                        "url": {
+                            "type": "string",
+                            "description": "install 的 HTTP/SSE 形态 MCP URL;与 command 二选一"
+                        },
+                        "command": {
+                            "type": "string",
+                            "description": "install 的 stdio 形态启动命令(如 npx/uvx/python3);与 url 二选一"
+                        },
+                        "args": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "仅 install 用:stdio command 的参数数组(如 [\"-y\",\"some-mcp\"]);这些参数以后会被 daemon 传给 command"
+                        },
+                        "env": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "description": "仅 install 用:环境变量对象;值只写 ${VAR} 占位,明文密钥会被拒绝"
+                        },
+                        "headers": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "description": "仅 install 用:HTTP 头对象;值只写 ${VAR} 占位,明文密钥会被拒绝"
+                        },
+                        "description": {
+                            "type": "string",
+                            "description": "仅 install 用:一句用途说明(可空)"
+                        },
+                        "allowed_tools": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "仅 install 用:只暴露这些工具名(可选)"
+                        },
+                        "json": {
+                            "type": "string",
+                            "description": "仅 install 用:原始 JSON 片段(整份 mcpServers / 单条带 name / 单条不带 name);与结构化字段不要混用"
+                        },
+                        "dry_run": {
+                            "type": "boolean",
+                            "description": "仅 install 用,默认 true:只预览不写盘;用户明确同意后才传 false"
+                        }
+                    },
+                    "required": [
+                        "action"
+                    ]
+                }
+            }
         }
     ]

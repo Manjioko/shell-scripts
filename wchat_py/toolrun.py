@@ -93,8 +93,8 @@ def _cli_admin_target(cmd):
       · `mcp_admin` —— 在用 shell 管 MCP 运行时(daemon/list/status/pkill)。
         有正规入口 `mcp_admin`,文案指过去。
       · `mcp_config` —— 在改 MCP **清单**(`wchat mcp add/remove`)。
-        **没有**正规工具(刻意不做:清单里的一条 command 会在下次会话被执行),
-        只能让用户自己跑。
+        正规入口是始终注册的 `mcp_manage` 工具(预览 + 人工确认 + 台账/审计);
+        清单里的一条 command 会在下次会话被执行,不能走没有护栏的 shell 野路。
       · `skill_tool` —— 在用 shell 管技能(`wchat skills add/remove`)。
         有正规入口 `skill` 工具(带预览/记账/审计)。
     """
@@ -149,15 +149,18 @@ def _cli_redirect_text(target, auto=False):
       · 保留 `不要用 shell 操作 MCP` 这句(既有闸门与用户都按它搜索)。
     """
     if target == "mcp_config":
-        # 改清单:**没有**正规工具(刻意不做,理由见下),只能让用户自己跑。
-        body = ("不要用 shell 改 MCP 清单(MCP_CONFIG)。清单只能由**用户**改。\n"
-                "  · 让用户自己执行: wchat mcp add <名字> --command … / wchat mcp remove <名字>\n"
-                "  · 想先看清现状: mcp_admin action=status(清单路径/已声明 server)"
-                "/ action=doctor(两份清单/imports 收口/连接数)\n"
-                "为什么不让你改:清单里的每条 `command` 会在**下次会话真的被执行** ——"
+        # 改清单:正规入口是始终注册的 mcp_manage 工具(不是 shell;也不再是"只能让用户跑")。
+        # 文案仍须保留"下次会话真的执行"与 mcp_admin / wchat mcp add 等搜索锚点(既有闸门按字面查)。
+        body = ("不要用 shell 改 MCP 清单(MCP_CONFIG)。MCP 清单管理**只有一个正规入口**:\n"
+                "  · 看清单: mcp_manage action=list;运行态/健康用 mcp_admin action=status/doctor\n"
+                "  · 安装: mcp_manage action=install(默认 dry_run=true 只预览;"
+                "把完整 command/args/url 给用户确认后再传 dry_run=false)\n"
+                "  · 移除: mcp_manage action=remove(仅本工具安装且未改动的 server,仍需用户确认)\n"
+                "为什么不能走 shell:清单里的每条 `command` 会在**下次会话真的被执行** ——"
                 "而那时候人已经不在看屏幕了。这等于给未来埋一条无声的命令,"
-                "风险比装一段文本高一个数量级。\n"
-                "也不要直接写 ~/.ct/mcporter.json:那是凭据级路径(P1),会被硬墙拦,"
+                "风险比装一段文本高一个数量级;走工具才有预览/防泄密/备份/台账/审计。\n"
+                "用户仍可在终端自己执行 wchat mcp add/remove;"
+                "不要直接写 ~/.ct/mcporter.json:那是凭据级路径(P1),会被硬墙拦,"
                 "而且改坏了下次启动就起不来。")
     elif target == "skill_tool":
         body = ("不要用 shell 管技能(SKILL_CLI)。技能的安装/更新/删除**只有一个正规入口**:"
@@ -805,6 +808,11 @@ def _run_tool(name, args_json):
         # 工具路线**绕过**它,不能指望兜底。
         from wchat_py import skill_tool as _st
         return _st.run(a)
+    if name == "mcp_manage":
+        # MCP 清单管理(始终注册,不依赖 MCP 是否启用/ensure_ready)。护栏在 mcp_manage 自己身上:
+        # 默认 dry_run 预览 + auto 拒绝 + 人工确认 + 复用 mcp_cmd 写盘 + 安装台账 + 审计。
+        from wchat_py import mcp_manage as _mm
+        return _mm.run(a)
     if name == "read_skill":
         from wchat_py import skill as _sk
         _sd = os.environ.get("SKILLS_DIR_DEFAULT") or os.path.join(

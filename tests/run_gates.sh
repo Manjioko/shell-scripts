@@ -291,6 +291,12 @@ GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('记忆生命周期(docs/memory-lifecycle.md):默认200行/25KB+env可覆盖/update原地替换不增行且同步frontmatter/append带topic真upsert/forget进.trash不误移共享文件/满载报错带action=forget候选且失败不留孤儿topic/injection与tools_spec教update·forget/CLI prune·remove不碰可达且只移.trash')
 
+GATE_NAMES+=('MCP自助安装')
+GATE_CMDS+=('python3 tests/mcp_manage_test.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('mcp_manage 始终注册(不依赖 MCP 启用)/默认 dry_run 预览不落盘且不泄 env 值/auto 与非交互拒绝、人工严格确认才写/复用 mcp_cmd 格式保持·600·备份·拒密钥·坏 JSON 不覆盖/安装台账只允许 remove 本工具安装且未改动的条目/不热加载不探测(打桩抛异常仍可安装)/shell 改清单改道指向 mcp_manage')
+
 # ⚠ 新闸门一律**追加在末尾**,别插在 主套件 之前:上面两处 `i == 9` 是按索引认主套件的
 #   (LIST_ONLY 与执行循环各一处),插中间会让"跳过慢闸门"的特例指到别的闸门上 ——
 #   这种"索引当身份证"的写法本就脆,但一次改动只治一个病,这里先不顺手重构。

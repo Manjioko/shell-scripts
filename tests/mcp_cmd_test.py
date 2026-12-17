@@ -365,10 +365,14 @@ code = ("import sys\n"
         "sys.path.insert(0, %r)\n"
         "from wchat_py import mcp_boot, toolrun, tools\n"
         "mcp_boot.install(['wchat'])\n"
-        "print('KNOWN=', [n for n in toolrun.known_tools() if n.startswith('mcp_')])\n"
+        "print('KNOWN=', [n for n in toolrun.known_tools()"
+        " if n.startswith('mcp_') and n != 'mcp_manage'])\n"
+        "print('MANAGE=', 'mcp_manage' in toolrun.known_tools())\n"
         "print('BANNER=', toolrun._banner_text('mcp_tools', '{}').replace(chr(10), ' '))\n"
         "mcp_boot.turn_off()\n"
-        "print('AFTER_OFF=', [n for n in toolrun.known_tools() if n.startswith('mcp_')])\n" % REPO)
+        "print('AFTER_OFF=', [n for n in toolrun.known_tools()"
+        " if n.startswith('mcp_') and n != 'mcp_manage'])\n"
+        "print('MANAGE_OFF=', 'mcp_manage' in toolrun.known_tools())\n" % REPO)
 r = subprocess.run([sys.executable, "-c", code],
                    env=clean_env(CT_HOME=d, WCHAT_NO_SETUP="1", MCP_LAZY="1"),
                    capture_output=True, text=True, timeout=90)
@@ -376,8 +380,10 @@ ck("known_tools 认识 mcp_*(校验层同源,含 mcp_admin)",
    "KNOWN= ['mcp_tools', 'mcp_schema', 'mcp_call', 'mcp_admin']" in r.stdout,
    (r.stdout + r.stderr)[:400])
 ck("横幅不再谎报『未知工具名』", "未知工具名" not in r.stdout, r.stdout[:400])
-ck("-mcp=off 之后校验层也撤掉(不留下'认识但不可用')",
+ck("-mcp=off 之后动态 mcp_* 校验层也撤掉(不留下'认识但不可用')",
    "AFTER_OFF= []" in r.stdout, r.stdout[:400])
+ck("mcp_manage 静态工具在 MCP 开启/关闭时始终可识别",
+   "MANAGE= True" in r.stdout and "MANAGE_OFF= True" in r.stdout, r.stdout[:500])
 
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)

@@ -579,6 +579,7 @@ _VERBS = {
     "skillinstall.py": ('ask="是否继续"',),
     "skill_tool.py": ('ask="是否安装"', 'ask="是否覆盖"', 'ask="是否删除"'),
     "mcp_cmd.py": ('ask="是否添加"', 'ask="是否写入"'),
+    "mcp_manage.py": ('ask="是否安装"', 'ask="是否删除"'),
     "approve.py": ('ask="是否放行"',),
 }
 for _f, _want in _VERBS.items():
