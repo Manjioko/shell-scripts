@@ -2963,8 +2963,18 @@ async def _history_delete_check():
             _content = getattr(hl, "content", None)
             _txt = getattr(_content, "plain", str(_content))
             _spans = list(getattr(_content, "spans", []) or [])
-            ck("30 历史列表每行带 ×(10 行首屏)",
-               _txt.count("×") == 10 and "1. h-00.json  ×" in _txt, repr(_txt[:120]))
+            from wchat_py.render import display_width as _sw
+            _lines = _txt.split("\n")
+            _list_w = int(hl.content_size.width)
+            ck("30 历史列表每行带右侧对齐 ×(10 行首屏)",
+               len(_lines) == 10 and all(l.endswith("×") for l in _lines)
+               and _lines[0].startswith("1. h-00.json"), repr(_lines[:2]))
+            ck("30 所有 × 对齐到列表最右同一列,行宽一致且不超出",
+               len({_sw(l) for l in _lines}) == 1
+               and all(_sw(l) == _list_w for l in _lines)
+               and len({x for _, x in m._row_meta}) == 1
+               and m._row_meta[0][1] == _list_w - 1,
+               repr(([_sw(l) for l in _lines], _list_w, m._row_meta[:2])))
             ck("30 × 为红色 span(每行一个)",
                sum(1 for sp in _spans if "red" in str(sp.style).lower()) == 10,
                repr([(sp.start, sp.end, str(sp.style)) for sp in _spans][:4]))
@@ -2992,8 +3002,10 @@ async def _history_delete_check():
             _txt2 = getattr(m.query_one("#hist_list", Static).content, "plain", "")
             _hint2 = getattr(m.query_one("#hist_page").content, "plain",
                              str(m.query_one("#hist_page").content))
-            ck("30 删除后列表立即刷新并重排编号(2. h-02.json)",
-               "2. h-02.json  ×" in _txt2 and "h-01.json" not in _txt2, repr(_txt2[:120]))
+            _lines2 = _txt2.split("\n")
+            ck("30 删除后列表立即刷新并重排编号(2. h-02.json 行右侧仍有 ×)",
+               any(l.startswith("2. h-02.json") and l.endswith("×") for l in _lines2)
+               and "h-01.json" not in _txt2, repr(_txt2[:160]))
             ck("30 删除后提示已移到 .trash",
                "已移到 .trash: h-01.json" in _hint2, repr(_hint2))
             ck("30 删除后内部分页列表同步缩短(11 条)",
@@ -3027,8 +3039,10 @@ async def _history_delete_check():
             ck("30 删空尾页自动回退第 1 页(1/1)",
                "1/1" in _hint5 and m._page == 0 and len(m._choices) == 10,
                repr((_hint5, m._page, len(m._choices))))
-            ck("30 删掉尾页项后回到首屏列表",
-               "1. h-00.json  ×" in getattr(m.query_one("#hist_list", Static).content, "plain", ""))
+            _l0 = getattr(m.query_one("#hist_list", Static).content, "plain", "").split("\n")
+            ck("30 删掉尾页项后回到首屏列表且右侧对齐保持",
+               any(l.startswith("1. h-00.json") and l.endswith("×") for l in _l0)
+               and all(_sw(l) == _list_w for l in _l0), repr(_l0[:2]))
 
             # 删后仍可输入编号回车(保留键盘路径);回传的是用户输入的编号
             _got = await _finish(th, res, key="enter", value="2")
@@ -3042,6 +3056,20 @@ async def _history_delete_check():
                and "h-11.json" not in _txt_new, repr(_txt_new[:120]))
             await _finish(th2, res2, key="escape")
             ck("30 Esc 取消仍返回 None", res2.get("v") is None, repr(res2.get("v")))
+
+            # 超长/宽字符文件名:按显示宽度截断(…),× 仍固定最右且不换行
+            _long = "后台启动三个两分钟占时任务测试harness" * 4 + ".json"
+            th3, res3 = await _open([_long])
+            m3 = app.screen
+            hl3 = m3.query_one("#hist_list", Static)
+            _t3 = getattr(getattr(hl3, "content", None), "plain", "")
+            _l3 = _t3.split("\n")
+            _w3 = int(hl3.content_size.width)
+            ck("30 超长/宽字符文件名截断为一行,× 仍固定在列表最右列",
+               len(_l3) == 1 and _l3[0].endswith("×") and "…" in _l3[0]
+               and _sw(_l3[0]) == _w3 and m3._row_meta[0][1] == _w3 - 1,
+               repr((_sw(_l3[0]) if _l3 else None, _w3, _l3[0][:100])))
+            await _finish(th3, res3, key="escape")
     finally:
         _render._LINE_HOOK[0] = _orig_line_hook
         for k, v in _env_old.items():

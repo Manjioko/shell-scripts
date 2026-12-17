@@ -1093,7 +1093,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
     class HistoryPickModal(ModalScreen):
         """从编号列表里选一条(如加载历史):候选(每页 10 条)列在输入框上方,l/n 翻页,
-        行尾红色 × 可把该历史移到 .trash,底下仍可输入编号回车加载。
+        右侧对齐的红色 × 可把该历史移到 .trash,底下仍可输入编号回车加载。
         dismiss 输入的字符串(与 read_line 一致)。"""
         BINDINGS = [("escape", "cancel", "取消")]
         PER = 10
@@ -1122,6 +1122,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
         def on_mount(self):
             self._render_page()
+            # 首帧布局前 content_size 还是 0;布局完成后再按真实宽度重排一次(右对齐 ×)
+            try:
+                self.call_after_refresh(self._render_page)
+            except Exception:
+                pass
             try:
                 self.query_one("#imput", _PageInput).focus()
             except Exception:
@@ -1135,11 +1140,24 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 self._page += 1
                 self._render_page()
 
+        def _list_width(self):
+            """列表绘制宽度:已布局时取真实宽度;首帧布局前按弹窗 CSS 推导。"""
+            try:
+                w = int(self.query_one("#hist_list", Static).content_size.width or 0)
+                if w > 0:
+                    return w
+            except Exception:
+                pass
+            # HistoryPickModal .dialog width:74 - border(2) - padding左右(4) = 68
+            return 68
+
         def _render_page(self):
             try:
-                from wchat_py.render import display_width as _dw
+                from wchat_py.render import display_width as _dw, ellipsis as _ell
             except Exception:
                 _dw = lambda t: len(str(t or ""))
+                _ell = lambda t, n: str(t or "")[:max(0, int(n))]
+            W = max(4, self._list_width())
             start = self._page * self.PER
             end = min(start + self.PER, len(self._choices))
             out = Text()
@@ -1147,11 +1165,17 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             for i in range(start, end):
                 name = self._choices[i].replace("\n", " ").replace("\r", " ").replace("\t", " ")
                 prefix = "%d. %s" % (i + 1, name[:80])   # 1 基(与 list_history 解析一致)
+                # 右侧固定留出「1 空格 + ×」:长文件名按显示宽度截断(防 CJK/长名把 × 顶走)
+                max_prefix = max(1, W - 2)
+                if _dw(prefix) > max_prefix:
+                    prefix = _ell(prefix, max_prefix)
                 if meta:
                     out.append("\n")
                 out.append(prefix)
-                out.append("  ")
-                xclose = _dw(prefix + "  ")
+                pad = max(0, W - 1 - _dw(prefix))
+                if pad:
+                    out.append(" " * pad)
+                xclose = max(0, W - 1)
                 out.append("×", style="red")
                 meta.append((i, xclose))
             self._row_meta = meta
