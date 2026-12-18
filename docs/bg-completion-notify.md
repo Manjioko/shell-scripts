@@ -44,6 +44,17 @@
   - auto 模式默认**允许**自动续轮(仍受同一链上限约束),并在 auto 签字面板中写明规则
     与关闭开关。
 
+### 3. 模型侧行为引导(避免擅自轮询 / sleep)
+
+自动通知只是服务端能力;如果不告诉模型,它仍可能按旧习惯用 `sleep` / `tail -f` 或循环调
+`background_processes` 等待。为减少这种浪费,同时更新了:
+
+- `run_shell_command` 后台启动返回文案:去掉旧的"用 shell 工具执行 tail -f 日志"建议,
+  明确告诉模型「任务自然结束且空闲时 wchat 会自动发起一轮通知;不要用 sleep / tail -f /
+  循环调用 background_processes 轮询等待;需要看当前全量再调 background_processes」;
+- `tools_spec.json` 的 `run_shell_command` 与 `background_processes` 描述同步写入该纪律。
+  (这是行为引导软约束,不是硬阻断;模型若不遵守仍可调工具,但提示词每次都随 tools 发送。)
+
 ## 关键文件
 
 - `wchat_py/bgproc.py`:事件字段、`drain_events(kinds=...)`、`format_completion_prompt`

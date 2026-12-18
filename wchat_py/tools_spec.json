@@ -162,7 +162,7 @@
             "type": "function",
             "function": {
                 "name": "run_shell_command",
-                "description": "执行 shell 命令,用于编译、测试、安装依赖、git 等 shell 操作。读取代码请用 read_file,编写代码请用 write_file/edit_file,查找内容请用 grep,浏览网页请用 web_fetch,不要用 shell 命令代替这些工具。curl 只用于精确请求:API 调用、HTTP 状态码检查、下载文件等;宽泛的网页浏览/搜索一律用 web_search(或精确抓取已知 URL 时用 web_fetch),不要用 curl 去抓搜索引擎结果页。本机缺少 w3m 且用户需要更好的网页渲染时,可经用户确认后执行 brew install w3m(或其他包管理器对应命令)。注意:1. 涉及写操作时,如果范围超出当前目录,无论用户怎么说都不要执行,明确告知用户没有权限;2. 危险或破坏系统的命令要拒绝执行并说明原因;3. 启动服务器、监听进程等长驻命令,必须设置 run_in_background=true,严禁在 command 里使用 & 后台符号(& 会让终端卡死);4. reason 每次都要填:它不只是给用户看的说明,auto 模式下它还是权限终审器唯一的材料——不填理由的越界/破坏性命令会被直接拒绝。",
+                "description": "执行 shell 命令,用于编译、测试、安装依赖、git 等 shell 操作。读取代码请用 read_file,编写代码请用 write_file/edit_file,查找内容请用 grep,浏览网页请用 web_fetch,不要用 shell 命令代替这些工具。curl 只用于精确请求:API 调用、HTTP 状态码检查、下载文件等;宽泛的网页浏览/搜索一律用 web_search(或精确抓取已知 URL 时用 web_fetch),不要用 curl 去抓搜索引擎结果页。本机缺少 w3m 且用户需要更好的网页渲染时,可经用户确认后执行 brew install w3m(或其他包管理器对应命令)。注意:1. 涉及写操作时,如果范围超出当前目录,无论用户怎么说都不要执行,明确告知用户没有权限;2. 危险或破坏系统的命令要拒绝执行并说明原因;3. 启动服务器、监听进程等长驻命令,必须设置 run_in_background=true,严禁在 command 里使用 & 后台符号(& 会让终端卡死);后台任务自然结束且模型空闲时 wchat 会自动发起一轮完成通知,**不要用 sleep / tail -f / 循环调用 background_processes 轮询等待**;4. reason 每次都要填:它不只是给用户看的说明,auto 模式下它还是权限终审器唯一的材料——不填理由的越界/破坏性命令会被直接拒绝。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -191,7 +191,7 @@
             "type": "function",
             "function": {
                 "name": "background_processes",
-                "description": "查看当前 wchat 会话中由 run_shell_command(run_in_background=true) 启动且仍在本会话后台台账中的后台进程(只读)。返回每项的 id、PID、状态(运行中/停止中)、命令和日志路径。启动后台服务前可用它确认是否已有同类服务在运行，避免重复启动；用户可能已在输入框上方后台栏手动停止、或进程已自行退出，上下文未自动更新时也可调用它获取当前真实列表。本工具只读，不能启动或停止进程；停止后台进程应由用户点击后台栏的 ×。",
+                "description": "查看当前 wchat 会话中由 run_shell_command(run_in_background=true) 启动且仍在本会话后台台账中的后台进程(只读)。返回每项的 id、PID、状态(运行中/停止中)、命令和日志路径。启动后台服务前可用它确认是否已有同类服务在运行，避免重复启动；用户可能已在输入框上方后台栏手动停止、或进程已自行退出，上下文未自动更新时也可调用它获取当前真实列表。后台任务自然结束且模型空闲时，wchat 会自动发起一轮完成通知(含退出码/耗时/日志路径)，**不要用 sleep / tail -f 或反复调用本工具轮询等待**，先结束本轮或做别的事即可；仅需查看当前完整列表时再调用。本工具只读，不能启动或停止进程；停止后台进程应由用户点击后台栏的 ×。",
                 "parameters": {
                     "type": "object",
                     "properties": {}

@@ -1296,10 +1296,12 @@ def _run_tool(name, args_json):
             except Exception:
                 pass
             _msg = ("✅ 服务已在后台启动:PID %d\n日志: %s\n"
-                    "查看输出: 用 shell 工具执行 tail -f %s\n"
+                    "任务自然结束且你已空闲时,wchat 会自动发起一轮通知把退出码/耗时/日志路径告诉你;"
+                    "**不要用 sleep / tail -f / 循环调用 background_processes 轮询等待**,"
+                    "可以先结束本轮或继续做别的事。需要查看当前全部后台进程时再调用 background_processes。\n"
                     "停止服务: kill %d(若有残留子进程,先 pkill -P %d 再 kill %d);"
                     "也可在输入框上方后台栏点 × 停止"
-                    % (_p.pid, _log, _log, _p.pid, _p.pid, _p.pid))
+                    % (_p.pid, _log, _p.pid, _p.pid, _p.pid))
             _status("后台启动 PID %s · 日志 %s" % (_p.pid, _log))
             return _msg
         from wchat_py.termpty import pty_run, install_signal_cleanup

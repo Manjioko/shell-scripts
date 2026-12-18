@@ -201,6 +201,10 @@ finally:
     except OSError:
         pass
 ck("工具返回后台启动 PID 与日志", "服务已在后台启动" in (out or "") and "PID" in (out or ""), out[:120])
+ck("后台返回文案不再教模型 tail -f 轮询,并告知空闲自动通知与不要 sleep",
+   "用 shell 工具执行 tail -f" not in (out or "")
+   and "不要用 sleep" in (out or "") and "自动发起一轮通知" in (out or ""),
+   out[:400])
 _snaps = bgproc.snapshot()
 ck("toolrun 起后台后台账有该项且命令正确",
    len(_snaps) == 1 and _snaps[0]["command"] == "sleep 43"
@@ -394,6 +398,18 @@ ck("工具列出 PID/命令/状态/日志",
                                       "运行中", "日志")), repr(_tool8)[:200])
 ck("工具说明只读/由用户点 × 停止", "只读" in (_tool8 or "") and "×" in (_tool8 or ""),
    repr(_tool8)[-120:])
+with open(os.path.join(REPO, "wchat_py", "tools_spec.json"), encoding="utf-8") as _f:
+    _tspec = json.load(_f)
+_bg_desc = [x["function"]["description"] for x in _tspec
+            if x.get("function", {}).get("name") == "background_processes"][0]
+_sh_desc = [x["function"]["description"] for x in _tspec
+            if x.get("function", {}).get("name") == "run_shell_command"][0]
+ck("background_processes 描述告知自动通知且不要 sleep/tail -f/轮询",
+   "自动发起一轮完成通知" in _bg_desc and "不要用 sleep / tail -f" in _bg_desc
+   and "轮询等待" in _bg_desc, _bg_desc[-260:])
+ck("run_shell_command 描述同样禁止 sleep/tail -f/循环轮询等待",
+   "自动发起一轮完成通知" in _sh_desc and "不要用 sleep / tail -f" in _sh_desc
+   and "轮询等待" in _sh_desc, _sh_desc[-300:])
 # 用户停止 → with_events_note 把变化挂到最后一条消息尾部,不改原消息/不落历史
 bgproc.request_stop(_id8)
 for _ in range(60):
