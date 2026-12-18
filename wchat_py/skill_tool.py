@@ -16,11 +16,11 @@
 
 | action | 做什么 | 授权 |
 |---|---|---|
-| `list`  | 列已装技能:名字 / 来源 / commit / 有无本地改动 | 不需要(只读) |
-| `info`  | 单个技能详情 + 逐文件比对本地改动 | 不需要(只读) |
-| `install` | 装(默认**只预览**) | `--allow-skill-install` |
+| `list`  | 列项目/全局已装技能:名字 / 作用域 / 来源 / commit / 有无本地改动 | 不需要(只读) |
+| `info`  | 单个技能详情 + 逐文件比对本地改动(scope 省略时项目优先) | 不需要(只读) |
+| `install` | 装(默认**只预览**;scope 默认 global,可传 project) | `--allow-skill-install` |
 | `update`  | 按 `.source.json` 记的来源重拉;本地有改动**先问人** | `--allow-skill-install` |
-| `remove`  | 移进 `.trash`(可恢复) | `--allow-skill-remove`(**单独授权,默认关**) |
+| `remove`  | 移进目标作用域 `.trash`(可恢复) | `--allow-skill-remove`(**单独授权,默认关**) |
 
 ## 护栏必须在**本模块内**,不能指望硬墙
 
@@ -86,9 +86,51 @@ def _audit(verdict, action="", **fields):
 
 
 # ─────────────────────────────────────────────────── 已装技能的元信息
-def _home():
-    from wchat_py.skillinstall import skills_home
-    return skills_home()
+def _skill_root(scope="global", root=None):
+    """目标技能根:project → 当前项目键目录;global → 全局目录。"""
+    from wchat_py import skill as _sk
+    return _sk.skills_dir_for(scope, root)
+
+
+def _home(scope="global"):
+    """兼容旧调用:默认返回全局技能目录。"""
+    return _skill_root(scope)
+
+
+def _scope_fields(scope):
+    """审计附加字段:scope(项目作用域再带项目键,便于事后定位)。"""
+    out = {"scope": scope}
+    if scope == "project":
+        try:
+            from wchat_py import skill as _sk
+            out["project"] = _sk.project_key()
+        except Exception:
+            pass
+    return out
+
+
+def _resolve_scope(a, action, name=""):
+    """解析 scope。返回 (scope, error_text)。
+
+    · 显式 scope 非法 → 报错;
+    · install 默认 global(保持旧行为,避免把通用技能误装进项目);
+    · info/update/remove 省略 scope 时先找项目再找全局(项目优先,和注入一致);
+      两者都没有时返回 global,后续照常报"不存在"。
+    """
+    from wchat_py import skill as _sk
+    raw = a.get("scope") if isinstance(a, dict) else None
+    if raw not in (None, ""):
+        try:
+            return _sk.normalize_scope(raw), ""
+        except ValueError as e:
+            return None, str(e)
+    if action == "install":
+        return "global", ""
+    if name:
+        for sc in ("project", "global"):
+            if os.path.isdir(os.path.join(_skill_root(sc), name)):
+                return sc, ""
+    return "global", ""
 
 
 def _meta(dest):
@@ -149,8 +191,8 @@ def _local_changes(dest):
     return changed, added, missing
 
 
-def _skill_dest(name):
-    """校验名字并返回目标目录。**名字必须已存在于技能目录**,否则 None。"""
+def _skill_dest(name, scope="global"):
+    """校验名字并返回目标目录。**名字必须已存在于该作用域目录**,否则 None。"""
     if not name or "/" in name or "\\" in name or name.startswith(".") or ".." in name:
         return None
     from wchat_py.skillinstall import norm_name
@@ -158,7 +200,7 @@ def _skill_dest(name):
         n = norm_name(name)
     except Exception:
         return None
-    d = os.path.join(_home(), n)
+    d = os.path.join(_home(scope), n)
     return d if os.path.isdir(d) else None
 
 
@@ -265,8 +307,9 @@ def _preview_hint(text):
             "得到明确同意后再用同一个 source 传 dry_run=false 安装。")
 
 
-def _installed_tail(res, action="install"):
+def _installed_tail(res, action="install", scope="global"):
     """落盘后的补充说明:生效时机 / 撤销 / 注入预算。"""
+    from wchat_py import skill as _sk
     names = [os.path.basename(d.rstrip("/")) for _l, d, _b in (res.get("installed") or [])]
     out = []
     if names:
@@ -278,14 +321,15 @@ def _installed_tail(res, action="install"):
             out.append("本会话可直接 read_skill(%s) 读全文(按目录名找文件);"
                        "可用技能列表**下次会话**生效。"
                        % "、".join('"%s"' % n for n in names))
-        out.append("撤销: 用 action=remove(skill 名) 或让用户跑 wchat skills remove")
+        hint = " --project" if scope == "project" else ""
+        out.append("撤销: 用 action=remove(skill 名%s) 或让用户跑 wchat skills remove%s"
+                   % (", scope=project" if scope == "project" else "", hint))
     try:
         mi = int(os.environ.get("SKILL_MAX_INJECT", "15"))
     except (TypeError, ValueError):
         mi = 15
     try:
-        from wchat_py import skill as _sk
-        cur = _sk.scan_skills(_home(), str(mi), os.environ.get("SKILL_DESC_MAX", "200"),
+        cur = _sk.scan_skills(_home(scope), str(mi), os.environ.get("SKILL_DESC_MAX", "200"),
                               os.environ.get("SKILLS_DIR_EXTERNAL", "0"))
         n = sum(1 for ln in cur.split("\n") if ln.startswith("- "))
         if n >= mi:
@@ -346,21 +390,20 @@ def _as_bool(v, default=True):
 
 
 # ─────────────────────────────────────────────────── 只读动作
-def _do_list():
-    """列出已装技能。**不需要授权**:只读本地文件,不联网。"""
-    home = _home()
+def _list_scope_section(scope):
+    """单个作用域的 list 文案片段(纯字符串,不 print)。返回 (行列表, 是否报错)。"""
+    from wchat_py import skill as _sk
+    home = _home(scope)
+    label = _sk._SCOPE_LABEL.get(scope, scope)
     try:
         names = sorted(d for d in os.listdir(home)
                        if not d.startswith(".") and os.path.isdir(os.path.join(home, d)))
     except OSError as e:
         if not os.path.isdir(home):
-            # 全新机器还没装过任何技能 —— 这不是错误,别用"错误:"吓人。
-            return ("技能目录还不存在(%s):**还没装过任何技能**。\n"
-                    "要装:用 action=install,source 填 owner/repo 或 https URL(默认只预览)。"
-                    % home)
-        return "错误:读不了技能目录 %s: %s" % (home, e)
+            return (["\n[%s] 目录还不存在(%s):**还没装过技能**。" % (label, home)], False)
+        return (["\n[%s] 错误:读不了技能目录 %s: %s" % (label, home, e)], True)
     if not names:
-        return "技能目录里还没有技能(目录: %s)。" % home
+        return (["\n[%s] 目录里还没有技能(%s)。" % (label, home)], False)
     third, packed = [], []
     for n in names:
         d = os.path.join(home, n)
@@ -371,35 +414,69 @@ def _do_list():
         ch, ad, ms = _local_changes(d)
         third.append((n, m.get("source") or "?", m.get("commit") or "",
                       len(ch) + len(ad) + len(ms)))
-    out = ["**已装技能**: %d 个(目录: %s)" % (len(names), home)]
+    out = ["\n[%s] %d 个(目录: %s)" % (label, len(names), home)]
     if third:
-        out.append("\n第三方装的(可 install/update/remove):")
+        out.append("  第三方装的(可 install/update/remove):")
         for n, src, commit, dirty in third:
             tag = ("  ⚠ 本地改过 %d 个文件,update 会先问" % dirty) if dirty else ""
             out.append("  · %-28s %s%s%s"
                        % (n, src, (" @ " + commit) if commit else "", tag))
     if packed:
-        out.append("\n随包 / 手写的(**不归模型管**,只能由用户手动处理):")
+        out.append("  随包 / 手写的(**不归模型管**,只能由用户手动处理):")
         for n in packed:
             out.append("  · %s" % n)
-    out.append("\n提示:update/remove 只对上面「第三方装的」有效。"
+    return out, False
+
+
+def _do_list(scope_filter=None):
+    """列出已装技能。**不需要授权**:只读本地文件,不联网。
+
+    默认同时列项目与全局(项目在前)。`scope_filter` 给了就只列该作用域。
+    """
+    from wchat_py import skill as _sk
+    if scope_filter:
+        try:
+            scope_filter = _sk.normalize_scope(scope_filter)
+        except ValueError as e:
+            return "错误:" + str(e)
+    scopes = [scope_filter] if scope_filter else ["project", "global"]
+    out = ["**已装技能**(项目优先于同名全局)"]
+    any_err = None
+    for sc in scopes:
+        lines, bad = _list_scope_section(sc)
+        if bad:
+            any_err = lines[-1]
+        out.extend(lines)
+    if any_err and len(scopes) == 1:
+        return any_err.lstrip("\n")
+    out.append("\n提示:update/remove 只对上面「第三方装的」有效;"
+               "写操作默认 scope=global,项目技能请传 scope=project。"
                "detail 用 action=info 看单个技能。")
     return "\n".join(out)
 
 
-def _do_info(name):
-    d = _skill_dest(name)
+def _do_info(name, scope=None):
+    from wchat_py import skill as _sk
+    if not name:
+        return "错误:info 需要 skill(技能名)。先用 action=list 看有哪些。"
+    if scope is None:
+        scope, _err = _resolve_scope({}, "info", name)
+    d = _skill_dest(name, scope)
     if not d:
-        return "错误:技能 %r 不存在(或名字不合法)。先用 action=list 看有哪些。" % name
+        return "错误:技能 %r 不存在(或名字不合法;scope=%s)。先用 action=list 看有哪些。" % (
+            name, scope)
+    label = _sk._SCOPE_LABEL.get(scope, scope)
     m = _meta(d)
     if m is None:
-        return ("技能 %s 是**随包 / 手写的**(没有 .source.json),不归模型管:\n"
+        return ("技能 %s(%s) 是**随包 / 手写的**(没有 .source.json),不归模型管:\n"
                 "  来源不可知、也没法判断有没有被本地改过。\n"
-                "  要删/改请让用户自己执行 wchat skills remove %s,"
-                "或用文件工具在工作目录里改。" % (name, name))
+                "  要删/改请让用户自己执行 wchat skills remove %s%s,"
+                "或用文件工具在工作目录里改。"
+                % (name, label, name, " --project" if scope == "project" else ""))
     ch, ad, ms = _local_changes(d)
     files = m.get("files") or []
-    out = ["技能 %s" % name,
+    out = ["技能 %s(%s)" % (name, label),
+           "  作用域: %s" % label,
            "  来源: %s" % (m.get("source") or "?"),
            "  ref:  %s" % (m.get("ref") or "-"),
            "  commit: %s" % (m.get("commit") or "-"),
@@ -413,7 +490,8 @@ def _do_info(name):
             out.append("    %s: %s" % (label, x))
         if len(items) > 8:
             out.append("    %s: …(共 %d 个)" % (label, len(items)))
-    out.append("\n可做: action=update 更新(有本地改动会先问)/ action=remove 移进 .trash")
+    out.append("\n可做: action=update 更新(有本地改动会先问)/ action=remove 移进 .trash"
+               "(项目技能需 scope=project)")
     return "\n".join(out)
 
 
@@ -421,6 +499,9 @@ def _do_info(name):
 def _do_install(a):
     from wchat_py import skillinstall as SI
 
+    scope, _serr = _resolve_scope(a, "install")
+    if _serr:
+        return "错误:" + _serr
     source = str(a.get("source") or "").strip()
     if not source:
         return ("错误:install 需要 source。填 owner/repo、https URL、本地目录或 "
@@ -435,38 +516,41 @@ def _do_install(a):
 
     # ── 预览:永远允许(先看清楚装什么,本身是安全的)──
     if dry:
-        res = SI.preview_and_install(source, skills=skills, name_override=name, dry_run=True)
+        res = SI.preview_and_install(source, skills=skills, name_override=name,
+                                     dry_run=True, scope=scope)
         if not res.get("ok"):
             return "❌ 预览失败:\n%s" % (res.get("text") or "")
         return _preview_hint(res.get("text") or "")
 
     verdict, reason = _authorized(source, "WCHAT_ALLOW_SKILL_INSTALL")
     if verdict == "deny":
-        _audit("auto_deny", action="install", source=source, reason=reason)
+        _audit("auto_deny", action="install", source=source, reason=reason,
+               **_scope_fields(scope))
         return _deny_text("install", reason)
     if _QUOTA_USED[0] >= _quota():
         _audit("quota", action="install", source=source, used=_QUOTA_USED[0],
-               quota=_quota())
+               quota=_quota(), **_scope_fields(scope))
         return ("[SKILL] 本会话安装次数已达上限(%d 次,AUTO_MAX_INSTALLS)。\n"
                 "要让用户自己装: wchat skills add <来源> --all --yes。" % _quota())
     if verdict == "ask" and not _confirm_available():
-        _audit("no_tty", action="install", source=source)
+        _audit("no_tty", action="install", source=source, **_scope_fields(scope))
         return _deny_text("install", "非交互环境,没有人能确认")
 
     _REASON[0] = ""
     # ⚠ 只有 `ask` 才要人确认。授权通过 / auto 点名过的**绝不能再问一遍**。
     _confirm = _confirm_and_record if verdict == "ask" else None
     res = SI.preview_and_install(source, skills=skills, name_override=name,
-                                 dry_run=False, confirm=_confirm)
-    return _finish_install(res, source, verdict, "install")
+                                 dry_run=False, confirm=_confirm, scope=scope)
+    return _finish_install(res, source, verdict, "install", scope=scope)
 
 
-def _finish_install(res, source, verdict, action):
+def _finish_install(res, source, verdict, action, scope="global"):
     """install/update 共用的收尾:落盘结果 → 文案 + 审计。"""
     stage = res.get("stage")
+    sf = _scope_fields(scope)
     if stage == "rejected":
         why = _REASON[0] or "human_no"
-        _audit(why, action=action, source=source)
+        _audit(why, action=action, source=source, **sf)
         if why == "no_tty":
             return _deny_text(action, "非交互环境,没有人能确认")
         return ("用户拒绝%s(来源: %s)。已取消,未改动任何文件。\n"
@@ -474,7 +558,7 @@ def _finish_install(res, source, verdict, action):
                 % ("更新" if action == "update" else "安装", source,
                    "add" if action == "install" else "add"))
     if stage != "installed":
-        _audit("failed", action=action, source=source)
+        _audit("failed", action=action, source=source, **sf)
         return ("❌ %s未完成(来源: %s):\n%s\n"
                 "可选:换来源重试;多技能来源用 skills 指定;或让用户跑 "
                 "wchat skills add 看完整 CLI 提示。"
@@ -487,9 +571,9 @@ def _finish_install(res, source, verdict, action):
     _audit("auto_allow" if verdict == "allow" else "human_yes", action=action,
            source=source, commit=res.get("commit") or "",
            installed=[os.path.basename(d.rstrip("/")) for _l, d in ok_names],
-           skipped=len(bad))
+           skipped=len(bad), **sf)
     text = res.get("text") or ""
-    tail = _installed_tail(res, action)
+    tail = _installed_tail(res, action, scope=scope)
     if tail:
         text = text.rstrip("\n") + "\n" + tail
     if bad:
@@ -504,9 +588,12 @@ def _do_update(a):
     name = str(a.get("skill") or a.get("name") or "").strip()
     if not name:
         return ("错误:update 需要 skill(要更新的技能名)。先用 action=list 看已装技能。")
-    d = _skill_dest(name)
+    scope, _serr = _resolve_scope(a, "update", name)
+    if _serr:
+        return "错误:" + _serr
+    d = _skill_dest(name, scope)
     if not d:
-        return "错误:技能 %r 不存在。先用 action=list 看已装技能。" % name
+        return "错误:技能 %r 不存在(scope=%s)。先用 action=list 看已装技能。" % (name, scope)
     m = _meta(d)
     if m is None:
         return ("技能 %s 是**随包 / 手写的**(没有 .source.json),没有可更新的来源。\n"
@@ -519,11 +606,12 @@ def _do_update(a):
     dirty = ch + ad + ms
 
     verdict, reason = _authorized(source, "WCHAT_ALLOW_SKILL_INSTALL")
+    sf = _scope_fields(scope)
     if verdict == "deny":
-        _audit("auto_deny", action="update", source=source, skill=name, reason=reason)
+        _audit("auto_deny", action="update", source=source, skill=name, reason=reason, **sf)
         return _deny_text("update", reason)
     if _QUOTA_USED[0] >= _quota():
-        _audit("quota", action="update", source=source, skill=name)
+        _audit("quota", action="update", source=source, skill=name, **sf)
         return ("[SKILL] 本会话安装/更新次数已达上限(%d 次,AUTO_MAX_INSTALLS)。"
                 % _quota())
 
@@ -531,7 +619,7 @@ def _do_update(a):
     need_ask = bool(dirty)
     if not _confirm_available():
         if need_ask or verdict == "ask":
-            _audit("no_tty", action="update", source=source, skill=name)
+            _audit("no_tty", action="update", source=source, skill=name, **sf)
             return _deny_text("update", "非交互环境,没有人能确认")
         # 授权来源 + 无本地改动:无人值守也可以更新(这是最安全的形状)
     if need_ask:
@@ -548,7 +636,7 @@ def _do_update(a):
             ask="是否覆盖")
         if not ok:
             why = _REASON[0] or "human_no"
-            _audit(why, action="update", source=source, skill=name, dirty=len(dirty))
+            _audit(why, action="update", source=source, skill=name, dirty=len(dirty), **sf)
             if why == "no_tty":
                 return _deny_text("update", "非交互环境,没有人能确认")
             return ("已取消更新 %s(来源: %s):本地有 %d 个文件改动,用户选择保留。"
@@ -563,8 +651,8 @@ def _do_update(a):
     # 一起覆盖(`force=True` 会逐个盖过去)。
     res = SI.preview_and_install(source, dry_run=False, force=True,
                                  confirm=_confirm, only_names=[name],
-                                 excludes=(m.get("exclude") or ()))
-    return _finish_install(res, source, verdict, "update")
+                                 excludes=(m.get("exclude") or ()), scope=scope)
+    return _finish_install(res, source, verdict, "update", scope=scope)
 
 
 # ─────────────────────────────────────────────────── 写动作:remove
@@ -574,39 +662,44 @@ def _do_remove(a):
         return ("错误:remove 需要 skill(要删的技能名)。先用 action=list 看已装技能。\n"
                 "注意:只能删通过 install 装进来的(有 .source.json 的);"
                 "随包/手写的技能不归模型管。")
-    d = _skill_dest(name)
+    scope, _serr = _resolve_scope(a, "remove", name)
+    if _serr:
+        return "错误:" + _serr
+    d = _skill_dest(name, scope)
     if not d:
-        return "错误:技能 %r 不存在。先用 action=list 看已装技能。" % name
+        return "错误:技能 %r 不存在(scope=%s)。先用 action=list 看已装技能。" % (name, scope)
+    root = _home(scope)
     if _meta(d) is None:
         # 安全边界:随包技能(ct-home-layout 等)与用户手写的技能**一律不许模型删**。
         # 这是本项目丢过 5 个技能文件的那类资产,而它们没有 .source.json 做记账。
         return ("✗ 拒绝删除 %s:它是**随包 / 手写的**技能(没有 .source.json),"
                 "**不是第三方安装的**,不归模型管。\n"
-                "  这类技能只由用户自己决定去留:请让他执行 wchat skills remove %s,"
-                "或自己删 ~/.ct/skills/%s。\n"
+                "  这类技能只由用户自己决定去留:请让他执行 wchat skills remove %s%s,"
+                "或自己删 %s。\n"
                 "  原因:随包技能是产品的一部分,手写技能是用户自己的资产;"
                 "两者都没有来源记账可核对,删了也没法重装回来。"
-                % (name, name, name))
+                % (name, name, " --project" if scope == "project" else "",
+                   os.path.join(root, name)))
 
+    sf = _scope_fields(scope)
     verdict, reason = _authorized(name, "WCHAT_ALLOW_SKILL_REMOVE")
     if verdict == "deny":
-        _audit("auto_deny", action="remove", skill=name, reason=reason)
+        _audit("auto_deny", action="remove", skill=name, reason=reason, **sf)
         return _deny_text("remove", reason)
     # remove 是破坏性的:未授权时非 auto 也要人确认(不能"列个名字就删")。
     # 已授权(`--allow-skill-remove` 点过名)则免确认 —— 与 install 同一条纪律:
     # 授权是启动时人给的一次性背书,不是每次都要再问一遍。
     if verdict == "ask":
         if not _confirm_available():
-            _audit("no_tty", action="remove", skill=name)
+            _audit("no_tty", action="remove", skill=name, **sf)
             return _deny_text("remove", "非交互环境,没有人能确认")
         _REASON[0] = ""
         ok = _ask_human("删除技能", "即将把技能 %s 移进 .trash(不真删,可恢复)。"
                         % name, ask="是否删除")
         if not ok:
-            _audit(_REASON[0] or "human_no", action="remove", skill=name)
+            _audit(_REASON[0] or "human_no", action="remove", skill=name, **sf)
             return "已取消删除 %s,未改动任何文件。" % name
 
-    root = _home()
     trash = os.path.join(root, ".trash")
     try:
         os.makedirs(trash, exist_ok=True)
@@ -615,9 +708,10 @@ def _do_remove(a):
         tgt = os.path.join(trash, "%s-%s" % (name, ts))
         os.rename(d, tgt)
     except OSError as e:
-        _audit("failed", action="remove", skill=name)
+        _audit("failed", action="remove", skill=name, **sf)
         return "❌ 删除失败: %s(未改动)" % e
-    _audit("auto_allow" if verdict == "allow" else "human_yes", action="remove", skill=name)
+    _audit("auto_allow" if verdict == "allow" else "human_yes", action="remove",
+           skill=name, **sf)
     return ("✅ 已移出技能 %s(不真删)\n"
             "  从: %s\n  到: %s\n"
             "  恢复: mv %s %s\n"
@@ -639,9 +733,13 @@ def run(args):
                 "  · remove —— 移进 .trash(需单独授权)"
                 % ("/".join(ACTIONS), action or "(空)"))
     if action == "list":
-        return _do_list()
+        return _do_list(a.get("scope"))
     if action == "info":
-        return _do_info(str(a.get("skill") or a.get("name") or "").strip())
+        _name = str(a.get("skill") or a.get("name") or "").strip()
+        _sc, _serr = _resolve_scope(a, "info", _name)
+        if _serr:
+            return "错误:" + _serr
+        return _do_info(_name, _sc)
     if action == "install":
         return _do_install(a)
     if action == "update":

@@ -138,13 +138,14 @@ def seed_skills(force=False):
     return added, skipped, msg
 
 
-def skills_status():
+def skills_status(root=None):
     """返回 [(名字, 来源, 是否被本地改过)];来源 = packaged / local。
 
     "本地改过"只做一条可判定的近似:和包里的同名技能逐字节比 mtime+size 不现实,
     所以按**内容**比(读 SKILL.md 正文)。比不了(包里没有同名)就记 local。
+    `root` 缺省 = 全局技能目录(兼容旧调用);传项目目录可列项目技能。
     """
-    dest, src = skills_dest(), skills_src()
+    dest, src = (root if root is not None else skills_dest()), skills_src()
     rows = []
     for n in sorted(_existing_skills(dest)):
         mine = os.path.join(dest, n, "SKILL.md")
@@ -397,30 +398,41 @@ def cmd_skills(argv):
             sys.stdout.write("  = %s(已存在,未改动)\n" % n)
         return 0
     if argv and argv[0] in ("-h", "--help", "help"):
-        sys.stdout.write("用法: wchat skills [--seed] | add <来源> | remove <名字>\n"
-                         "  默认:列出 ~/.ct/skills 里的技能与来源\n"
-                         "  --seed:把随包技能补进 ~/.ct/skills(只补缺,不覆盖)\n"
+        sys.stdout.write("用法: wchat skills [--seed] | add <来源> [--project|--global] | remove <名字> [--project|--global]\n"
+                         "  默认:列出项目技能与全局技能(项目在前,标明来源)\n"
+                         "  --seed:把随包技能补进 ~/.ct/skills(只补缺,不覆盖;仅全局)\n"
                          "  add <来源>:安装第三方技能(owner/repo、URL、本地目录、压缩包);\n"
                          "              多技能来源用 --skill 名1,名2 选装、--all 全装,\n"
                          "              或直接交互运行弹编号菜单;装前会摊开预览,默认不装\n"
-                         "  remove <名字>:移出技能(进 .trash/,不删除)\n")
+                         "              --project 装到当前项目(按最近 git 根归并),默认全局\n"
+                         "  remove <名字>:移出技能(进 .trash/,不删除);--project 删项目技能\n")
         return 0
-    rows = skills_status()
-    d = skills_dest()
-    if not rows:
-        sys.stdout.write("技能目录 %s 里还没有技能。\n" % d)
-        sys.stdout.write("跑 `wchat skills --seed` 可把随包的 %d 个技能补进去。\n"
+    from wchat_py import skill as _sk
+    sections = [("项目", _sk.project_skills_dir()), ("全局", skills_dest())]
+    rows_any = False
+    for label, d in sections:
+        rows = skills_status(d)
+        if not rows:
+            continue
+        if not rows_any:
+            sys.stdout.write("技能(项目优先于同名全局):\n")
+            rows_any = True
+        sys.stdout.write("%s技能(%s):\n" % (label, d))
+        for name, src, dirty in rows:
+            tag = "包里带的" if src == "packaged" else "自己写的"
+            if os.path.isfile(os.path.join(d, name, ".source.json")):
+                tag = "装的(第三方)"
+            if dirty:
+                tag += ",已本地修改"
+            sys.stdout.write("  %-28s %s\n" % (name, tag))
+    if not rows_any:
+        sys.stdout.write("技能目录里还没有技能(全局: %s;项目: %s)。\n"
+                         % (skills_dest(), _sk.project_skills_dir()))
+        sys.stdout.write("跑 `wchat skills --seed` 可把随包的 %d 个技能补进全局。\n"
                          % len(_existing_skills(skills_src())))
-        sys.stdout.write("或 `wchat skills add <owner/repo>` 装一个第三方的。\n")
+        sys.stdout.write("或 `wchat skills add <owner/repo>` 装一个第三方的；"
+                         "项目专属加 `--project`。\n")
         return 0
-    sys.stdout.write("技能目录: %s\n" % d)
-    for name, src, dirty in rows:
-        tag = "包里带的" if src == "packaged" else "自己写的"
-        if os.path.isfile(os.path.join(d, name, ".source.json")):
-            tag = "装的(第三方)"
-        if dirty:
-            tag += ",已本地修改"
-        sys.stdout.write("  %-28s %s\n" % (name, tag))
     return 0
 
 

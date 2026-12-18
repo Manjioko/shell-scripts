@@ -29,9 +29,10 @@
 "安装第三方代码的任意依赖图",而后者没有任何人看过。
 
 用法:
-    wchat skills add <来源> [--name N] [--ref R] [--subdir D]
+    wchat skills add <来源> [--project|--global] [--name N] [--ref R] [--subdir D]
                            [--skill A,B] [--all] [--dry-run] [--force] [--yes]
-    wchat skills remove <名字>
+    wchat skills remove <名字> [--project|--global]
+默认装/删全局 ~/.ct/skills;--project 用当前项目键目录 ~/.ct/project-skills/<key>/。
 来源形态:`owner/repo` / `https://…` / `https://…/tree/ref/sub` / 本地目录 / .zip / .tar.gz
 多技能来源:--skill 选装若干、--all 全装、--subdir 只装一类,或不加选择器交互弹菜单。
 """
@@ -629,14 +630,28 @@ def inspect_skill(d, root, max_bytes=MAX_BYTES, max_files=MAX_FILES, excludes=()
 
 # ─────────────────────────────────────────────────────────── 计划与落盘
 def skills_home():
-    """目标目录。**与 seed.skills_dest() 同源**,不另立一份。"""
+    """全局技能目标目录。**与 seed.skills_dest() 同源**,不另立一份。"""
     from wchat_py.seed import skills_dest
     return skills_dest()
 
 
-def plan(spec, info, commit=""):
+def _target_home(scope="global", root=None):
+    """按作用域返回落盘根目录(project → ~/.ct/project-skills/<key>;global → 全局)。"""
+    from wchat_py import skill as _sk
+    try:
+        sc = _sk.normalize_scope(scope)
+    except ValueError as e:
+        raise SkillError(str(e))
+    return _sk.skills_dir_for(sc, root)
+
+
+def plan(spec, info, commit="", scope="global", root=None):
     """把"要装什么"摊成人话(装之前给人看的就这一段)。"""
-    lines = ["", "来源: %s  %s" % (spec["url"] + ("#" + spec["ref"] if spec.get("ref") else ""),
+    from wchat_py import skill as _sk
+    sc = _sk.normalize_scope(scope)
+    dest_root = _target_home(sc, root)
+    lines = ["", "作用域: %s (%s)" % (_sk._SCOPE_LABEL.get(sc, sc), dest_root),
+             "来源: %s  %s" % (spec["url"] + ("#" + spec["ref"] if spec.get("ref") else ""),
                                 ("· commit " + commit) if commit else ""),
              "技能: %s" % info["name"]]
     if info.get("name_note"):
@@ -666,11 +681,11 @@ def plan(spec, info, commit=""):
                      % ", ".join(info["deps"]))
         if "requirements.txt" in info["deps"]:
             lines.append("        pip install -r %s/requirements.txt"
-                         % os.path.join(skills_home(), info["name"]))
+                         % os.path.join(dest_root, info["name"]))
         if "package.json" in info["deps"]:
             lines.append("        cd %s && npm install"
-                         % os.path.join(skills_home(), info["name"]))
-    lines.append("目录: %s" % os.path.join(skills_home(), info["name"]))
+                         % os.path.join(dest_root, info["name"]))
+    lines.append("目录: %s" % os.path.join(dest_root, info["name"]))
     return "\n".join(lines)
 
 
@@ -735,9 +750,12 @@ def _tree_hashes(root):
     return out
 
 
-def install_one(info, spec, commit="", force=False, dry_run=False):
+def install_one(info, spec, commit="", force=False, dry_run=False,
+                scope="global", root=None):
     """真正落盘。返回 (目标目录, 备份目录或空串)。"""
-    dest_root = skills_home()
+    from wchat_py import skill as _sk
+    sc = _sk.normalize_scope(scope)
+    dest_root = _target_home(sc, root)
     dest = os.path.join(dest_root, info["name"])
     if os.path.exists(dest) and not force:
         raise SkillError(
@@ -776,6 +794,7 @@ def install_one(info, spec, commit="", force=False, dry_run=False):
             "ref": spec.get("ref") or "",
             "commit": commit,
             "subdir": spec.get("subdir") or "",
+            "scope": sc,
             "installed_at": datetime.datetime.now().isoformat(timespec="seconds"),
             "bytes": info["bytes"],
             # 装进来的 SKILL.md 可能被改过 name(见 `_set_name_in_skill_md`),
@@ -785,6 +804,8 @@ def install_one(info, spec, commit="", force=False, dry_run=False):
             "name_rewritten": renamed,
             "files": _tree_hashes(tmp),
         }
+        if sc == "project":
+            meta["project_key"] = _sk.project_key(root)
         with open(os.path.join(tmp, ".source.json"), "w", encoding="utf-8") as fh:
             json.dump(meta, fh, ensure_ascii=False, indent=2, sort_keys=True)
             fh.write("\n")
@@ -966,19 +987,25 @@ def _collect_valid(chosen, root, excludes=(), name_override=""):
     return dedup, failed
 
 
-def _format_many(valid, failed, spec, commit):
+def _format_many(valid, failed, spec, commit, scope="global", root=None):
     """多技能预览文本(纯函数,返回 str)。**逐字**对齐旧 `_install_many` 的打印内容。
 
     纯函数是硬要求:工具层要把这段文本作为返回值交给模型,不能写 stdout
     (TUI 里直接打会与界面抢屏,而且内容进不了 tool 消息)。
     """
+    from wchat_py import skill as _sk
+    try:
+        sc = _sk.normalize_scope(scope)
+    except ValueError:
+        sc = "global"
     try:
         mi = int(os.environ.get("SKILL_MAX_INJECT", "15"))
     except (TypeError, ValueError):
         mi = 15
     tot_files = sum(i["count"] for _, _, i in valid)
     tot_bytes = sum(i["bytes"] for _, _, i in valid)
-    out = ["\n来源: %s  %s\n本次安装 %d 个技能(共 %d 文件 / %.1f MB):"
+    out = ["\n作用域: %s (%s)" % (_sk._SCOPE_LABEL.get(sc, sc), _target_home(sc, root)),
+           "来源: %s  %s\n本次安装 %d 个技能(共 %d 文件 / %.1f MB):"
            % (spec["url"] + ("#" + spec["ref"] if spec.get("ref") else ""),
               ("· commit " + commit) if commit else "",
               len(valid), tot_files, tot_bytes / 1048576.0)]
@@ -1010,12 +1037,13 @@ def _format_many(valid, failed, spec, commit):
     return "\n".join(out) + "\n"
 
 
-def _install_valid(valid, spec, commit, force=False):
+def _install_valid(valid, spec, commit, force=False, scope="global", root=None):
     """逐个落盘(单个失败不影响其余)。返回 (ok, bad);ok=[(label,dest,backup)]。"""
     ok, bad = [], []
     for label, _c, info in valid:
         try:
-            dest, backup = install_one(info, spec, commit, force=force, dry_run=False)
+            dest, backup = install_one(info, spec, commit, force=force, dry_run=False,
+                                       scope=scope, root=root)
             ok.append((label, dest, backup))
         except SkillError as e:
             bad.append((label, str(e)))
@@ -1038,7 +1066,8 @@ def _format_installed(ok, bad):
 
 
 def preview_and_install(source, skills=None, name_override="", dry_run=True,
-                        force=False, excludes=(), confirm=None, only_names=None):
+                        force=False, excludes=(), confirm=None, only_names=None,
+                        scope="global", project_root=None):
     """**工具层与 CLI 共用的纯函数安装入口。**
 
     返回 dict(任何业务失败都走返回值,不抛、不 print、不读 stdin):
@@ -1053,10 +1082,18 @@ def preview_and_install(source, skills=None, name_override="", dry_run=True,
     确认策略**由调用方决定**:CLI 传自己的 `_ask`(逐字 yes),工具层传它自己的授权判定。
     这里只保证"先预览、后落盘"的顺序,不决定谁有权批。
     """
+    from wchat_py import skill as _sk
     tmpdir = tempfile.mkdtemp(prefix="wchat_skill_pv_")
     base = {"ok": False, "stage": "failed", "text": "", "spec": None, "commit": "",
             "installed": [], "bad": []}
     try:
+        try:
+            sc = _sk.normalize_scope(scope)
+        except ValueError as e:
+            base["text"] = "❌ " + str(e)
+            return base
+        base["scope"] = sc
+
         try:
             spec = parse_source(source)
             root, meta = fetch_source(spec, tmpdir)
@@ -1104,9 +1141,9 @@ def preview_and_install(source, skills=None, name_override="", dry_run=True,
                 return base
         base.update({"spec": spec, "commit": commit})
         if len(chosen) == 1 and valid:
-            text = plan(spec, valid[0][2], commit)
+            text = plan(spec, valid[0][2], commit, scope=sc, root=project_root)
         else:
-            text = _format_many(valid, failed, spec, commit)
+            text = _format_many(valid, failed, spec, commit, scope=sc, root=project_root)
         if not valid:
             base["text"] = text or ("选中的技能全部未通过校验:\n%s"
                                     % "\n".join("    %s:%s" % (l, m) for l, m in failed))
@@ -1120,7 +1157,7 @@ def preview_and_install(source, skills=None, name_override="", dry_run=True,
             base.update({"stage": "rejected", "text": text + "\n已取消,未改动任何文件"})
             return base
 
-        ok, bad = _install_valid(valid, spec, commit, force=force)
+        ok, bad = _install_valid(valid, spec, commit, force=force, scope=sc, root=project_root)
         base.update({"stage": "installed", "installed": ok, "bad": bad,
                      "ok": bool(ok) and not bad,
                      "text": text + "\n" + _format_installed(ok, bad)})
@@ -1129,7 +1166,8 @@ def preview_and_install(source, skills=None, name_override="", dry_run=True,
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def _install_many(chosen, spec, commit, root, excludes, force, dry, yes):
+def _install_many(chosen, spec, commit, root, excludes, force, dry, yes,
+                  scope="global"):
     """多技能:逐个校验 → 汇总预览 → 确认一次 → 逐个落盘(单个失败不影响其余)。
 
     返回 ("many", "", None) 表示流程走完;取消 / 全不合格时返回 (None, "", None)。
@@ -1139,7 +1177,7 @@ def _install_many(chosen, spec, commit, root, excludes, force, dry, yes):
         raise SkillError("选中的技能全部未通过校验:\n%s"
                          % "\n".join("    %s:%s" % (l, m) for l, m in failed))
 
-    sys.stdout.write(_format_many(valid, failed, spec, commit))
+    sys.stdout.write(_format_many(valid, failed, spec, commit, scope=scope))
     if dry:
         return "many", "", None
     if not yes:
@@ -1147,7 +1185,7 @@ def _install_many(chosen, spec, commit, root, excludes, force, dry, yes):
             sys.stdout.write("已取消,未改动任何文件\n")
             return None, "", None
 
-    ok, bad = _install_valid(valid, spec, commit, force=force)
+    ok, bad = _install_valid(valid, spec, commit, force=force, scope=scope)
     sys.stdout.write(_format_installed(ok, bad))
     return "many", "", None
 
@@ -1158,14 +1196,18 @@ def cmd_add(argv):
     name_override = ref_override = subdir_override = ""
     excludes, skill_sel = [], []
     dry = force = yes = all_flag = False
+    scope = "global"
     i = 0
     while i < len(argv):
         a = argv[i]
         if a in ("-h", "--help"):
             sys.stdout.write(
-                "用法: wchat skills add <来源> [--name N] [--ref R] [--subdir D]"
-                " [--skill A,B] [--all] [--dry-run] [--force] [--yes]\n"
+                "用法: wchat skills add <来源> [--project|--global] [--name N] [--ref R]"
+                " [--subdir D] [--skill A,B] [--all] [--dry-run] [--force] [--yes]\n"
                 "  来源: owner/repo | https://host/o/r[/tree/分支/子目录] | 本地目录 | .zip/.tar.gz\n"
+                "  --project  装到当前项目(项目键=最近 git 根;默认装全局 ~/.ct/skills)\n"
+                "  --global   装到全局(默认值)\n"
+                "  --scope    project|global 的显式写法\n"
                 "  --dry-run  只打印计划,不落盘\n"
                 "  --exclude  逗号分隔的相对路径,安装时跳过(如 demos,docs)\n"
                 "  --name     指定安装后的名字(只能用于单个技能;能救回不合法的名字)\n"
@@ -1173,6 +1215,26 @@ def cmd_add(argv):
                 "  --all      装来源里的全部技能(数量多时留意上下文预算 SKILL_MAX_INJECT)\n"
                 "  --force    已存在时覆盖(旧目录改名为 .bak-<名字>-<时间戳>,不删除)\n")
             return 0
+        elif a == "--project":
+            scope = "project"
+        elif a == "--global":
+            scope = "global"
+        elif a == "--scope" and i + 1 < len(argv):
+            try:
+                from wchat_py import skill as _sk
+                scope = _sk.normalize_scope(argv[i + 1])
+            except ValueError as e:
+                sys.stderr.write("❌ %s\n" % e)
+                return 2
+            i += 2
+            continue
+        elif a.startswith("--scope="):
+            try:
+                from wchat_py import skill as _sk
+                scope = _sk.normalize_scope(a.split("=", 1)[1])
+            except ValueError as e:
+                sys.stderr.write("❌ %s\n" % e)
+                return 2
         elif a == "--name" and i + 1 < len(argv):
             name_override = argv[i + 1]; i += 2; continue
         elif a == "--ref" and i + 1 < len(argv):
@@ -1265,7 +1327,7 @@ def cmd_add(argv):
             if len(chosen) == 1:
                 info = inspect_skill(chosen[0][0], root, excludes=excludes,
                                      name_override=name_override)
-                sys.stdout.write(plan(spec, info, commit) + "\n")
+                sys.stdout.write(plan(spec, info, commit, scope=scope) + "\n")
                 if info["desc_truncated"]:
                     sys.stdout.write("⚠ description 超出预算:注入时会从尾巴砍,"
                                      "请把最可能被搜到的词放前 30 个字\n")
@@ -1273,10 +1335,11 @@ def cmd_add(argv):
                     if not _ask("继续安装?"):
                         sys.stdout.write("已取消,未改动任何文件\n")
                         return 0
-                dest, backup = install_one(info, spec, commit, force=force, dry_run=dry)
+                dest, backup = install_one(info, spec, commit, force=force, dry_run=dry,
+                                           scope=scope)
             else:
                 dest, backup, info = _install_many(
-                    chosen, spec, commit, root, excludes, force, dry, yes)
+                    chosen, spec, commit, root, excludes, force, dry, yes, scope=scope)
                 if dest is None:             # 取消 / 全部不合格
                     return 0
         except SkillError as e:
@@ -1285,7 +1348,7 @@ def cmd_add(argv):
         except Exception as e:      # 兜底:磁盘满/权限/git 崩溃等,给一句人话 + 类型
             sys.stderr.write("❌ 安装失败(%s): %s\n"
                              "   技能目录未改动;若是权限问题,检查 %s 的属主\n"
-                             % (type(e).__name__, e, skills_home()))
+                             % (type(e).__name__, e, _target_home(scope)))
             return 1
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
@@ -1305,25 +1368,59 @@ def cmd_add(argv):
 
 def cmd_remove(argv):
     name = ""
-    for a in argv:
+    scope = "global"
+    i = 0
+    while i < len(argv):
+        a = argv[i]
         if a in ("-h", "--help"):
-            sys.stdout.write("用法: wchat skills remove <名字>\n"
+            sys.stdout.write("用法: wchat skills remove <名字> [--project|--global]\n"
+                             "  默认删全局技能;--project 删当前项目技能。\n"
                              "  不会删除:目录被移进 <技能目录>/.trash/<名字>-<时间戳>/\n")
             return 0
-        if not name:
+        if a == "--project":
+            scope = "project"
+        elif a == "--global":
+            scope = "global"
+        elif a == "--scope" and i + 1 < len(argv):
+            try:
+                from wchat_py import skill as _sk
+                scope = _sk.normalize_scope(argv[i + 1])
+            except ValueError as e:
+                sys.stderr.write("❌ %s\n" % e)
+                return 2
+            i += 2
+            continue
+        elif a.startswith("--scope="):
+            try:
+                from wchat_py import skill as _sk
+                scope = _sk.normalize_scope(a.split("=", 1)[1])
+            except ValueError as e:
+                sys.stderr.write("❌ %s\n" % e)
+                return 2
+        elif not name:
             name = a
+        i += 1
     if not name:
-        sys.stderr.write("用法: wchat skills remove <名字>\n")
+        sys.stderr.write("用法: wchat skills remove <名字> [--project|--global]\n")
         return 2
     try:
         n = norm_name(name)
     except SkillError as e:
         sys.stderr.write("❌ %s\n" % e)
         return 1
-    root = skills_home()
+    root = _target_home(scope)
     dest = os.path.join(root, n)
     if not os.path.isdir(dest):
-        sys.stderr.write("❌ 没有这个技能: %s\n" % dest)
+        hint = ""
+        if scope == "global":
+            try:
+                from wchat_py import skill as _sk
+                pdir = _sk.project_skills_dir()
+                if os.path.isdir(os.path.join(pdir, n)):
+                    hint = "\n   提示:当前项目技能里有同名条目,加 --project 可移除: %s" % os.path.join(pdir, n)
+            except Exception:
+                pass
+        sys.stderr.write("❌ 没有这个技能: %s%s\n" % (dest, hint))
         return 1
     trash = os.path.join(root, ".trash")
     os.makedirs(trash, exist_ok=True)

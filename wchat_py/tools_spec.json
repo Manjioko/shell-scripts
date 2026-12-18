@@ -129,7 +129,7 @@
             "type": "function",
             "function": {
                 "name": "read_skill",
-                "description": "读取技能(Skill)的完整内容。当任务与系统提示中「可用技能列表」的某个技能描述匹配时,先用本工具读该技能全文,再按其步骤执行。参数 name 为技能名(即列表中括号前的名字)。",
+                "description": "读取技能(Skill)的完整内容。当任务与系统提示中「可用技能列表」的某个技能描述匹配时,先用本工具读该技能全文,再按其步骤执行。参数 name 为技能名(即列表中冒号前的名字,忽略 [项目]/[全局] 标记)。同名时项目技能优先于全局技能。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -243,7 +243,7 @@
             "type": "function",
             "function": {
                 "name": "skill",
-                "description": "技能的安装/更新/删除/查看(**一个工具 + action 枚举**,不是四个工具:工具定义在请求体最前面,多一个就多一份常驻 token)。全程**不执行**被装仓库里的任何代码。\n· action=list:看已装技能(名字/来源/commit/有无本地改动),不需要授权。\n· action=info:看单个技能详情与逐文件本地改动,不需要授权。\n· action=install:**默认只预览**(dry_run 缺省 true):先拿来源/commit/文件数/体积/依赖/描述,原样转述给用户请他确认,同意后再传 dry_run=false。\n· action=update:按安装时记的来源重拉。**本地有改动会先问人**(覆盖还是保留),旧版另存 .bak-*。\n· action=remove:移进 .trash(不真删,可恢复),需要**单独授权**。\n只能操作通过 install 装的技能(有 .source.json);随包/手写的技能一律拒绝,那些只能由用户手动处理。装完本会话可直接 read_skill(按目录名),可用技能列表下次会话生效。不要用 shell 跑 wchat skills / rm -rf ~/.ct/skills。",
+                "description": "技能的安装/更新/删除/查看(**一个工具 + action 枚举**,不是四个工具:工具定义在请求体最前面,多一个就多一份常驻 token)。全程**不执行**被装仓库里的任何代码。支持两个作用域:global(全局 ~/.ct/skills)与 project(当前项目键目录;同名项目覆盖全局)。\n· action=list:看项目与全局已装技能(名字/作用域/来源/commit/有无本地改动),不需要授权。\n· action=info:看单个技能详情与逐文件本地改动,不需要授权;scope 省略时先找项目再找全局。\n· action=install:**默认只预览**(dry_run 缺省 true;scope 默认 global,装项目技能传 scope=project):先拿作用域/路径/来源/commit/文件数/体积/依赖/描述,原样转述给用户请他确认,同意后再传 dry_run=false。\n· action=update:按安装时记的来源重拉。**本地有改动会先问人**(覆盖还是保留),旧版另存 .bak-*。\n· action=remove:移进 .trash(不真删,可恢复),需要**单独授权**。\n只能操作通过 install 装的技能(有 .source.json);随包/手写的技能一律拒绝,那些只能由用户手动处理。装完本会话可直接 read_skill(按目录名),可用技能列表下次会话生效。不要用 shell 跑 wchat skills / rm -rf ~/.ct/skills。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -252,6 +252,7 @@
                         "skills": {"type": "array", "items": {"type": "string"}, "description": "仅 install 用:多技能来源里只装这几个(用候选清单里的标签)。省略会报错并列出候选,不猜"},
                         "name": {"type": "string", "description": "仅 install 用:安装名覆盖,只能用于单个技能"},
                         "dry_run": {"type": "boolean", "description": "仅 install 用,默认 true:只预览不落盘。用户明确同意后才传 false"},
+                        "scope": {"type": "string", "enum": ["global", "project"], "description": "作用域:global=全局(install 默认);project=当前项目。list 省略=两者都列;info/update/remove 省略时先查项目再查全局"},
                         "skill": {"type": "string", "description": "update/info/remove 用:目标技能名(安装后的目录名)。先用 action=list 查"}
                     },
                     "required": ["action"]

@@ -34,6 +34,23 @@ def _clip_line(s, n=200):
     return s if len(s) <= n else s[:n] + "…"
 
 
+def _skill_save_scope(arg=None):
+    """`/skill` 保存作用域:显式 project/global,缺省仓库内=项目、仓库外=全局。"""
+    from wchat_py import skill as _sk
+    raw = (arg or "").strip().lower()
+    if raw in ("", "auto"):
+        try:
+            from wchat_py import project as _proj
+            return "project" if _proj.in_git_project() else "global"
+        except Exception:
+            return "global"
+    if raw in ("project", "项目", "proj", "p"):
+        return "project"
+    if raw in ("global", "全局", "user", "g"):
+        return "global"
+    raise ValueError("作用域只能是 project 或 global(收到 %r)" % (arg,))
+
+
 def _render_history(msgs, header=""):
     """把加载的历史按 master get_history 的格式渲染成 markdown。
     TUI 装了 history hook 时交给它**原生逐条渲染**(header=切换到…);否则走 stdout markdown。"""
@@ -408,6 +425,11 @@ def _default_meta(action, arg, session=None):
         import re as _re
         from wchat_py.cli import _call_llm, inp_msg
         try:
+            scope = _skill_save_scope(arg)
+        except ValueError as _se:
+            inp_msg("⚠️ %s" % _se)
+            return True
+        try:
             _msgs = _json.loads(sess.messages_json)
         except ValueError:
             _msgs = []
@@ -431,9 +453,12 @@ def _default_meta(action, arg, session=None):
             inp_msg("⚠️ 技能提炼失败(模型未按 save_skill 工具提交草稿)")
             return True
         _desc = " ".join(_desc.split())
+        from wchat_py import skill as _sk
+        _label = _sk._SCOPE_LABEL.get(scope, scope)
         inp_msg('──────── 技能草稿 ────────')
         inp_msg("name: %s" % _name)
         inp_msg("description: %s" % _desc)
+        inp_msg("作用域: %s → %s" % (_label, _sk.skills_dir_for(scope)))
         inp_msg('──────── 正文 ────────')
         inp_msg(_body)
         inp_msg('────────────────────────')
@@ -442,16 +467,9 @@ def _default_meta(action, arg, session=None):
             if not confirm_block("保存该技能", ask="是否保存", no_word="取消"):
                 inp_msg("已取消")
                 return True
-        _sd = os.environ.get("SKILLS_DIR_DEFAULT") or os.path.join(
-            os.environ.get("CT_HOME") or os.path.join(os.environ.get("HOME", ""), ".ct"),
-            "skills")
-        _dir = os.path.join(_sd, _name)
         try:
-            os.makedirs(_dir, exist_ok=True)
-            with open(os.path.join(_dir, "SKILL.md"), "w", encoding="utf-8") as _f:
-                _f.write("---\nname: %s\ndescription: %s\n---\n\n%s\n"
-                         % (_name, _desc, _body))
-            inp_msg("✅ 已保存技能: %s" % os.path.join(_dir, "SKILL.md"))
+            _path = _sk.save_user_skill(_name, _desc, _body, scope=scope)
+            inp_msg("✅ 已保存%s技能: %s" % (_label, _path))
         except OSError as _e:
             inp_msg("⚠️ 保存技能失败: %s" % _e)
         return True

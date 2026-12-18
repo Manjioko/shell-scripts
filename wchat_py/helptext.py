@@ -20,6 +20,11 @@ def help_lines():
         os.environ.get("HOME", ""), MC_CONFIG_DEFAULT)
     skills_dir = os.environ.get("SKILLS_DIR") or _skills_dir_default()
     sd_default = _skills_dir_default()
+    try:
+        from wchat_py import skill as _sk
+        project_skills_dir = _sk.project_skills_dir()
+    except Exception:
+        project_skills_dir = "(当前项目)"
 
     out = [
         "使用方法: ct [选项] [内容]",
@@ -58,8 +63,9 @@ def help_lines():
         "         MCP_IMAGES=on|off 强制一律回图/一律不回;MCP_SAVE_IMAGES=<目录> 改落盘位置",
         "         (默认落临时目录,会话内可复读;不配也不会丢图,只是不自动塞进上下文)。",
         "  -img  发送图片(后接图片路径,自动转述为文字)",
-        "  -skill 从当前对话提炼技能,确认后保存到本次生效的技能目录(见下)",
-        "         当前技能目录: %s(未设 SKILLS_DIR 时为 %s;外置值须过校验)" % (skills_dir, sd_default),
+        "  -skill 从当前对话提炼技能,确认后保存;缺省在 git 仓库内保存为项目级、仓库外全局",
+        "         也可写 /skill project | /skill global 显式指定作用域",
+        "         当前技能目录: 全局 %s;项目 %s" % (skills_dir, project_skills_dir),
         "  -c    手动压缩对话历史",
         "  -u    查看当前上下文 token 用量",
         "  -q    退出程序(Ctrl+C 不会退出,这是唯一退出方式)",
@@ -72,7 +78,7 @@ def help_lines():
         "  wchat -config edit <组> / rm <组>   编辑/删除指定组",
         "  wchat model [名字]   看/切换模型组(等价原来的 ctmodel);-l 列组,check 校验,undo 回滚",
         "  wchat mcp            看 MCP 清单位置与 server(首次启动自动生成 ~/.ct/mcporter.json)",
-        "  wchat skills          看技能来源;--seed 补随包技能;add <来源> 装第三方技能;remove <名> 移出",
+        "  wchat skills          看项目/全局技能来源;--seed 补随包技能;add [--project] 装;remove [--project] 移出",
         "  wchat memory [list|show|prune]  看/清理本项目的记忆(跨会话的坑/事实/偏好)",
         "",
         "内容交互时，也可使用以下选项:",
@@ -80,7 +86,7 @@ def help_lines():
         "  · 旧 - 前缀仍可用(/q 与 -q 等价,兼容别名)",
         "  -msgs 显示当前消息记录",
         "  -l    查看历史记录并选择加载",
-        "  -skill 从当前对话提炼技能,确认后保存到 %s" % skills_dir,
+        "  -skill 从当前对话提炼技能,确认后保存(仓库内默认项目级;可 /skill global)",
         "  -c    手动压缩对话历史",
         "  -n    新对话(清空历史并清屏)",
         "  -cl   清屏(保留对话历史)",

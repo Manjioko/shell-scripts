@@ -815,11 +815,10 @@ def _run_tool(name, args_json):
         return _mm.run(a)
     if name == "read_skill":
         from wchat_py import skill as _sk
-        _sd = os.environ.get("SKILLS_DIR_DEFAULT") or os.path.join(
-            os.environ.get("CT_HOME") or os.path.join(os.environ.get("HOME", ""), ".ct"), "skills")
-        _r = _sk.read_skill(a.get("name") or "", _sd,
-                            os.environ.get("SKILL_READ_MAX", "20000"),
-                            os.environ.get("SKILLS_DIR_EXTERNAL", "0"))
+        # 按项目→全局优先级解析(与 system 中「可用技能列表」的 [项目]/[全局] 标记一致)
+        _r = _sk.read_skill_scoped(a.get("name") or "",
+                                   read_max=os.environ.get("SKILL_READ_MAX", "20000"),
+                                   external=os.environ.get("SKILLS_DIR_EXTERNAL", "0"))
         return _r.get("content", "")
     if name == "background_processes":
         from wchat_py import bgproc as _bgproc

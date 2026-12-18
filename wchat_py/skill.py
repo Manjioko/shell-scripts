@@ -1,5 +1,13 @@
 """skill —— 技能目录扫描与前置解析(迁移自 wchat.sh 的 scan_skills)。
 
+支持**全局 + 项目**两层作用域(详见 docs/skill-scopes.md):
+  · 全局:`~/.ct/skills/`(`SKILLS_DIR_DEFAULT` 可覆盖);
+  · 项目:`~/.ct/project-skills/<project_key>/`(与 memory 共用最近 git 根算法,
+    `PROJECT_SKILLS_HOME` 可覆盖项目技能根)。
+`injection_report()` 不传 `skills_dir` 时合并两层(同名项目覆盖全局、项目优先预算),
+`read_skill_scoped()` 按项目→全局解析;显式传目录或调用旧 `scan_skills`/`read_skill`
+仍按单目录兼容模式工作。
+
 只负责"扫目录 + 解析 frontmatter → 拼出 `- 名: 描述` 列表"这一层(纯文件 IO),
 **不含**注入(改 messages 的 inject_skills 留 bash)。
 
@@ -175,8 +183,76 @@ def _parse_frontmatter(path: str):
     return _strip(name), _squeeze(desc)
 
 
-def _scan_entries(skills_dir: str, max_inject: str, desc_max: str, external: str):
-    """扫出条目(未截断)。返回 [{name, desc, mtime, truncated}]。
+# ─────────────────────────────────────────────────────────── 作用域与路径
+# 两层作用域:
+#   · project: `<CT_HOME>/project-skills/<project_key>/`(与 memory 共用项目键;
+#              按最近 git 根归并,子目录/仓库内任意位置看到同一份)
+#   · global : `<CT_HOME>/skills/`(可由 SKILLS_DIR_DEFAULT 覆盖,兼容旧行为)
+# 旧调用(显式传 skills_dir)仍按单目录兼容模式运行,不扫描用户的其他目录。
+_SCOPE_LABEL = {"project": "项目", "global": "全局"}
+
+
+def ct_home():
+    return os.environ.get("CT_HOME") or os.path.join(os.environ.get("HOME") or "", ".ct")
+
+
+def normalize_scope(raw, default="global"):
+    """把 scope 参数归一为 project/global;非法值抛 ValueError。"""
+    if raw is None or str(raw).strip() == "":
+        if default is None:
+            return None
+        return default
+    s = str(raw).strip().lower()
+    if s in ("project", "项目", "proj", "p"):
+        return "project"
+    if s in ("global", "全局", "user", "g"):
+        return "global"
+    raise ValueError("scope 只能是 project 或 global(收到 %r)" % raw)
+
+
+def project_key(root=None):
+    from wchat_py import project as _project
+    return _project.project_key(root)
+
+
+def global_skills_dir():
+    """全局技能目录。与 seed.skills_dest()/SKILLS_DIR_DEFAULT 同源。"""
+    return os.environ.get("SKILLS_DIR_DEFAULT") or os.path.join(ct_home(), "skills")
+
+
+def project_skills_home():
+    """项目技能根目录(下面再按 project_key 分子目录)。PROJECT_SKILLS_HOME 可覆盖。"""
+    return os.environ.get("PROJECT_SKILLS_HOME") or os.path.join(
+        ct_home(), "project-skills")
+
+
+def project_skills_dir(root=None):
+    # realpath:与 memory.project_dir 同口径,macOS /var → /private/var 不产生两个目录
+    return os.path.realpath(os.path.join(project_skills_home(), project_key(root)))
+
+
+def skills_dir_for(scope="global", root=None):
+    sc = normalize_scope(scope)
+    if sc == "project":
+        return project_skills_dir(root)
+    return global_skills_dir()
+
+
+def skill_scope_dirs(root=None):
+    """按优先级返回 [(scope, dir)]:项目在前、全局在后;同目录去重。"""
+    out, seen = [], set()
+    for sc, d in (("project", project_skills_dir(root)), ("global", global_skills_dir())):
+        key = os.path.realpath(d)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((sc, d))
+    return out
+
+
+def _scan_entries(skills_dir: str, max_inject: str, desc_max: str, external: str,
+                  scope: str = ""):
+    """扫出条目(未截断)。返回 [{name, desc, mtime, truncated, scope, root}]。
 
     `desc_max` 按**字符**解释(P0 的 breaking 变更,见 docs/skills-budget.md §6.1)。
     `max_inject <= 0` 表示**不限条数**(修掉旧实现 `files[:n] if n > 0 else []` 的坑:
@@ -214,8 +290,29 @@ def _scan_entries(skills_dir: str, max_inject: str, desc_max: str, external: str
         except OSError:
             mt = 0.0
         out.append({"name": name, "desc": desc, "mtime": mt,
-                    "truncated": (dmax > 0 and len(desc) > dmax)})
+                    "truncated": (dmax > 0 and len(desc) > dmax),
+                    "scope": scope or "global", "root": skills_dir})
     return out
+
+
+def _scoped_entries(desc_max: str, external: str, root=None):
+    """扫描项目+全局并按技能名合并。返回 (entries, shadowed)。
+
+    同名时**项目优先**:全局同名条目不进清单,记进 shadowed 供诊断(/u 或排查)。
+    不在这里做 max_inject 截断:调用方先按(作用域优先级,使用统计/mtime)排序,
+    再统一取前 N 与预算分配,保证项目技能不会在预算紧张时被全局技能挤掉。
+    """
+    entries, seen, shadowed = [], {}, []
+    for scope, d in skill_scope_dirs(root):
+        for e in _scan_entries(d, "0", desc_max, external, scope=scope):
+            n = e["name"]
+            if n in seen:
+                shadowed.append({"name": n, "scope": scope,
+                                 "shadowed_by": {"scope": seen[n][0], "root": seen[n][1]}})
+                continue
+            seen[n] = (scope, d)
+            entries.append(e)
+    return entries, shadowed
 
 
 def scan_skills(skills_dir: str, max_inject: str, desc_max: str, external: str) -> str:
@@ -245,7 +342,14 @@ def _budget_tokens() -> int:
     return int(ctx * _BUDGET_FRAC)
 
 
-def injection_report(skills_dir=None, max_inject=None, desc_max=None, external=None):
+def _entry_read_count(e, stats, scoped, pkey):
+    if scoped and e.get("scope") == "project":
+        return (stats.get("project_counts") or {}).get(pkey or "", {}).get(e["name"], 0)
+    return stats["counts"].get(e["name"], 0)
+
+
+def injection_report(skills_dir=None, max_inject=None, desc_max=None, external=None,
+                     root=None):
     """生成注入段 + **预算报告**。返回 dict:
         text      : 注入用文本(含标题与引导语;无技能时为空串)
         total     : 纳入清单的技能数
@@ -253,14 +357,17 @@ def injection_report(skills_dir=None, max_inject=None, desc_max=None, external=N
         dropped   : 连名字都放不下、被完全省略的技能名列表
         used      : 估算占用的 token
         budget    : 预算 token(0 = 不限)
+        scopes    : {project: N, global: M}(scoped 模式下的条数)
+        shadowed  : 被项目同名覆盖的全局条目(诊断用)
+
+    `skills_dir` 显式传入 = 旧的单目录兼容模式;不传 = 项目+全局分层合并模式。
+    两层都参与同一份总预算;排序时项目技能优先(预算紧张也先保项目)。
 
     为什么要有这个函数(而不是让 injection 直接返回字符串):**超预算必须能被说出来**。
     静默地少注入一个技能 = 用户以为装了、其实永远不触发 —— 这正是本方案要消灭的失败模式。
     """
-    if skills_dir is None:
-        skills_dir = os.environ.get("SKILLS_DIR_DEFAULT") or os.path.join(
-            os.environ.get("CT_HOME") or os.path.join(os.environ.get("HOME", ""), ".ct"),
-            "skills")
+    scoped = skills_dir is None
+    pkey = project_key(root) if scoped else ""
     if max_inject is None:
         max_inject = os.environ.get("SKILL_MAX_INJECT", str(_MAX_INJECT_DEFAULT))
     if desc_max is None:
@@ -273,8 +380,16 @@ def injection_report(skills_dir=None, max_inject=None, desc_max=None, external=N
         dmax = int(desc_max)
     except (TypeError, ValueError):
         dmax = _DESC_CHARS_DEFAULT
+    try:
+        mi = int(max_inject)
+    except (TypeError, ValueError):
+        mi = _MAX_INJECT_DEFAULT
 
-    entries = _scan_entries(skills_dir, max_inject, desc_max, external)
+    shadowed = []
+    if scoped:
+        entries, shadowed = _scoped_entries(desc_max, external, root)
+    else:
+        entries = _scan_entries(skills_dir, max_inject, desc_max, external)
     budget = _budget_tokens()
     stats = _load_read_stats()          # 跨会话的 read_skill 统计(Q3(b) 的降级依据)
     counts = stats["counts"]
@@ -290,21 +405,40 @@ def injection_report(skills_dir=None, max_inject=None, desc_max=None, external=N
                       % (time.strftime("%Y-%m-%d", time.localtime(stats["since"]))
                          if stats["since"] > 0 else "本次启动"))
 
+    degraded, dropped, lines = [], [], []
+    if scoped:
+        if trusted:
+            # 作用域优先级 > 读过/没读过 > mtime;同档内稳定排序(保证前缀缓存不抖)
+            order = sorted(range(len(entries)),
+                           key=lambda i: (
+                               0 if entries[i]["scope"] == "project" else 1,
+                               0 if _entry_read_count(entries[i], stats, True, pkey) > 0 else 1,
+                               -entries[i]["mtime"], entries[i]["name"]))
+        else:
+            order = sorted(range(len(entries)),
+                           key=lambda i: (
+                               0 if entries[i]["scope"] == "project" else 1,
+                               -entries[i]["mtime"], entries[i]["name"]))
+        if mi > 0:
+            entries = [entries[i] for i in order[:mi]]
+        order = list(range(len(entries)))
+    else:
+        if trusted:
+            # Q3(b):读过的保住描述(已被证明有用),从没读过的先降;
+            # 同档内按 mtime 降序(与注入顺序一致,保证会话内稳定 → 前缀缓存不抖)。
+            order = sorted(range(len(entries)),
+                           key=lambda i: (0 if counts.get(entries[i]["name"], 0) > 0 else 1,
+                                          -entries[i]["mtime"]))
+        else:
+            order = sorted(range(len(entries)), key=lambda i: -entries[i]["mtime"])
     header = "%s,已列 %d 个)\n" % (SKILLS_MARK, len(entries))
     lead = "每行只是一句摘要,不是正文:匹配时先用 `read_skill` 读全文再按步骤执行。\n"
+    if scoped:
+        lead += ("方括号是作用域:[项目] 仅当前项目、优先覆盖同名[全局];"
+                 "调用 read_skill 时只传技能名。\n")
     # 固定开销:标题 + 引导语 + 每个名字行的外壳
     fixed = _est_tokens(header + lead)
-
-    degraded, dropped, lines = [], [], []
     used = fixed
-    if trusted:
-        # Q3(b):读过的保住描述(已被证明有用),从没读过的先降;
-        # 同档内按 mtime 降序(与注入顺序一致,保证会话内稳定 → 前缀缓存不抖)。
-        order = sorted(range(len(entries)),
-                       key=lambda i: (0 if counts.get(entries[i]["name"], 0) > 0 else 1,
-                                      -entries[i]["mtime"]))
-    else:
-        order = sorted(range(len(entries)), key=lambda i: -entries[i]["mtime"])
     rank = {i: r for r, i in enumerate(order)}
 
     # ⚠ 必须按 `order` 遍历(而不是 entries 的原序):预算不够时,"先给谁"就是这里决定的。
@@ -313,8 +447,9 @@ def injection_report(skills_dir=None, max_inject=None, desc_max=None, external=N
     for i in order:
         e = entries[i]
         name = e["name"]
-        full = "- %s: %s\n" % (name, _clip_chars(e["desc"], dmax))
-        only = "- %s\n" % name
+        tag = ("[%s] " % _SCOPE_LABEL.get(e.get("scope"), "全局")) if scoped else ""
+        full = "- %s%s: %s\n" % (tag, name, _clip_chars(e["desc"], dmax))
+        only = "- %s%s\n" % (tag, name)
         if budget <= 0 or used + _est_tokens(full) <= budget:
             lines.append(full)
             used += _est_tokens(full)
@@ -325,11 +460,17 @@ def injection_report(skills_dir=None, max_inject=None, desc_max=None, external=N
         else:
             dropped.append(name)
 
+    scope_counts = {"project": 0, "global": 0}
+    for e in entries:
+        scope_counts[e.get("scope", "global")] = scope_counts.get(e.get("scope", "global"), 0) + 1
+    base = {"project_key": pkey, "project_dir": project_skills_dir(root) if scoped else "",
+            "global_dir": global_skills_dir(), "scopes": scope_counts, "shadowed": shadowed}
     if not lines:
         if not entries:
             # 真的没有技能 → 空串(调用方据此不注入这一段)
             return {"text": "", "total": 0, "degraded": [], "dropped": [], "used": 0,
-                    "budget": budget, "stats_trusted": trusted, "stats_note": stats_note}
+                    "budget": budget, "stats_trusted": trusted, "stats_note": stats_note,
+                    **base}
         # ⚠ 有技能、但预算连"名字"都放不下。**绝不能返回空串** —— 那等于告诉用户
         # "你没有装技能",而事实是装了 N 个只是预算不够。这就是本方案要消灭的静默失败。
         # 宁可占几十个 token 也要把这件事说出来。
@@ -340,7 +481,7 @@ def injection_report(skills_dir=None, max_inject=None, desc_max=None, external=N
                % (budget, len(allnames), ", ".join(allnames)))
         return {"text": msg, "total": len(entries), "degraded": [], "dropped": allnames,
                 "used": _est_tokens(msg), "budget": budget,
-                "stats_trusted": trusted, "stats_note": stats_note}
+                "stats_trusted": trusted, "stats_note": stats_note, **base}
     if degraded:
         lines.append("(以下 %d 个**只给了名字**、没有描述:需要时用 read_skill 试读 —— "
                      "它们的描述被预算挤掉了)\n" % len(degraded))
@@ -349,20 +490,20 @@ def injection_report(skills_dir=None, max_inject=None, desc_max=None, external=N
                      "SKILL_LIST_BUDGET_TOKENS)\n" % len(dropped))
     return {"text": header + lead + "".join(lines), "total": len(entries),
             "degraded": degraded, "dropped": dropped, "used": used, "budget": budget,
-            "stats_trusted": trusted, "stats_note": stats_note}
+            "stats_trusted": trusted, "stats_note": stats_note, **base}
 
 
-def injection(skills_dir=None, max_inject=None, desc_max=None, external=None) -> str:
+def injection(skills_dir=None, max_inject=None, desc_max=None, external=None,
+              root=None) -> str:
     """system 里那一段:**标题 + 一句"这是摘要不是正文" + 逐行清单**。没有技能返回空串。
 
-    返回串**不带前导换行**(与 `scan_skills` 同形状,调用方自己拼 `"\\n\\n"`):
+    返回串**不带前导换行**(与 `scan_skills` 同形状,调用方自己拼 `"\n\n"`):
     两个调用点(单轮 `_system_prompt_text`、REPL 启动的 `seed_system(extra=…)`)
     各自的拼接约定不同,这里保持一个"裸块",别在函数里替它们决定间距。
 
     参数缺省从环境读 —— 环境变量与 `SKILLS_DIR_DEFAULT` 同源,不在 python 侧另抄配置。
     """
-    return injection_report(skills_dir, max_inject, desc_max, external)["text"]
-
+    return injection_report(skills_dir, max_inject, desc_max, external, root=root)["text"]
 
 
 def cmd_injection(argv) -> int:
@@ -405,35 +546,51 @@ def _stats_path() -> str:
 
 
 def _load_read_stats() -> dict:
-    """统计文件全文:{'since': 时间戳, 'counts': {技能名: 次数}}。缺失/坏文件返回空结构。
+    """统计文件全文:{'since', 'counts': {全局技能名: 次数}, 'project_counts': {项目键: {技能名: 次数}}}。
 
+    缺失/坏文件返回空结构。旧文件只有 counts(全局),读入时照常可用。
     ⚠ **为什么必须记 `since`**:这份统计是"从某个时刻起"才有的,**不包含**在那之前的历史。
     没有 since 就会把"统计刚开始"误当成"从没读过" —— 进而把一个其实常用的技能降级掉。
-    这是本方案最容易犯的错,也是用户当面指出的(审计日志里那 23 条 read_skill 全是我开发时
-    的命令,不是产品调用;真实使用史无从回溯)。
     """
     p = _stats_path()
     try:
         with open(p, "r", encoding="utf-8", errors="replace") as fh:
             d = json.load(fh)
-        if isinstance(d, dict) and isinstance(d.get("counts"), dict):
-            return {"since": float(d.get("since") or 0),
-                    "counts": {str(k): int(v) for k, v in d["counts"].items()
-                               if isinstance(v, (int, float))}}
+        if isinstance(d, dict):
+            counts = {}
+            if isinstance(d.get("counts"), dict):
+                counts = {str(k): int(v) for k, v in d["counts"].items()
+                          if isinstance(v, (int, float))}
+            pc = {}
+            if isinstance(d.get("project_counts"), dict):
+                for pk, bucket in d["project_counts"].items():
+                    if not isinstance(bucket, dict):
+                        continue
+                    pc[str(pk)] = {str(k): int(v) for k, v in bucket.items()
+                                   if isinstance(v, (int, float))}
+            return {"since": float(d.get("since") or 0), "counts": counts,
+                    "project_counts": pc}
     except Exception:
         pass
-    return {"since": 0.0, "counts": {}}
+    return {"since": 0.0, "counts": {}, "project_counts": {}}
 
 
 def read_counts() -> dict:
-    """给 `/u` 与降级逻辑用的只读入口。"""
+    """给 `/u` 与降级逻辑用的只读入口(全局计数,兼容旧调用)。"""
     return _load_read_stats()["counts"]
+
+
+def read_counts_scoped(root=None) -> dict:
+    """返回 (全局计数, 当前项目计数),给 `/u` 区分来源展示。"""
+    d = _load_read_stats()
+    return d["counts"], (d.get("project_counts") or {}).get(project_key(root), {})
 
 
 def read_stats_meta() -> dict:
     """/u 展示用:统计起点、整体是否已"可信"(样本够不够)。"""
     d = _load_read_stats()
     return {"since": d["since"], "counts": d["counts"],
+            "project_counts": d.get("project_counts") or {},
             "trusted": _stats_trusted(d["since"])}
 
 
@@ -457,42 +614,60 @@ def _stats_trusted(since: float) -> bool:
     return (time.time() - since) >= days * 86400
 
 
-def _record_read(name: str, skills_dir: str) -> None:
-    """记一次"真的读了技能全文"。
+def _save_read_stats(d: dict) -> None:
+    p = _stats_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp.%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(d, fh, ensure_ascii=False, sort_keys=True)
+    os.replace(tmp, p)          # 原子替换:半截文件会让下次读到坏 JSON
 
-    **只在读默认技能目录时记**:否则测试/临时目录里的 fixture 会把假名字写进真实统计
-    (实测:py_skill_test 用的 alpha/leak 之类会污染)。统计是给"用户装了哪些、用过哪些"
-    用的,只有默认目录有意义。
 
+def _record_read_scoped(name: str, scope: str, skills_dir: str, root=None) -> None:
+    """按作用域记账。
+
+    **只在读默认作用域目录时记**:临时/夹具目录不污染真实统计。项目作用域记在
+    project_counts[project_key][name] 下,与全局 counts 分开;同名技能不会互相污染。
     绝不抛:记账坏了不该让读技能变慢或失败(与 apilog 同一条铁律)。
     """
     try:
-        default = os.environ.get("SKILLS_DIR_DEFAULT") or os.path.join(
-            os.environ.get("CT_HOME") or os.path.join(os.environ.get("HOME") or "", ".ct"),
-            "skills")
+        if scope == "project":
+            default = project_skills_dir(root)
+        else:
+            default = global_skills_dir()
         if os.path.realpath(skills_dir or "") != os.path.realpath(default):
             return
         d = _load_read_stats()
         if d["since"] <= 0:
             d["since"] = time.time()          # 第一次记账 = 统计起点(不可回溯,故必须记下)
-        d["counts"][name] = d["counts"].get(name, 0) + 1
-        p = _stats_path()
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        tmp = p + ".tmp.%d" % os.getpid()
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(d, fh, ensure_ascii=False, sort_keys=True)
-        os.replace(tmp, p)          # 原子替换:半截文件会让下次读到坏 JSON
+        if scope == "project":
+            pk = project_key(root)
+            bucket = d.setdefault("project_counts", {}).setdefault(pk, {})
+            bucket[name] = bucket.get(name, 0) + 1
+        else:
+            d["counts"][name] = d["counts"].get(name, 0) + 1
+        _save_read_stats(d)
     except Exception:
         pass
 
 
-def read_skill(name: str, skills_dir: str, read_max: str, external: str) -> dict:
-    """读取技能全文(带 name 白名单 + 外置符号链接守卫)。返回 {content, status}。"""
+def _record_read(name: str, skills_dir: str) -> None:
+    """旧单目录调用的兼容入口:只按全局计数记。"""
+    _record_read_scoped(name, "global", skills_dir)
+
+
+def _skill_name_error(name: str):
     if not name:
         return {"content": "错误:技能名(name)不能为空", "status": ""}
     if "/" in name or ".." in name:
         return {"content": "错误:非法技能名: " + name,
                 "status": " ⛔ 非法技能名:" + name}
+    return None
+
+
+def _read_one_skill(name: str, skills_dir: str, read_max: str, external: str,
+                    scope=None, root=None):
+    """在单个技能根下读取。不存在返回 None;存在(含符号链接被拒)返回结果 dict。"""
     path = os.path.join(skills_dir, name, "SKILL.md")
     if str(external) == "1" and (os.path.islink(path)
                                  or os.path.islink(os.path.join(skills_dir, name))):
@@ -500,10 +675,11 @@ def read_skill(name: str, skills_dir: str, read_max: str, external: str) -> dict
                            "(外置技能目录里的链接可指向工作目录之外)" % name,
                 "status": " ⛔ 技能为符号链接,已拒绝:" + name}
     if not os.path.isfile(path):
-        return {"content": "错误:技能不存在: %s。可用技能见系统消息中的可用技能列表,"
-                           "名称以列表中短横线后的名字为准。" % name,
-                "status": " ⛔ 技能不存在:" + name}
-    _record_read(name, skills_dir)
+        return None
+    if scope:
+        _record_read_scoped(name, scope, skills_dir, root)
+    else:
+        _record_read(name, skills_dir)
     with open(path, "rb") as fh:
         text = fh.read().decode("utf-8", "replace")
     try:
@@ -516,6 +692,8 @@ def read_skill(name: str, skills_dir: str, read_max: str, external: str) -> dict
     # 报错看起来像"技能坏了",实际是少了一行路径。
     _where = "技能目录: %s(正文里的相对路径都相对于它,执行脚本请写绝对路径)\n\n" \
              % os.path.join(skills_dir, name)
+    if scope:
+        _where = "作用域: %s\n%s" % (_SCOPE_LABEL.get(scope, scope), _where)
     if len(text) > rmax:
         out = _truncate_by_lines(text, rmax)
         # ⚠ 这里刻意用**字面** `\n`(反斜杠+n),不是换行:复刻 bash 双引号串
@@ -525,7 +703,66 @@ def read_skill(name: str, skills_dir: str, read_max: str, external: str) -> dict
             name, len(text), _where, out)
     else:
         content = "📖 技能 %s(SKILL.md)全文:\\n\\n%s%s" % (name, _where, text.rstrip("\n"))
-    return {"content": content, "status": " 已读取技能 %s" % name}
+    status = " 已读取技能 %s%s" % (name, ("(%s)" % _SCOPE_LABEL.get(scope, scope)) if scope else "")
+    res = {"content": content, "status": status}
+    if scope:
+        res.update({"scope": scope, "root": skills_dir})
+    return res
+
+
+def read_skill(name: str, skills_dir: str, read_max: str, external: str) -> dict:
+    """读取技能全文(单目录兼容入口;带 name 白名单 + 外置符号链接守卫)。"""
+    err = _skill_name_error(name)
+    if err:
+        return err
+    r = _read_one_skill(name, skills_dir, read_max, external)
+    if r is not None:
+        return r
+    return {"content": "错误:技能不存在: %s。可用技能见系统消息中的可用技能列表,"
+                       "名称以列表中技能名(冒号前,忽略 [项目]/[全局] 标记)为准。" % name,
+            "status": " ⛔ 技能不存在:" + name}
+
+
+def read_skill_scoped(name: str, root=None, read_max=None, external=None) -> dict:
+    """按项目→全局优先级读取技能。返回 {content, status, scope?, root?}。
+
+    项目根与全局目录都按当前 WORK_ROOT / CT_HOME 实时解析;切换工作目录后下次
+    调用自动落到新项目,不需要重启进程。
+    """
+    err = _skill_name_error(name)
+    if err:
+        return err
+    if read_max is None:
+        read_max = os.environ.get("SKILL_READ_MAX", "20000")
+    if external is None:
+        external = os.environ.get("SKILLS_DIR_EXTERNAL", "0")
+    roots = skill_scope_dirs(root)
+    for scope, d in roots:
+        r = _read_one_skill(name, d, read_max, external, scope=scope, root=root)
+        if r is not None:
+            return r
+    where = ";".join("%s=%s" % (_SCOPE_LABEL.get(sc, sc), d) for sc, d in roots)
+    return {"content": "错误:技能不存在: %s。可用技能见系统消息中的可用技能列表,"
+                       "名称以列表中技能名(冒号前,忽略 [项目]/[全局] 标记)为准。"
+                       "(已查:%s)" % (name, where),
+            "status": " ⛔ 技能不存在:" + name}
+
+
+def save_user_skill(name: str, desc: str, body: str, scope="global", root=None) -> str:
+    """`/skill` 提炼后的落盘入口:按作用域写 `<root>/<name>/SKILL.md`,返回路径。
+
+    与旧实现一致:同名目录存在时覆盖 SKILL.md(人已在确认弹窗里看过草稿并签字)。
+    目录/作用域解析与安装、注入、read_skill 共用同一套 helper,避免写错位置。
+    """
+    sc = normalize_scope(scope)
+    root_dir = skills_dir_for(sc, root)
+    d = os.path.join(root_dir, name)
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, "SKILL.md")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("---\nname: %s\ndescription: %s\n---\n\n%s\n"
+                 % (name, desc, body))
+    return path
 
 
 def cmd_read(argv) -> int:

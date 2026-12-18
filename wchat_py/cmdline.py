@@ -42,7 +42,7 @@ SLASH_COMMANDS = [
     ("/stg",    "切换厂商(配置里的模型组;等价于点底部「厂商」)", "pick", None),
     ("/stm",    "切换模型/思考(等价于点底部「model」)", "pick", None),
     ("/msgs",   "显示当前消息记录", "run", None),
-    ("/skill",  "从当前对话提炼技能并保存", "run", None),
+    ("/skill",  "从当前对话提炼技能并保存(仓库内默认项目级;可 /skill global|project)", "run", None),
     ("/fs",     "立即保存当前对话历史", "run", None),
     ("/stp",    "切换到 pro 模型", "run", None),
     ("/stf",    "恢复默认(flash 模型,开启思考)", "run", None),
@@ -74,6 +74,8 @@ def classify(line):
         s = "-" + s[1:]
     if s in _EXACT:
         return _EXACT[s], ""
+    if s.startswith("-skill ") or s.startswith("-skill="):
+        return "skill_save", (s.split("=", 1)[1] if "=" in s else s[len("-skill"):]).strip()
     if s == "-mcp":
         return "mcp_on", ""
     if s.startswith("-mcp add") or s.startswith("-mcp remove"):

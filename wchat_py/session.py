@@ -817,15 +817,19 @@ def usage_lines(s):
         _rep = _sk.injection_report()
         _meta = _sk.read_stats_meta()
         if _rep["total"] > 0:
-            _head = "技能: 装了 %d 个 · 清单占 %d/%d tokens" % (
-                _rep["total"], _rep["used"], _rep["budget"])
+            _sc = _rep.get("scopes") or {}
+            _head = "技能: 装了 %d 个(项目 %d / 全局 %d) · 清单占 %d/%d tokens" % (
+                _rep["total"], _sc.get("project", 0), _sc.get("global", 0),
+                _rep["used"], _rep["budget"])
             if _rep["degraded"] or _rep["dropped"]:
                 _head += " · ⚠ 降级 %d / 省略 %d" % (len(_rep["degraded"]), len(_rep["dropped"]))
             out.append(_head)
-            _names = [n for n in _sk.read_counts()]
+            _gcnt, _pcnt = _sk.read_counts_scoped()
+            _names = sorted(set(_gcnt) | set(_pcnt))
             _read_n = len(_names)
-            out.append("  本机读过: %d 个%s"
-                       % (_read_n, ("(%s)" % ", ".join(sorted(_names)[:6])) if _names else ""))
+            _read_desc = ("(%s)" % ", ".join(_names[:6])) if _names else ""
+            out.append("  本机读过: %d 个%s · 全局 %d / 本项目 %d"
+                       % (_read_n, _read_desc, sum(_gcnt.values()), sum(_pcnt.values())))
             if not _meta["trusted"]:
                 _since = _meta.get("since") or 0
                 out.append(

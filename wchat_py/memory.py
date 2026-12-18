@@ -44,7 +44,6 @@ configuration"这一侧)。
 from __future__ import annotations
 
 import datetime
-import hashlib
 import json
 import os
 import re
@@ -198,7 +197,8 @@ def ct_home():
 
 def work_root():
     """工作根。与硬墙/回滚点同一个来源(`WORK_ROOT`),不另立一套。"""
-    return os.path.realpath(os.environ.get("WORK_ROOT") or os.getcwd())
+    from wchat_py import project as _project
+    return _project.work_root()
 
 
 def memory_home():
@@ -207,35 +207,18 @@ def memory_home():
 
 
 def _project_root(root):
-    """项目根:**最近的 git 仓库根**;不在仓库里就用工作根本身。
+    """项目根:最近的 git 仓库根;不在仓库里就用工作根本身。
 
-    为什么要往上找 git 根:否则 `cd 子目录` 开一次会话就"记忆全丢了" —— 而人经常
-    就在子目录里开工。这与 Claude Code 的口径一致("同一仓库的 worktree 与子目录
-    共用一份 auto memory")。找不到 `.git` 就老实用工作根,不猜。
+    具体口径在 `wchat_py.project`(与项目级技能共用一把钥匙,避免两套归属算法漂移)。
     """
-    r = os.path.realpath(root or work_root())
-    cur = r
-    for _ in range(64):
-        if os.path.exists(os.path.join(cur, ".git")):
-            return cur
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            break
-        cur = parent
-    return r
+    from wchat_py import project as _project
+    return _project.project_root(root)
 
 
 def project_key(root=None):
-    """项目键 = `<basename>-<sha1(项目根真实路径)[:8]>`。
-
-    为什么带哈希:两个都叫 `src` 的项目必须分开(按名字分绝对会撞),而路径本身太长
-    不适合当目录名。为什么还留 basename:人在 `~/.ct/memory/` 里一眼能认出是哪个项目。
-    """
-    r = _project_root(root)
-    h = hashlib.sha1(r.encode("utf-8")).hexdigest()[:8]
-    base = os.path.basename(r.rstrip("/")) or "root"
-    base = re.sub(r"[^A-Za-z0-9._-]+", "-", base).strip("-")[:40] or "root"
-    return "%s-%s" % (base, h)
+    """项目键 = `<basename>-<sha1(项目根真实路径)[:8]>`。口径见 `wchat_py.project`。"""
+    from wchat_py import project as _project
+    return _project.project_key(root)
 
 
 def project_dir(root=None):
