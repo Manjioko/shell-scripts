@@ -509,13 +509,15 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 return 0
 
-    class ActivityBlock(Static):
+    class ActivityBlock(Vertical):
         """极简模式的可点击活动折叠块(替代原来只会变字的纯状态 Static)。
 
         - 折叠态只显示原有状态头(跑马灯/倒计时/处理完成);有隐藏内容时行首加 ▸，
           点击头行展开；
         - 展开态按真实到达顺序交错显示「思考摘要 + 工具调用横幅/状态摘要」(不改变 tf=1/2)；
           思考每段只显示首个非空行(超宽截断/后续行丢弃并补 …)；
+        - 展开高度封顶 15 行(头 1 行 + 明细最多 14 行)，超出由明细区原生竖向滚动
+          (滚轮/滚动条均可)，头行固定不动、始终可点收起；
         - 折叠时隐藏明细**不进入 .content**：现有 tests 按子件 .content 断言"极简下
           思考/工具不可见"仍成立；展开后才拼进可见 renderable。
         - 点击仅认头行(展开时 event.y==0)，避免点/选明细区误收起。
@@ -525,12 +527,26 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         """
 
         def __init__(self, header, *args, **kwargs):
+            super().__init__(*args, **kwargs)
             self._header = header if isinstance(header, Text) else Text(str(header or ""))
             self._items = []              # 按真实到达顺序:["thought", 连续文本] / ["log", 原始写入]
             self._expanded = False
             self._has_detail = False
             self._needs_refresh = False
-            super().__init__(self._build_text(), *args, **kwargs)
+            self._detail_scroll = None
+            self._head_widget = Static(self._header_line(), classes="activity-head")
+            self._body_widget = Static("", classes="activity-body")
+
+        def compose(self):
+            yield self._head_widget
+            with VerticalScroll(classes="activity-detail") as _sc:
+                self._detail_scroll = _sc
+                yield self._body_widget
+
+        @property
+        def content(self):
+            """保持旧 ActivityBlock(Static).content 契约：返回当前逻辑全文(不截屏)。"""
+            return self._build_text()
 
         def set_header(self, header):
             self._header = header if isinstance(header, Text) else Text(str(header or ""))
@@ -601,13 +617,15 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
             return first + ("…" if more else "")
 
-        def _build_text(self):
+        def _header_line(self):
             out = Text()
             if self._has_detail:
                 out.append("▾ " if self._expanded else "▸ ", style="dim")
             out.append_text(self._header)
-            if not self._expanded:
-                return out
+            return out
+
+        def _detail_lines(self):
+            out = Text()
             first_detail = True
             for kind, val in self._items:
                 if kind == "thought":
@@ -615,8 +633,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     if not one:
                         continue
                     if not first_detail:
-                        out.append("\n")            # 与上一块之间留空行(tf=1 的 .blk 间距)
-                    out.append("\n▸ ", style="dim")
+                        out.append("\n\n")          # 与上一块之间留空行(tf=1 的 .blk 间距)
+                    out.append("▸ ", style="dim")
                     out.append(one, style="dim")
                     first_detail = False
                 else:
@@ -639,14 +657,26 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                                 ln = _fit_s(ln, max(1, maxw - 1)) + "\033[0m…"
                         except Exception:
                             pass
-                        out.append("\n")
+                        if not (first_detail and out.plain == ""):
+                            out.append("\n")
                         out.append_text(Text.from_ansi(ln))
                     first_detail = False
             return out
 
+        def _build_text(self):
+            out = self._header_line()
+            if self._expanded:
+                detail = self._detail_lines()
+                if detail.plain:
+                    out.append("\n")
+                    out.append_text(detail)
+            return out
+
         def _refresh(self):
             try:
-                self.update(self._build_text())
+                self._head_widget.update(self._header_line())
+                self._body_widget.update(self._detail_lines() if self._expanded else Text())
+                self.set_class(self._expanded, "expanded")
             except Exception:
                 pass
 
@@ -662,9 +692,15 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 event.stop()
             except Exception:
                 pass
-            self._expanded = not self._expanded
+            expanding = not self._expanded
+            self._expanded = expanding
             self._needs_refresh = False
             self._refresh()
+            if expanding and self._detail_scroll is not None:
+                try:
+                    self._detail_scroll.scroll_home(animate=False)
+                except Exception:
+                    pass
 
     # handle_line 是否接受第 5 个参数(poll_pending):据此决定要不要把轮内补充消息的取件器传进去。
     # 保持向后兼容——旧的 4 参 handle_line(tests 里那种)照旧调用,不会 TypeError。
@@ -2111,7 +2147,20 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            用 margin-top 而不是插空 Static:空 Static 会被"无纯空白子件"的闸门判红,
            且会污染消息列表。continuation(工具块的框线/状态行)不加 .blk。 */
         #content .blk { margin-top: 1; }
-        #content .activity { pointer: pointer; }
+        /* -simplest 活动折叠块:展开时高度最高 15 行(头 1 行固定 + 明细最多 14 行),
+           超出在明细区原生竖向滚动(只占 1 列滚动条);折叠时明细 display:none 不占位。 */
+        #content .activity { pointer: pointer; height: auto; max-height: 15;
+                            overflow: hidden; padding: 0; border: none; }
+        #content .activity > .activity-head { height: 1; width: 1fr; padding: 0; pointer: pointer; }
+        #content .activity > .activity-detail { display: none; height: auto; max-height: 14;
+                            overflow-y: auto; overflow-x: hidden; padding: 0; border: none;
+                            scrollbar-size-vertical: 1; scrollbar-color: #444444;
+                            scrollbar-color-hover: #555555; scrollbar-color-active: #666666;
+                            scrollbar-background: transparent;
+                            scrollbar-background-hover: transparent;
+                            scrollbar-background-active: transparent; }
+        #content .activity.expanded > .activity-detail { display: block; }
+        #content .activity .activity-body { height: auto; width: 1fr; padding: 0; }
         #status { height: 0; padding: 0; margin: 0; }
         /* 本会话后台进程栏:默认隐藏不占高度;有 run_in_background 进程时逐行显示,
            行尾 × 可点立即停止。每行已在 set_rows 中按宽度截断,禁止自动折行。 */

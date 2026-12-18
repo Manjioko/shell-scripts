@@ -717,5 +717,84 @@ except Exception as _e:
     traceback.print_exc()
     ck("真实屏幕渲染检查无异常", False, repr(_e))
 
+# ---- E4. 展开高度最高 15 行;超出明细区可滚动(头行固定),折叠不占位 ----
+async def _height_scroll_check():
+    os.environ["WCHAT_TF"] = "0"
+
+    def handle_line(text, emit, stream, reason):
+        sys.stdout.write("\n".join("LONG-%02d" % i for i in range(30)) + "\n")
+        stream("SCROLL-ANSWER")
+
+    app = tui.make_app(handle_line)
+    res = {}
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        inp = app.query_one("#input", TextArea)
+        inp.text = "hi"
+        await pilot.press("enter")
+        await pilot.pause()
+        await asyncio.sleep(0.4)
+        await pilot.pause()
+        blocks = list(app.query(".activity"))
+        res["n"] = len(blocks)
+        if not blocks:
+            return res
+        w = blocks[0]
+        res["collapsed_h"] = w.size.height
+        await pilot.click(w, offset=(0, 0))
+        await pilot.pause()
+        await pilot.pause()
+        w = list(app.query(".activity"))[0]
+        res["expanded_h"] = w.size.height
+        res["head_h"] = w._head_widget.size.height
+        res["detail_h"] = w._detail_scroll.size.height
+        res["detail_virtual_h"] = w._detail_scroll.virtual_size.height
+        res["max_scroll"] = w._detail_scroll.max_scroll_y
+        res["logical_lines"] = len(w.content.plain.splitlines())
+        res["before_svg"] = _svg_plain(app.export_screenshot())
+        # 模拟鼠标滚轮向下(明细区自身处理,不到外层 #content)
+        from textual import events as _ev
+        for _ in range(12):
+            ev = _ev.MouseScrollDown(w._detail_scroll, 10, 6, 0, 1, 0, False, False, False)
+            w._detail_scroll._on_mouse_scroll_down(ev)
+            await pilot.pause()
+        res["scroll_y"] = w._detail_scroll.scroll_y
+        res["after_svg"] = _svg_plain(app.export_screenshot())
+        # 滚到底后头行仍固定可见,再点头行可收起
+        await pilot.click(w, offset=(0, 0))
+        await pilot.pause()
+        await pilot.pause()
+        w = list(app.query(".activity"))[0]
+        res["collapsed2_h"] = w.size.height
+        res["collapsed2_svg"] = _svg_plain(app.export_screenshot())
+    return res
+
+
+try:
+    _hs = asyncio.run(_height_scroll_check())
+    ck("限高:长明细折叠态仍只占 1 行", _hs.get("collapsed_h") == 1, repr(_hs.get("collapsed_h")))
+    ck("限高:展开态总高度封顶 15 行",
+       _hs.get("expanded_h") == 15 and _hs.get("head_h") == 1 and _hs.get("detail_h") == 14,
+       repr((_hs.get("expanded_h"), _hs.get("head_h"), _hs.get("detail_h"))))
+    ck("限高:明细内容超出可视高度(可滚动)",
+       _hs.get("detail_virtual_h", 0) > 14 and _hs.get("max_scroll", 0) > 0
+       and _hs.get("logical_lines", 0) == 31,
+       repr((_hs.get("detail_virtual_h"), _hs.get("max_scroll"), _hs.get("logical_lines"))))
+    ck("限高:初始只显示前 14 行明细,末行尚未露出",
+       "LONG-00" in _hs.get("before_svg", "") and "LONG-13" in _hs.get("before_svg", "")
+       and "LONG-29" not in _hs.get("before_svg", ""),
+       repr(_hs.get("before_svg", "")[-200:]))
+    ck("滚动:滚轮向下后滚到后续内容,头行仍固定可见",
+       _hs.get("scroll_y", 0) > 0 and "LONG-29" in _hs.get("after_svg", "")
+       and "处理完成" in _hs.get("after_svg", ""),
+       repr((_hs.get("scroll_y"), _hs.get("after_svg", "")[:160])))
+    ck("滚动后仍可点头收起,收起只占 1 行且明细不显示",
+       _hs.get("collapsed2_h") == 1 and "LONG-29" not in _hs.get("collapsed2_svg", ""),
+       repr((_hs.get("collapsed2_h"), _hs.get("collapsed2_svg", "")[-160:])))
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("限高/滚动检查无异常", False, repr(_e))
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)
