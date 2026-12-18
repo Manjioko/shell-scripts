@@ -516,8 +516,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
           点击头行展开；
         - 展开态按真实到达顺序交错显示「思考摘要 + 工具调用横幅/状态摘要」(不改变 tf=1/2)；
           思考每段只显示首个非空行(超宽截断/后续行丢弃并补 …)；
-        - 展开高度封顶 15 行(头 1 行 + 明细最多 14 行)，超出由明细区原生竖向滚动
-          (滚轮/滚动条均可)，头行固定不动、始终可点收起；
+        - 展开态是限宽 stream box:宽 100%、上限 96 列,圆角灰框 + 内边距;
+          内容区最高 15 行(头 1 行 + 明细最多 14 行),含上下边框总高 17 行;
+          超出由明细区原生竖向滚动(滚轮/滚动条均可,滚动条紫色与内容区整体区分),
+          头行固定不动、始终可点收起；
+        - 运行中展开时自动跟随到最底部;用户手动上滚后暂停跟随,滚回底部恢复;
+          处理完成后首次展开从顶部看完整记录;
         - 折叠时隐藏明细**不进入 .content**：现有 tests 按子件 .content 断言"极简下
           思考/工具不可见"仍成立；展开后才拼进可见 renderable。
         - 点击仅认头行(展开时 event.y==0)，避免点/选明细区误收起。
@@ -526,6 +530,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
           .content 还发现不了)。所以拼文本方法刻意叫 `_build_text()`。
         """
 
+        # 外框/排版常量必须与 CSS 同步:
+        # 外宽上限 96 列;展开态左右边框 2 + 内边距 2 + 明细滚动条 1 = 5 列装饰。
+        _MAX_COLS = 96
+        _CHROME_COLS = 5
+
         def __init__(self, header, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self._header = header if isinstance(header, Text) else Text(str(header or ""))
@@ -533,6 +542,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._expanded = False
             self._has_detail = False
             self._needs_refresh = False
+            self._live = True             # 创建即当前「正在处理中」块;flip_done 时 mark_done()
             self._detail_scroll = None
             self._head_widget = Static(self._header_line(), classes="activity-head")
             self._body_widget = Static("", classes="activity-body")
@@ -551,6 +561,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def set_header(self, header):
             self._header = header if isinstance(header, Text) else Text(str(header or ""))
             self._refresh()
+
+        def mark_done(self):
+            """处理中 → 处理完成:后续不再自动跟随(展开旧块从顶部看)。"""
+            self._live = False
 
         def add_thought(self, s):
             if not s:
@@ -578,19 +592,45 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 self._needs_refresh = True   # 展开态合并到 _drain 一轮后刷新，避免每个增量都重排
 
         def flush_refresh(self):
-            if self._needs_refresh:
-                self._needs_refresh = False
-                self._refresh()
+            """刷新展开明细。返回是否真的刷新了(供外层决定是否需要贴底滚动)。"""
+            if not self._needs_refresh:
+                return False
+            self._needs_refresh = False
+            follow = self._expanded and self._live and self._at_bottom()
+            self._refresh()
+            if follow:
+                self._scroll_bottom_later()
+            return True
 
-        @staticmethod
-        def _budget(prefix_width=0):
-            """一行可用宽度：参照 render.tool_banner 的 slack=1 约定(滚动条占 1 列)。"""
+        def _at_bottom(self):
+            """明细区当前是否在底部(内容未溢出时也视为在底部)。"""
+            try:
+                d = self._detail_scroll
+                if d is None or d.max_scroll_y <= 0:
+                    return True
+                return int(d.scroll_y) >= int(d.max_scroll_y) - 1
+            except Exception:
+                return True
+
+        def _scroll_bottom_later(self):
+            """等新内容布局算完再滚到底,避免 max_scroll_y 还是旧值。"""
+            try:
+                if self._detail_scroll is not None:
+                    self.call_after_refresh(
+                        lambda: self._detail_scroll.scroll_end(animate=False))
+            except Exception:
+                pass
+
+        @classmethod
+        def _budget(cls, prefix_width=0):
+            """一行可用宽度:内容区宽度与 96 列外宽取小,再扣边框/内边距/滚动条。"""
             try:
                 from wchat_py.render import term_cols as _tc
                 base = int(_tc())
             except Exception:
                 base = 80
-            return max(8, base - int(prefix_width or 0) - 1)
+            base = min(base, cls._MAX_COLS)
+            return max(8, base - cls._CHROME_COLS - int(prefix_width or 0))
 
         @classmethod
         def _thought_summary(cls, text):
@@ -684,8 +724,16 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if not self._has_detail:
                 return
             try:
-                if self._expanded and int(getattr(event, "y", 0) or 0) > 0:
-                    return
+                if self._expanded:
+                    # 只认头行(含外框顶边):点击落在明细滚动区里时不误收起。
+                    # 带边框后事件 y 是相对目标控件的本地 0,必须用 screen_y 与明细区屏幕行比较。
+                    sy = getattr(event, "screen_y", None)
+                    d = self._detail_scroll
+                    if sy is not None and d is not None:
+                        if int(sy) >= int(d.region.y):
+                            return
+                    elif int(getattr(event, "y", 0) or 0) > 0:
+                        return
             except Exception:
                 pass
             try:
@@ -696,11 +744,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._expanded = expanding
             self._needs_refresh = False
             self._refresh()
-            if expanding and self._detail_scroll is not None:
-                try:
-                    self._detail_scroll.scroll_home(animate=False)
-                except Exception:
-                    pass
+            if self._detail_scroll is not None:
+                if expanding and self._live:
+                    self._scroll_bottom_later()
+                else:
+                    try:
+                        self._detail_scroll.scroll_home(animate=False)
+                    except Exception:
+                        pass
 
     # handle_line 是否接受第 5 个参数(poll_pending):据此决定要不要把轮内补充消息的取件器传进去。
     # 保持向后兼容——旧的 4 参 handle_line(tests 里那种)照旧调用,不会 TypeError。
@@ -2147,15 +2198,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            用 margin-top 而不是插空 Static:空 Static 会被"无纯空白子件"的闸门判红,
            且会污染消息列表。continuation(工具块的框线/状态行)不加 .blk。 */
         #content .blk { margin-top: 1; }
-        /* -simplest 活动折叠块:展开时高度最高 15 行(头 1 行固定 + 明细最多 14 行),
-           超出在明细区原生竖向滚动(只占 1 列滚动条);折叠时明细 display:none 不占位。 */
-        #content .activity { pointer: pointer; height: auto; max-height: 15;
-                            overflow: hidden; padding: 0; border: none; }
+        /* -simplest 活动折叠块:折叠态单行无框;展开态是限宽 stream box(外宽 ≤96 列),
+           圆角灰框 + 内边距,内容区最高 15 行(头1+明细14)加上下边框总高 17 行;
+           超出在明细区原生竖向滚动,滚动条用强调紫与内容区灰色整体滚动条区分。 */
+        #content .activity { pointer: pointer; width: 100%; max-width: 96;
+                            height: auto; max-height: 17; overflow: hidden;
+                            padding: 0; border: none; background: transparent; }
+        #content .activity.expanded { border: round #6a6a6a; padding: 0 1; }
         #content .activity > .activity-head { height: 1; width: 1fr; padding: 0; pointer: pointer; }
         #content .activity > .activity-detail { display: none; height: auto; max-height: 14;
                             overflow-y: auto; overflow-x: hidden; padding: 0; border: none;
-                            scrollbar-size-vertical: 1; scrollbar-color: #444444;
-                            scrollbar-color-hover: #555555; scrollbar-color-active: #666666;
+                            scrollbar-size-vertical: 1; scrollbar-color: #bd93f9;
+                            scrollbar-color-hover: #d0b0ff; scrollbar-color-active: #e6c8ff;
                             scrollbar-background: transparent;
                             scrollbar-background-hover: transparent;
                             scrollbar-background-active: transparent; }
@@ -3683,6 +3737,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 return
             try:
                 from wchat_py.simplest import DONE
+                w.mark_done()
                 w.set_header(Text(DONE, style="dim italic"))
             except Exception:
                 pass
@@ -3742,11 +3797,26 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     pass
 
         def _simplest_flush(self):
-            """一轮 drain 结束：把展开态积压的明细统一刷新一次(不每增量重排)。"""
+            """一轮 drain 结束：把展开态积压的明细统一刷新一次(不每增量重排)。
+
+            展开的实时块长高时,若外层内容区原本贴底,也保持贴底(不抢用户上滚)。
+            """
             w = getattr(self, "_simplest_status", None)
-            if w is not None:
+            if w is None:
+                return
+            try:
+                c = self._content()
+                outer_bottom = (c.is_vertical_scroll_end
+                                or int(c.scroll_y) >= int(c.max_scroll_y) - 1)
+            except Exception:
+                outer_bottom = True
+            try:
+                changed = w.flush_refresh()
+            except Exception:
+                changed = False
+            if changed and getattr(w, "_expanded", False) and outer_bottom:
                 try:
-                    w.flush_refresh()
+                    self.call_after_refresh(self._scroll_end)
                 except Exception:
                     pass
 
@@ -3799,10 +3869,30 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             """-simplest:本轮结束,把仍在等待的状态行收成「处理完成」并停动画。"""
             self._simplest_flip_done()
 
+        def _reflow_activity_blocks(self):
+            """宽度变化后同步 term_cols 并重排已展开的活动块(避免按旧宽截断/折行)。"""
+            try:
+                from wchat_py.render import set_term_cols as _stc
+                w = self._content().size.width
+                if w:
+                    _stc(w)
+                for blk in self.query(".activity"):
+                    if getattr(blk, "_expanded", False):
+                        try:
+                            blk._refresh()
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+
         def on_resize(self, event):
-            """终端尺寸变化后按新宽度重算底栏(标签缩写/截断依赖屏宽);挂载前静默跳过。"""
+            """终端尺寸变化后按新宽度重算底栏与已展开活动块;挂载前静默跳过。"""
             try:
                 self.call_after_refresh(self._foot_refresh)
+            except Exception:
+                pass
+            try:
+                self.call_after_refresh(self._reflow_activity_blocks)
             except Exception:
                 pass
 

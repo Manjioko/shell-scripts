@@ -727,7 +727,7 @@ async def _height_scroll_check():
 
     app = tui.make_app(handle_line)
     res = {}
-    async with app.run_test(size=(80, 24)) as pilot:
+    async with app.run_test(size=(160, 30)) as pilot:
         await pilot.pause()
         inp = app.query_one("#input", TextArea)
         inp.text = "hi"
@@ -740,16 +740,19 @@ async def _height_scroll_check():
         if not blocks:
             return res
         w = blocks[0]
-        res["collapsed_h"] = w.size.height
+        res["collapsed_h"] = w.region.height
         await pilot.click(w, offset=(0, 0))
         await pilot.pause()
         await pilot.pause()
         w = list(app.query(".activity"))[0]
-        res["expanded_h"] = w.size.height
+        res["expanded_h"] = w.region.height
+        res["expanded_content_h"] = w.size.height
+        res["expanded_w"] = w.region.width
         res["head_h"] = w._head_widget.size.height
         res["detail_h"] = w._detail_scroll.size.height
         res["detail_virtual_h"] = w._detail_scroll.virtual_size.height
         res["max_scroll"] = w._detail_scroll.max_scroll_y
+        res["scroll_color"] = str(w._detail_scroll.styles.scrollbar_color)
         res["logical_lines"] = len(w.content.plain.splitlines())
         res["before_svg"] = _svg_plain(app.export_screenshot())
         # 模拟鼠标滚轮向下(明细区自身处理,不到外层 #content)
@@ -773,9 +776,15 @@ async def _height_scroll_check():
 try:
     _hs = asyncio.run(_height_scroll_check())
     ck("限高:长明细折叠态仍只占 1 行", _hs.get("collapsed_h") == 1, repr(_hs.get("collapsed_h")))
-    ck("限高:展开态总高度封顶 15 行",
-       _hs.get("expanded_h") == 15 and _hs.get("head_h") == 1 and _hs.get("detail_h") == 14,
-       repr((_hs.get("expanded_h"), _hs.get("head_h"), _hs.get("detail_h"))))
+    ck("限高:展开态含外框总高 17 行(内容 15 + 上下边框 2)",
+       _hs.get("expanded_h") == 17 and _hs.get("expanded_content_h") == 15
+       and _hs.get("head_h") == 1 and _hs.get("detail_h") == 14,
+       repr((_hs.get("expanded_h"), _hs.get("expanded_content_h"),
+             _hs.get("head_h"), _hs.get("detail_h"))))
+    ck("限宽:展开 stream box 外宽上限 96 列(宽屏不铺满内容区)",
+       _hs.get("expanded_w") == 96, repr(_hs.get("expanded_w")))
+    ck("滚动条:明细区用强调紫 #bd93f9(与内容区灰色整体滚动条区分)",
+       "189, 147, 249" in _hs.get("scroll_color", ""), repr(_hs.get("scroll_color")))
     ck("限高:明细内容超出可视高度(可滚动)",
        _hs.get("detail_virtual_h", 0) > 14 and _hs.get("max_scroll", 0) > 0
        and _hs.get("logical_lines", 0) == 31,
@@ -795,6 +804,131 @@ except Exception as _e:
     import traceback
     traceback.print_exc()
     ck("限高/滚动检查无异常", False, repr(_e))
+
+# ---- E5. 运行中展开后实时输出自动跟随到底部;用户上滚暂停,回底恢复 ----
+async def _live_autoscroll_check():
+    os.environ["WCHAT_TF"] = "0"
+    ev_batch1 = threading.Event()
+    ev_batch2 = threading.Event()
+    ev_finish = threading.Event()
+
+    def handle_line(text, emit, stream, reason):
+        sys.stdout.write("\n".join("AUTO-%02d" % i for i in range(25)) + "\n")
+        ev_batch1.wait(3.0)
+        sys.stdout.write("\n".join("AUTO-%02d" % i for i in range(25, 35)) + "\n")
+        ev_batch2.wait(3.0)
+        sys.stdout.write("\n".join("AUTO-%02d" % i for i in range(35, 40)) + "\n")
+        ev_finish.wait(3.0)
+        stream("AUTO-SCROLL-ANSWER")
+
+    app = tui.make_app(handle_line)
+    res = {}
+    async with app.run_test(size=(120, 30)) as pilot:
+        try:
+            await pilot.pause()
+            inp = app.query_one("#input", TextArea)
+            inp.text = "hi"
+            await pilot.press("enter")
+            w = None
+            for _ in range(120):
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                w = getattr(app, "_simplest_status", None)
+                if w is not None and getattr(w, "_has_detail", False):
+                    break
+            res["live_before"] = getattr(w, "_live", None)
+            await pilot.click(w, offset=(0, 0))
+            for _ in range(30):
+                await pilot.pause()
+                if w._expanded and w._detail_scroll.max_scroll_y > 0:
+                    break
+            await pilot.pause()
+            d = w._detail_scroll
+            res["scroll_after_expand"] = d.scroll_y
+            res["max_after_expand"] = d.max_scroll_y
+            res["svg_after_expand"] = _svg_plain(app.export_screenshot())
+            # 用户手动滚到顶部 → 新输出到来时不应被强行拉回底部
+            d.scroll_home(animate=False)
+            await pilot.pause()
+            max0 = d.max_scroll_y
+            res["at_top"] = d.scroll_y == 0
+            ev_batch1.set()
+            for _ in range(120):
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                if d.max_scroll_y > max0:
+                    break
+            await pilot.pause()
+            res["scroll_while_up"] = d.scroll_y
+            res["max_after_batch1"] = d.max_scroll_y
+            # 滚回底部 → 后续输出恢复自动跟随
+            d.scroll_end(animate=False)
+            for _ in range(30):
+                await pilot.pause()
+                if d.scroll_y >= d.max_scroll_y - 1:
+                    break
+            max1 = d.max_scroll_y
+            ev_batch2.set()
+            for _ in range(120):
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                if d.max_scroll_y > max1:
+                    break
+            for _ in range(40):
+                await pilot.pause()
+                if d.scroll_y >= d.max_scroll_y - 1:
+                    break
+            await pilot.pause()
+            res["scroll_follow"] = d.scroll_y
+            res["max_after_batch2"] = d.max_scroll_y
+            res["svg_follow"] = _svg_plain(app.export_screenshot())
+            ev_finish.set()
+            for _ in range(120):
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                if not getattr(app, "_busy", False):
+                    break
+            await pilot.pause()
+            res["live_after_done"] = getattr(w, "_live", None)
+            res["expanded_after_done"] = getattr(w, "_expanded", None)
+            res["scroll_after_done"] = d.scroll_y
+            res["max_after_done"] = d.max_scroll_y
+        finally:
+            ev_batch1.set(); ev_batch2.set(); ev_finish.set()
+    return res
+
+
+try:
+    _au = asyncio.run(_live_autoscroll_check())
+    ck("自动滚底:运行中展开立即滚到最底部(看到最新输出而非开头)",
+       _au.get("live_before") is True
+       and _au.get("max_after_expand", 0) > 0
+       and _au.get("scroll_after_expand") == _au.get("max_after_expand")
+       and "AUTO-24" in _au.get("svg_after_expand", "")
+       and "AUTO-00" not in _au.get("svg_after_expand", ""),
+       repr((_au.get("scroll_after_expand"), _au.get("max_after_expand"),
+             _au.get("svg_after_expand", "")[:220])))
+    ck("自动滚底:用户上滚后新输出不抢滚动位置",
+       _au.get("at_top") is True and _au.get("scroll_while_up") == 0
+       and _au.get("max_after_batch1", 0) > _au.get("max_after_expand", 0),
+       repr((_au.get("scroll_while_up"), _au.get("max_after_batch1"),
+             _au.get("max_after_expand"))))
+    ck("自动滚底:滚回底部后新输出恢复跟随,最新行可见",
+       _au.get("max_after_batch2", 0) > _au.get("max_after_batch1", 0)
+       and _au.get("scroll_follow") == _au.get("max_after_batch2")
+       and "AUTO-39" in _au.get("svg_follow", ""),
+       repr((_au.get("scroll_follow"), _au.get("max_after_batch2"),
+             _au.get("svg_follow", "")[-200:])))
+    ck("自动滚底:处理完成后保持展开且停在底部(不跳回顶部)",
+       _au.get("live_after_done") is False
+       and _au.get("expanded_after_done") is True
+       and _au.get("scroll_after_done") == _au.get("max_after_done"),
+       repr((_au.get("live_after_done"), _au.get("expanded_after_done"),
+             _au.get("scroll_after_done"), _au.get("max_after_done"))))
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("实时自动滚底检查无异常", False, repr(_e))
 
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)
