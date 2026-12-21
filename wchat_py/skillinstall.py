@@ -135,32 +135,17 @@ def resolve_name(raw):
 
 
 def _frontmatter(path):
-    """取 frontmatter 里的 name / description(缩进行并入 description,与 skill.py 同口径)。"""
+    """取 frontmatter 里的 name / description。
+
+    与 `skill._parse_frontmatter` **同源**:安装期预览、描述预算、运行时注入必须
+    用同一套解析(CRLF、YAML 块指示符 `>-`、简单引号标量),否则会出现
+    "预览成功、装上后运行时把技能跳过"的分裂。
+    """
     try:
-        with open(path, "rb") as fh:
-            text = fh.read().decode("utf-8", "replace")
+        from wchat_py import skill as _sk
+        return _sk._parse_frontmatter(path)
     except OSError as e:
         raise SkillError("读不到 %s: %s" % (path, e))
-    name = desc = ""
-    in_front = in_desc = False
-    for line in text.split("\n"):
-        if not in_front:
-            if line.strip() == "---":
-                in_front = True
-            continue
-        if line.strip() == "---":
-            break
-        if line.startswith("name:"):
-            name = line[len("name:"):].strip()
-            in_desc = False
-        elif line.startswith("description:"):
-            desc = line[len("description:"):].strip()
-            in_desc = True
-        elif in_desc and line[:1] in (" ", "\t"):
-            desc += " " + line.strip()
-        else:
-            in_desc = False
-    return name, " ".join(desc.split())
 
 
 # ─────────────────────────────────────────────────────────── 来源解析
@@ -802,6 +787,7 @@ def install_one(info, spec, commit="", force=False, dry_run=False,
             "name": info["name"],
             "name_in_source": info.get("name_raw", ""),
             "name_rewritten": renamed,
+            "excludes": list(info.get("excludes") or ()),
             "files": _tree_hashes(tmp),
         }
         if sc == "project":
@@ -896,8 +882,8 @@ def _menu_choose(cands, root):
         idx[num] = c
         groups[cat].append((num, leaf or label))
     sys.stdout.write(
-        "这个来源里有 %d 个技能。技能会常驻系统提示,启动时默认只注入最新 %s 个"
-        "(SKILL_MAX_INJECT)。装哪些?\n" % (len(idx), os.environ.get("SKILL_MAX_INJECT", "15")))
+        "这个来源里有 %d 个技能。技能会常驻系统提示,启动时最多只注入 %s 个"
+        "(SKILL_MAX_INJECT;项目技能优先)。装哪些?\n" % (len(idx), os.environ.get("SKILL_MAX_INJECT", "15")))
     for cat in order:
         sys.stdout.write("  [%s]\n" % cat)
         for num, leaf in groups[cat]:
@@ -1030,9 +1016,11 @@ def _format_many(valid, failed, spec, commit, scope="global", root=None):
     if len(valid) > mi:
         # 关键诚实点:装进去 ≠ 生效。scan_skills 只注入最新 max_inject 个。
         out.append(
-            "⚠ 你选了 %d 个,但启动时只注入最新 %d 个(SKILL_MAX_INJECT=%d),"
+            "⚠ 你选了 %d 个,但启动时最多只注入 %d 个(SKILL_MAX_INJECT=%d;"
+            "项目技能优先,再按使用统计/最近修改排序),"
             "其余不会出现在可用技能列表,模型也就用不到。\n"
-            "   要全部生效:export SKILL_MAX_INJECT=%d(会增加系统提示体积/成本)"
+            "   要全部生效:增加 SKILL_MAX_INJECT / 精简技能或描述,并留意清单总预算"
+            "(SKILL_LIST_BUDGET_TOKENS);当前 SKILL_MAX_INJECT=%d"
             % (len(valid), mi, mi, len(valid)))
     return "\n".join(out) + "\n"
 
@@ -1310,7 +1298,7 @@ def cmd_add(argv):
                     summary = ", ".join("%s %d 个" % (k, bycat[k]) for k in bycat)
                     raise SkillError(
                         "这个来源里有 %d 个技能(%s),装哪些请明确指定:\n"
-                        "  · --all               全部(注意:启动时默认只注入最新 %s 个)\n"
+                        "  · --all               全部(注意:启动时最多只注入 %s 个,SKILL_MAX_INJECT)\n"
                         "  · --skill 名1,名2      按名选(重名可用 分类/名字 区分)\n"
                         "  · --subdir <分类目录>  只装某一类\n"
                         "  · 直接交互运行(别在脚本里加 --yes)会弹出编号菜单\n"
@@ -1329,8 +1317,9 @@ def cmd_add(argv):
                                      name_override=name_override)
                 sys.stdout.write(plan(spec, info, commit, scope=scope) + "\n")
                 if info["desc_truncated"]:
-                    sys.stdout.write("⚠ description 超出预算:注入时会从尾巴砍,"
-                                     "请把最可能被搜到的词放前 30 个字\n")
+                    sys.stdout.write("⚠ description 超过单条上限 %d 字:注入时会保留头尾、"
+                                     "截掉中间(优先句子边界);请把触发词放在开头或结尾\n"
+                                     % info["desc_budget"])
                 if not yes and not dry:
                     if not _ask("继续安装?"):
                         sys.stdout.write("已取消,未改动任何文件\n")
@@ -1426,6 +1415,10 @@ def cmd_remove(argv):
     os.makedirs(trash, exist_ok=True)
     ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     tgt = os.path.join(trash, "%s-%s" % (n, ts))
+    _n = 1
+    while os.path.lexists(tgt):
+        tgt = os.path.join(trash, "%s-%s-%d" % (n, ts, _n))
+        _n += 1
     os.rename(dest, tgt)
     sys.stdout.write("✅ 已移出: %s -> %s(要恢复就 mv 回去)\n" % (dest, tgt))
     return 0

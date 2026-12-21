@@ -134,16 +134,39 @@ def _resolve_scope(a, action, name=""):
 
 
 def _meta(dest):
-    """读 `.source.json`。返回 dict 或 None(= 随包/手写,**不归模型管**)。"""
+    """读 `.source.json`。返回:
+      · None  —— 文件不存在(= 随包/手写,**不归模型管**);
+      · dict  —— 正常记账;
+      · {"_invalid": True, "_error": ...} —— 文件存在但空/坏/非对象,必须 fail-closed。
+    """
     p = os.path.join(dest, ".source.json")
     if not os.path.isfile(p):
         return None
     try:
         with open(p, encoding="utf-8") as f:
-            m = json.load(f) or {}
-        return m if isinstance(m, dict) else None
-    except (OSError, ValueError):
-        return {}
+            m = json.load(f)
+        if not isinstance(m, dict) or not m:
+            return {"_invalid": True, "_error": "内容为空或不是 JSON 对象"}
+        return m
+    except (OSError, ValueError) as e:
+        return {"_invalid": True, "_error": str(e)}
+
+
+def _meta_invalid(m):
+    return isinstance(m, dict) and bool(m.get("_invalid"))
+
+
+def _meta_update_source(m):
+    """把 meta 里的 source/ref/subdir 还原成 update 可解析的来源串。"""
+    src = str((m or {}).get("source") or "").strip()
+    if not src or "#" in src:
+        return src
+    ref = str((m or {}).get("ref") or "").strip()
+    sub = str((m or {}).get("subdir") or "").strip()
+    if not ref and not sub:
+        return src
+    frag = (ref + ":" + sub) if ref and sub else (ref or (":" + sub))
+    return src + "#" + frag
 
 
 def _sha256(path):
@@ -258,7 +281,8 @@ def _authorized(src, env_name):
     """
     if _source_matches(src, _tokens(env_name)):
         return "allow", "已授权来源"
-    if os.environ.get("AUTO_MODE") in ("full", "sandbox", "read"):
+    _amode = (os.environ.get("AUTO_MODE") or os.environ.get("WCHAT_AUTO_MODE") or "").strip()
+    if _amode in ("full", "sandbox", "read"):
         return "deny", "auto 档未点名该来源"
     return "ask", ""
 
@@ -325,16 +349,18 @@ def _installed_tail(res, action="install", scope="global"):
         out.append("撤销: 用 action=remove(skill 名%s) 或让用户跑 wchat skills remove%s"
                    % (", scope=project" if scope == "project" else "", hint))
     try:
-        mi = int(os.environ.get("SKILL_MAX_INJECT", "15"))
-    except (TypeError, ValueError):
-        mi = 15
-    try:
-        cur = _sk.scan_skills(_home(scope), str(mi), os.environ.get("SKILL_DESC_MAX", "200"),
-                              os.environ.get("SKILLS_DIR_EXTERNAL", "0"))
-        n = sum(1 for ln in cur.split("\n") if ln.startswith("- "))
-        if n >= mi:
-            out.append("⚠ 已装技能数已达注入上限 %d,更早装的技能可能不再出现在可用技能列表。"
-                       % mi)
+        _rep = _sk.injection_report()
+        _om = _rep.get("limit_omitted") or []
+        if _om:
+            out.append("⚠ 已装技能数 %d 超过注入上限 %d(SKILL_MAX_INJECT),"
+                       "以下技能不会出现在可用技能列表: %s"
+                       % (_rep.get("installed_total", 0),
+                          _rep.get("max_inject", 15), ", ".join(_om)))
+        if _rep.get("degraded") or _rep.get("dropped"):
+            out.append("⚠ 技能清单总预算紧张:降级 %d / 未列出 %d"
+                       "(可精简描述或调大 SKILL_LIST_BUDGET_TOKENS)。"
+                       % (len(_rep.get("degraded") or []),
+                          len(_rep.get("dropped") or [])))
     except Exception:
         pass
     return "\n".join(out)
@@ -411,6 +437,9 @@ def _list_scope_section(scope):
         if m is None:
             packed.append(n)
             continue
+        if _meta_invalid(m):
+            packed.append("%s(来源记账损坏,update/remove 已禁用)" % n)
+            continue
         ch, ad, ms = _local_changes(d)
         third.append((n, m.get("source") or "?", m.get("commit") or "",
                       len(ch) + len(ad) + len(ms)))
@@ -467,12 +496,15 @@ def _do_info(name, scope=None):
             name, scope)
     label = _sk._SCOPE_LABEL.get(scope, scope)
     m = _meta(d)
-    if m is None:
-        return ("技能 %s(%s) 是**随包 / 手写的**(没有 .source.json),不归模型管:\n"
+    if m is None or _meta_invalid(m):
+        why = ("是**随包 / 手写的**(没有 .source.json)"
+               if m is None else
+               "的 .source.json 损坏或为空(%s)" % (m.get("_error") or "无法解析"))
+        return ("技能 %s(%s) %s,**不归模型管**:\n"
                 "  来源不可知、也没法判断有没有被本地改过。\n"
                 "  要删/改请让用户自己执行 wchat skills remove %s%s,"
                 "或用文件工具在工作目录里改。"
-                % (name, label, name, " --project" if scope == "project" else ""))
+                % (name, label, why, name, " --project" if scope == "project" else ""))
     ch, ad, ms = _local_changes(d)
     files = m.get("files") or []
     out = ["技能 %s(%s)" % (name, label),
@@ -595,12 +627,19 @@ def _do_update(a):
     if not d:
         return "错误:技能 %r 不存在(scope=%s)。先用 action=list 看已装技能。" % (name, scope)
     m = _meta(d)
-    if m is None:
-        return ("技能 %s 是**随包 / 手写的**(没有 .source.json),没有可更新的来源。\n"
-                "模型不能改它 —— 要改请让用户自己处理。" % name)
+    if m is None or _meta_invalid(m):
+        why = ("是**随包 / 手写的**(没有 .source.json)"
+               if m is None else
+               "的 .source.json 损坏或为空(%s)" % (m.get("_error") or "无法解析"))
+        return ("技能 %s %s,没有可更新的来源。\n"
+                "模型不能改它 —— 要改请让用户自己处理。" % (name, why))
     source = m.get("source") or ""
     if not source:
         return "错误:技能 %s 的 .source.json 里没有来源记录,无法更新。" % name
+    fetch_source = _meta_update_source(m)
+    excludes = m.get("excludes")
+    if not isinstance(excludes, (list, tuple)):
+        excludes = m.get("exclude") or ()
 
     ch, ad, ms = _local_changes(d)
     dirty = ch + ad + ms
@@ -649,9 +688,9 @@ def _do_update(a):
     _confirm = _confirm_and_record if (verdict == "ask" and not need_ask) else None
     # `only_names` 是必须的:多技能来源里只更新**这一个**,不能把同来源的其余技能
     # 一起覆盖(`force=True` 会逐个盖过去)。
-    res = SI.preview_and_install(source, dry_run=False, force=True,
+    res = SI.preview_and_install(fetch_source, dry_run=False, force=True,
                                  confirm=_confirm, only_names=[name],
-                                 excludes=(m.get("exclude") or ()), scope=scope)
+                                 excludes=excludes, scope=scope)
     return _finish_install(res, source, verdict, "update", scope=scope)
 
 
@@ -669,16 +708,18 @@ def _do_remove(a):
     if not d:
         return "错误:技能 %r 不存在(scope=%s)。先用 action=list 看已装技能。" % (name, scope)
     root = _home(scope)
-    if _meta(d) is None:
-        # 安全边界:随包技能(ct-home-layout 等)与用户手写的技能**一律不许模型删**。
-        # 这是本项目丢过 5 个技能文件的那类资产,而它们没有 .source.json 做记账。
-        return ("✗ 拒绝删除 %s:它是**随包 / 手写的**技能(没有 .source.json),"
-                "**不是第三方安装的**,不归模型管。\n"
+    _m_rm = _meta(d)
+    if _m_rm is None or _meta_invalid(_m_rm):
+        # 安全边界:随包技能与用户手写的技能**一律不许模型删**;损坏/空 .source.json
+        # 也不能当成"第三方安装的"(fail-closed),否则手写技能放个坏文件就能被删。
+        why = ("它是**随包 / 手写的**技能(没有 .source.json)" if _m_rm is None
+               else "它的 .source.json 损坏或为空(%s)" % (_m_rm.get("_error") or "无法解析"))
+        return ("✗ 拒绝删除 %s:%s,**不是第三方安装的**,不归模型管。\n"
                 "  这类技能只由用户自己决定去留:请让他执行 wchat skills remove %s%s,"
                 "或自己删 %s。\n"
                 "  原因:随包技能是产品的一部分,手写技能是用户自己的资产;"
-                "两者都没有来源记账可核对,删了也没法重装回来。"
-                % (name, name, " --project" if scope == "project" else "",
+                "两者都没有可信来源记账可核对,删了也没法重装回来。"
+                % (name, why, name, " --project" if scope == "project" else "",
                    os.path.join(root, name)))
 
     sf = _scope_fields(scope)
@@ -706,6 +747,10 @@ def _do_remove(a):
         import datetime as _dt
         ts = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         tgt = os.path.join(trash, "%s-%s" % (name, ts))
+        _n = 1
+        while os.path.lexists(tgt):
+            tgt = os.path.join(trash, "%s-%s-%d" % (name, ts, _n))
+            _n += 1
         os.rename(d, tgt)
     except OSError as e:
         _audit("failed", action="remove", skill=name, **sf)

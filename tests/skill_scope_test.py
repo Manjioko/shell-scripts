@@ -127,8 +127,10 @@ ck("引导语说明 [项目]/[全局] 标记与同名优先级",
 rep2 = skill.injection_report(root=ROOT_A, max_inject="2")
 ck("SKILL_MAX_INJECT 截断时项目技能优先(全局 mtime 更新也挤不掉项目)",
    rep2["total"] == 2 and "project-only" in rep2["text"]
-   and "shared" in rep2["text"] and "global-only" not in rep2["text"]
-   and "已列 2 个" in rep2["text"], rep2["text"][:400])
+   and "shared" in rep2["text"] and "- [全局] global-only" not in rep2["text"]
+   and "已列 2 个" in rep2["text"]
+   and any(x == "global-only" for x in (rep2.get("limit_omitted") or []))
+   and "SKILL_MAX_INJECT" in rep2["text"], rep2["text"][:500])
 # 预算紧张:项目条目先保住描述,全局条目先降级/省略
 rep3 = skill.injection_report(root=ROOT_A, max_inject="15")
 _used_one = rep3["used"]

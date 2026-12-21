@@ -660,6 +660,12 @@ def _system_prompt_text():
                 "⚠ 技能清单超预算(%d/%d tokens):%d 个技能**完全没有列出** —— %s\n"
                 % (_rep["used"], _rep["budget"], len(_rep["dropped"]),
                    ", ".join(_rep["dropped"])))
+        if _rep.get("limit_omitted"):
+            sys.stderr.write(
+                "⚠ 技能数超过 SKILL_MAX_INJECT=%d:%d 个技能**未列出** —— %s\n"
+                "  要全部生效:调大 SKILL_MAX_INJECT 或精简/移除不用的技能\n"
+                % (_rep.get("max_inject") or 0, len(_rep["limit_omitted"]),
+                   ", ".join(_rep["limit_omitted"])))
     except Exception:
         pass
     _mcp = os.environ.get("MCP_MANIFEST", "")

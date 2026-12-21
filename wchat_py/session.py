@@ -816,13 +816,16 @@ def usage_lines(s):
         from wchat_py import skill as _sk
         _rep = _sk.injection_report()
         _meta = _sk.read_stats_meta()
-        if _rep["total"] > 0:
-            _sc = _rep.get("scopes") or {}
+        if _rep.get("installed_total", _rep["total"]) > 0:
+            _sc = _rep.get("installed_scopes") or _rep.get("scopes") or {}
+            _inst = _rep.get("installed_total", _rep["total"])
             _head = "技能: 装了 %d 个(项目 %d / 全局 %d) · 清单占 %d/%d tokens" % (
-                _rep["total"], _sc.get("project", 0), _sc.get("global", 0),
+                _inst, _sc.get("project", 0), _sc.get("global", 0),
                 _rep["used"], _rep["budget"])
             if _rep["degraded"] or _rep["dropped"]:
                 _head += " · ⚠ 降级 %d / 省略 %d" % (len(_rep["degraded"]), len(_rep["dropped"]))
+            if _rep.get("limit_omitted"):
+                _head += " · ⚠ 超上限未列入 %d" % len(_rep["limit_omitted"])
             out.append(_head)
             _gcnt, _pcnt = _sk.read_counts_scoped()
             _names = sorted(set(_gcnt) | set(_pcnt))
@@ -841,6 +844,9 @@ def usage_lines(s):
                 out.append("  被降级(只给名字): %s" % ", ".join(_rep["degraded"]))
             if _rep["dropped"]:
                 out.append("  被省略(完全没列出): %s" % ", ".join(_rep["dropped"]))
+            if _rep.get("limit_omitted"):
+                out.append("  未列入(超过 SKILL_MAX_INJECT=%d): %s"
+                           % (_rep.get("max_inject", 0), ", ".join(_rep["limit_omitted"])))
     except Exception:
         pass
     return out

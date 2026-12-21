@@ -146,7 +146,8 @@ json.dump({"since": time.time() - 30 * 86400, "counts": {"used-a": 9}}, open(_sp
 r = skill.injection_report(SD, "15", "1024", "0")
 ck("D4 统计够旧(>7 天)变可信", r["stats_trusted"] is True)
 # (iii) 可信 + 预算紧 → 读过的那条必须保住描述
-os.environ["SKILL_LIST_BUDGET_TOKENS"] = "260"
+# 预算取完整清单的一半(随固定引导语长度自适应,同时足够放 1 条完整 + 降级其余)。
+os.environ["SKILL_LIST_BUDGET_TOKENS"] = str(r["used"] // 2)
 r = skill.injection_report(SD, "15", "1024", "0")
 ck("D5 预算紧时**读过的技能保住描述**,从没读过的先降",
    "used-a" not in r["degraded"] and len(r["degraded"]) > 0,

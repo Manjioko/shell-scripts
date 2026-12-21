@@ -470,7 +470,7 @@ def _default_meta(action, arg, session=None):
         try:
             _path = _sk.save_user_skill(_name, _desc, _body, scope=scope)
             inp_msg("✅ 已保存%s技能: %s" % (_label, _path))
-        except OSError as _e:
+        except (OSError, ValueError) as _e:
             inp_msg("⚠️ 保存技能失败: %s" % _e)
         return True
     if action == "auto_on":

@@ -355,7 +355,7 @@ def eviction_candidates(limit=3, root=None):
             sc = similarity(a.get("title") or "", b.get("title") or "")
             if sc > best.get(i, (0.0, ""))[0]:
                 best[i] = (sc, b.get("title") or "")
-    reads = _read_counts()
+    reads = _read_counts(root)
     rows = []
     for i, e in enumerate(ents):
         sc, other = best.get(i, (0.0, ""))
@@ -387,26 +387,76 @@ def _read_key(entry) -> str:
     return (entry.get("topic") or entry.get("title") or "").strip()
 
 
-def _read_counts() -> dict:
-    """读"条目被 action=read 过几次"的统计。**没有就返回空**(不假装知道)。
+def _stats_lock_path():
+    return os.path.join(ct_home(), "usage", "memory-reads.lock")
 
-    存在 `usage/memory-reads.json`,格式 {'since': ts, 'counts': {key: n}}。
-    与技能的统计分开:两个域,混在一起会让"清记忆"时误读技能数据。
+
+class _StatsLock:
+    """跨会话串行化 memory-reads.json 的读改写(fcntl 不可用时退化无锁)。"""
+
+    def __enter__(self):
+        self._fh = None
+        try:
+            import fcntl
+            p = _stats_lock_path()
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            self._fh = open(p, "a+")
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        except Exception:
+            self._fh = None
+        return self
+
+    def __exit__(self, *exc):
+        if self._fh is not None:
+            try:
+                import fcntl
+                fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+            try:
+                self._fh.close()
+            except Exception:
+                pass
+        return False
+
+
+def _int_counts(raw):
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for k, v in raw.items():
+        if isinstance(v, (int, float)):
+            out[str(k)] = int(v)
+    return out
+
+
+def _read_counts(root=None) -> dict:
+    """读当前项目"条目被 action=read 过几次"的统计。**没有就返回空**(不假装知道)。
+
+    文件 `usage/memory-reads.json` 新格式:
+      {'since': ts, 'project_counts': {project_key: {key: n}}, 'counts': 旧全局桶}
+    与技能的统计分开;按 project_key 分桶避免两个项目同名 topic 互相污染。
+    旧文件只有 counts 时仍兼容读取(等首次写入时迁移到当前项目桶)。
     """
     p = os.path.join(ct_home(), "usage", "memory-reads.json")
     try:
         with open(p, "r", encoding="utf-8", errors="replace") as fh:
             d = json.load(fh)
-        if isinstance(d, dict) and isinstance(d.get("counts"), dict):
-            return {str(k): int(v) for k, v in d["counts"].items()
-                    if isinstance(v, (int, float))}
+        if not isinstance(d, dict):
+            return {}
+        pc = d.get("project_counts")
+        if isinstance(pc, dict):
+            bucket = pc.get(project_key(root))
+            return _int_counts(bucket) if isinstance(bucket, dict) else {}
+        # 兼容旧格式:只有 counts(当时没有按项目分桶)
+        return _int_counts(d.get("counts"))
     except Exception:
         pass
     return {}
 
 
 def _record_read(entry, root=None):
-    """记一次"读了某条记忆的详情"。只在**默认记忆根**下记(测试 fixture 不污染)。"""
+    """记一次"读了某条记忆的详情"(按 project_key 分桶 + 文件锁)。"""
     try:
         if os.path.realpath(memory_home()) != os.path.realpath(
                 os.environ.get("MEMORY_DIR")
@@ -419,24 +469,37 @@ def _record_read(entry, root=None):
             return
         p = os.path.join(ct_home(), "usage", "memory-reads.json")
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        d = {}
-        try:
-            with open(p, "r", encoding="utf-8", errors="replace") as fh:
-                d = json.load(fh)
-        except Exception:
+        pk = project_key(root)
+        with _StatsLock():
             d = {}
-        if not isinstance(d, dict):
-            d = {}
-        d.setdefault("since", time.time())
-        c = d.get("counts")
-        if not isinstance(c, dict):
-            c = {}
-        c[key] = int(c.get(key, 0)) + 1
-        d["counts"] = c
-        tmp = p + ".tmp.%d" % os.getpid()
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(d, fh, ensure_ascii=False, sort_keys=True)
-        os.replace(tmp, p)
+            try:
+                with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                    d = json.load(fh)
+            except Exception:
+                d = {}
+            if not isinstance(d, dict):
+                d = {}
+            d.setdefault("since", time.time())
+            pc = d.get("project_counts")
+            if not isinstance(pc, dict):
+                # 首次从旧格式升级:把旧全局计数保留到当前项目桶(不丢已有数据)
+                pc = {}
+                legacy = _int_counts(d.get("counts"))
+                if legacy:
+                    pc[pk] = legacy
+                d["project_counts"] = pc
+            bucket = pc.get(pk)
+            if not isinstance(bucket, dict):
+                bucket = {}
+                pc[pk] = bucket
+            bucket[key] = int(bucket.get(key, 0)) + 1
+            # 保留旧 counts 字段(兼容旧读取方);新代码优先读 project_counts
+            if not isinstance(d.get("counts"), dict):
+                d["counts"] = {}
+            tmp = p + ".tmp.%d" % os.getpid()
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(d, fh, ensure_ascii=False, sort_keys=True)
+            os.replace(tmp, p)
     except Exception:
         pass
 
@@ -490,6 +553,9 @@ def _check_index_limits(text, root=None):
     max_lines, max_bytes = _limits()
     lines = [ln for ln in (text or "").split("\n") if ln.strip()]
     data = ("\n".join(lines) + "\n") if lines else ""
+    # 所有索引写入口(append/update/forget/rewrite)都经过这里:统一拒收凭据。
+    # rewrite 是整份手写正文,最容易绕过 _validate_entry,不能漏。
+    _check_secret(data)
     if len(lines) > max_lines:
         raise MemoryError_(
             "索引会变成 %d 行,超过上限 %d 行"
@@ -618,11 +684,8 @@ def _validate_entry(kind, title, body=""):
     return kind, t
 
 
-def _locate_entries(ents, target):
-    """按 topic 名或标题定位已有条目,返回下标列表(不修改)。
-
-    优先显式 topic(归一化,可带 .md),其次精确标题,最后大小写/标点归一后的标题。
-    """
+def _locate_topic_entries(ents, target):
+    """只按**显式 topic** 匹配已有条目(不退化到标题;供 append 的 topic 参数用)。"""
     key = str(target or "").strip()
     if not key:
         return []
@@ -630,12 +693,25 @@ def _locate_entries(ents, target):
     try:
         want_topic = _norm_topic(key_stem)[:-3]
     except MemoryError_:
-        want_topic = ""
-    if want_topic:
-        hits = [i for i, e in enumerate(ents)
-                if e.get("topic") and _norm_topic(e.get("topic"))[:-3] == want_topic]
-        if hits:
-            return hits
+        return []
+    if not want_topic:
+        return []
+    return [i for i, e in enumerate(ents)
+            if e.get("topic") and _norm_topic(e.get("topic"))[:-3] == want_topic]
+
+
+def _locate_entries(ents, target):
+    """按 topic 名或标题定位已有条目,返回下标列表(不修改)。
+
+    优先显式 topic(归一化,可带 .md),其次精确标题,最后大小写/标点归一后的标题。
+    update/forget 接受 topic 或标题;append 的 topic 参数只走 `_locate_topic_entries`。
+    """
+    key = str(target or "").strip()
+    if not key:
+        return []
+    hits = _locate_topic_entries(ents, key)
+    if hits:
+        return hits
     hits = [i for i, e in enumerate(ents) if (e.get("title") or "").strip() == key]
     if hits:
         return hits
@@ -701,6 +777,16 @@ def _commit_update(ents, idxs, new_kind, new_title, body, root=None):
     # 凭据/超长校验要在任何写盘前完成
     final_kind, final_title = _validate_entry(final_kind, final_title, body_text)
     # 注意:body_text 为空时 _validate_entry 已校验标题;旧正文若被保留不需重新拦
+    _final_norm = _norm_title(final_title)
+    if _final_norm:
+        for _i, _e in enumerate(ents):
+            if _i in idsset:
+                continue
+            if _norm_title(_e.get("title") or "") == _final_norm:
+                raise MemoryError_(
+                    "索引里已有同名条目「%s」,不能把这条也改成同一个标题;"
+                    "请先合并/删除另一条,或换一个能区分开的标题"
+                    % (_e.get("title") or ""))
 
     # 找旧详情文件
     if topic_field:
@@ -814,7 +900,9 @@ def _add_entry(kind, title, body="", topic="", root=None):
     body_text = str(body or "").strip()
     kind, t = _validate_entry(kind, title, body_text)
     ents = entries(root)
-    target_idxs = _locate_entries(ents, topic) if topic else []
+    # topic 参数只匹配显式 topic!不能退化按标题匹配:否则新条目给了 topic 撞上
+    # 旧条目的自动 topic/标题时,会被误判成「更新旧条目」并覆盖旧详情。
+    target_idxs = _locate_topic_entries(ents, topic) if topic else []
     _dup_kind, _dup, _score = _find_duplicate_in(ents, t)
     if not target_idxs and topic and _dup_kind in ("exact", "near") and _dup is not None:
         # 兼容旧提示"append 带 topic 视为更新":topic 是新的/没写但标题命中已有条目时,
@@ -858,6 +946,25 @@ def _add_entry(kind, title, body="", topic="", root=None):
                 tname = "%s-%d.md" % (stem, n)
         td = topics_dir(root)
         topic_path = _safe_join(td, tname)
+        # 新条目(explicit topic + body)目标文件已存在 → fail-closed,绝不覆盖:
+        # 它可能是旧条目自动生成的详情(索引行没写 topic),或未索引的孤儿文件。
+        if topic and os.path.exists(topic_path):
+            owners = []
+            try:
+                _tp_real = os.path.realpath(topic_path)
+                for _e in ents:
+                    _ep = _entry_detail_path(_e, root)
+                    if _ep and os.path.realpath(_ep) == _tp_real:
+                        owners.append((_e.get("title") or _e.get("topic") or "?").strip())
+            except Exception:
+                pass
+            raise MemoryError_(
+                "topic=%r 对应的详情文件已存在%s,不能用 append 覆盖它;"
+                "  · 要改这条已有记忆:用 action=update topic=%s …\n"
+                "  · 要新增另一条:换一个不冲突的 topic 名,或省略 topic 让系统自动取名"
+                % (tname[:-3] if tname.endswith(".md") else tname,
+                   ("(属于现有条目: %s)" % "、".join(owners)) if owners else "",
+                   owners[0] if owners else (tname[:-3] if tname.endswith(".md") else tname)))
     elif tname:
         # 给了 topic 但没给 body:只有目标文件已存在(旧条目/手工)才允许写摘要行,
         # 否则会造出指向不存在文件的悬空引用(原兜底保留)。
@@ -966,9 +1073,13 @@ def prune(days=90, apply=False, root=None):
         stem = n[:-3] if n.endswith(".md") else n
         if stem in reachable:
             continue
-        out.append((n, mod.date().isoformat(), True))
+        row = (n, mod.date().isoformat(), True)
         if apply:
-            _move_topic_to_trash(p, root)
+            # 只把实际移动成功的条目计入结果/报告,避免 move 失败却谎报已清理
+            if _move_topic_to_trash(p, root):
+                out.append(row)
+        else:
+            out.append(row)
     return out
 
 

@@ -420,8 +420,17 @@ def cmd_skills(argv):
         sys.stdout.write("%s技能(%s):\n" % (label, d))
         for name, src, dirty in rows:
             tag = "包里带的" if src == "packaged" else "自己写的"
-            if os.path.isfile(os.path.join(d, name, ".source.json")):
-                tag = "装的(第三方)"
+            _mp = os.path.join(d, name, ".source.json")
+            if os.path.isfile(_mp):
+                try:
+                    with open(_mp, encoding="utf-8") as _mf:
+                        _m = json.load(_mf)
+                    if isinstance(_m, dict) and _m:
+                        tag = "装的(第三方)"
+                    else:
+                        tag = "来源记账损坏(无法确认,按手写保护)"
+                except (OSError, ValueError):
+                    tag = "来源记账损坏(无法确认,按手写保护)"
             if dirty:
                 tag += ",已本地修改"
             sys.stdout.write("  %-28s %s\n" % (name, tag))
