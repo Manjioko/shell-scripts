@@ -220,7 +220,7 @@ GATE_NAMES+=('TUI功能')
 GATE_CMDS+=('python3 tests/tui_test.py')
 GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
-GATE_NOTE+=('TUI 交互端到端(headless run_test):续行/流式定稿进内容区/思考折叠/确认弹窗 y·n/InputModal 桥/元命令 -auto=full/粘贴图占位')
+GATE_NOTE+=('TUI 交互端到端(headless run_test):续行/流式定稿进内容区/思考折叠/确认弹窗 y·n/InputModal 桥/元命令 -auto=full/粘贴图占位/内容区贴底跟随(用户上滚不强制拉回、回底恢复)')
 
 # 真终端 resize 冒烟(tmux)。tmux 缺 → SKIP 77。守"转义序列在真终端模拟器里渲染成单框贴底、
 # 不出残影/多框"——这层 run_test 的 region 断言管不到(它只改 app 尺寸,不验真终端重绘)。

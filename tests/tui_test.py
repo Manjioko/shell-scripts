@@ -3092,5 +3092,129 @@ except Exception as _e:
     ck("30 /l 历史删除检查无异常", False, repr(_e))
 
 
+# ---- 31) 内容区贴底跟随:模型输出自动滚底;用户上滚后不被强制拉回;回底恢复 ----
+async def _content_scroll_follow_check():
+    import threading
+    _keys = ("WCHAT_TF", "WCHAT_SIMPLEST", "WCHAT_THINK_FULL")
+    _old = {k: os.environ.get(k) for k in _keys}
+    for k in _keys:
+        os.environ.pop(k, None)
+    os.environ["WCHAT_TF"] = "1"          # 非极简:让输出直接进内容区流式 live 块
+    ev1, ev2, ev3 = threading.Event(), threading.Event(), threading.Event()
+
+    def handle_line(text, emit, stream, reason):
+        stream("\n".join("SCROLL-%02d" % i for i in range(25)))
+        ev1.wait(3.0)
+        stream("\n" + "\n".join("SCROLL-%02d" % i for i in range(25, 35)))
+        ev2.wait(3.0)
+        stream("\n" + "\n".join("SCROLL-%02d" % i for i in range(35, 40)))
+        ev3.wait(3.0)
+
+    app = tui.make_app(handle_line)
+    res = {}
+    try:
+        async with app.run_test(size=(80, 15)) as pilot:
+            await pilot.pause()
+            inp = app.query_one("#input", TextArea)
+            inp.text = "hi"
+            await pilot.press("enter")
+            c = app.query_one("#content", VerticalScroll)
+            for _ in range(120):
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                if c.max_scroll_y > 0 and c.scroll_y >= c.max_scroll_y - 1:
+                    break
+            res["initial_bottom"] = (c.max_scroll_y > 0
+                                     and c.scroll_y >= c.max_scroll_y - 1)
+            res["initial"] = (c.scroll_y, c.max_scroll_y)
+            # 用户手动上滚看旧内容
+            c.scroll_home(animate=False)
+            await pilot.pause()
+            res["at_top"] = (c.scroll_y == 0)
+            # 工具/系统日志挂载也不应把用户拉回底部(直接走 _mount 的贴底判定)
+            from rich.text import Text as _Text
+            app._mount(_Text("TOOL-LOG-SHOULD-NOT-SCROLL"))
+            for _ in range(20):
+                await pilot.pause()
+                await asyncio.sleep(0.02)
+            res["scroll_after_log_up"] = c.scroll_y
+            max0 = c.max_scroll_y
+            # 模型继续输出 → 内容区变长但滚动位置保持
+            ev1.set()
+            for _ in range(120):
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                if c.max_scroll_y > max0:
+                    break
+            await pilot.pause()
+            res["scroll_while_up"] = c.scroll_y
+            res["max_after_batch1"] = c.max_scroll_y
+            # 用户滚回底部 → 后续输出恢复自动跟随
+            c.scroll_end(animate=False)
+            for _ in range(40):
+                await pilot.pause()
+                if c.scroll_y >= c.max_scroll_y - 1:
+                    break
+            max1 = c.max_scroll_y
+            ev2.set()
+            for _ in range(120):
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                if c.max_scroll_y > max1:
+                    break
+            for _ in range(40):
+                await pilot.pause()
+                if c.scroll_y >= c.max_scroll_y - 1:
+                    break
+            await pilot.pause()
+            res["scroll_follow"] = c.scroll_y
+            res["max_after_batch2"] = c.max_scroll_y
+            res["has_new"] = "SCROLL-39" in _content_text(app)
+            ev3.set()
+            for _ in range(120):
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                if not getattr(app, "_busy", False):
+                    break
+            await pilot.pause()
+            res["done_scroll"] = c.scroll_y
+            res["done_max"] = c.max_scroll_y
+    finally:
+        ev1.set(); ev2.set(); ev3.set()
+        for k, v in _old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return res
+
+
+try:
+    _cs = asyncio.run(_content_scroll_follow_check())
+    ck("31 内容区输出:原本贴底时自动滚到最底部",
+       _cs.get("initial_bottom") is True, repr(_cs.get("initial")))
+    ck("31 内容区输出:用户上滚后,工具/系统日志挂载不强制拉回底部",
+       _cs.get("at_top") is True and _cs.get("scroll_after_log_up") == 0,
+       repr(_cs.get("scroll_after_log_up")))
+    ck("31 内容区输出:用户上滚后,模型继续输出也不强制拉回底部",
+       _cs.get("scroll_while_up") == 0
+       and _cs.get("max_after_batch1", 0) > _cs.get("initial", (0, 0))[1],
+       repr((_cs.get("scroll_while_up"), _cs.get("max_after_batch1"),
+             _cs.get("initial"))))
+    ck("31 内容区输出:滚回底部后恢复自动跟随,最新输出进入内容区",
+       _cs.get("max_after_batch2", 0) > _cs.get("max_after_batch1", 0)
+       and _cs.get("scroll_follow") == _cs.get("max_after_batch2")
+       and _cs.get("has_new") is True,
+       repr((_cs.get("scroll_follow"), _cs.get("max_after_batch2"),
+             _cs.get("has_new"))))
+    ck("31 内容区输出:本轮结束仍保持贴底",
+       _cs.get("done_scroll") == _cs.get("done_max"),
+       repr((_cs.get("done_scroll"), _cs.get("done_max"))))
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("31 内容区滚动跟随检查无异常", False, repr(_e))
+
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)

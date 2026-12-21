@@ -3620,16 +3620,38 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             return self.query_one("#content", VerticalScroll)
 
         def _scroll_end(self):
+            """无条件滚到内容区最底部。"""
             try:
                 self._content().scroll_end(animate=False)
             except Exception:
                 pass
 
-        def _mount(self, renderable, classes="", sep=True):
+        def _content_at_bottom(self):
+            """内容区当前是否贴底(无溢出也视为贴底);用于决定新内容是否跟随滚动。"""
+            try:
+                c = self._content()
+                if c.max_scroll_y <= 0:
+                    return True
+                return int(c.scroll_y) >= int(c.max_scroll_y) - 1
+            except Exception:
+                return True
+
+        def _follow_scroll_end(self):
+            """新内容挂载/刷新后,**等布局更新完**再贴底(调用前必须已判定原来在底部)。"""
+            try:
+                self.call_after_refresh(self._scroll_end)
+            except Exception:
+                self._scroll_end()
+
+        def _mount(self, renderable, classes="", sep=True, force_scroll=False, follow=None):
             """挂一个消息 widget 到内容区。
             `sep=True`(默认):这是一个**逻辑块起点** → 若已有内容,加 `.blk`(margin-top:1)空一行。
-            `sep=False`:工具块的续行(框线 `│`/状态 `└─`)→ 不加间距,紧跟上一个块。"""
+            `sep=False`:工具块的续行(框线 `│`/状态 `└─`)→ 不加间距,紧跟上一个块。
+            滚动:默认**仅在原本贴底时**跟随(用户上滚看旧内容时不强制拉回);
+            `force_scroll=True` 用于用户显式动作(发消息/回显);`follow` 可显式指定是否跟随。"""
             try:
+                do_follow = bool(force_scroll) or (
+                    self._content_at_bottom() if follow is None else bool(follow))
                 cls = classes or ""
                 if sep and getattr(self, "_has_blocks", False):
                     cls = (cls + " blk").strip()
@@ -3638,22 +3660,26 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 self._content().mount(w)
                 if sep:
                     self._has_blocks = True
-                self._scroll_end()
+                if do_follow:
+                    self._follow_scroll_end()
             except Exception:
                 pass
 
-        def _mount_markdown(self, md_text, sep=True):
+        def _mount_markdown(self, md_text, sep=True, force_scroll=False, follow=None):
             """把助手正文挂成一个**可选/可复制**的 markdown 块(见 _MarkdownStatic)。
             与 _mount 同样的 `.blk` 块间距规则;正文按控件宽度预渲成带样式 Text→Content,
-            从而带 offset 元数据、可被原生拖拽选中复制。"""
+            从而带 offset 元数据、可被原生拖拽选中复制。滚动规则同 `_mount`。"""
             try:
+                do_follow = bool(force_scroll) or (
+                    self._content_at_bottom() if follow is None else bool(follow))
                 cls = "blk" if (sep and getattr(self, "_has_blocks", False)) else ""
                 self._set_welcome(False)          # 有正文了 → 收起空态欢迎、亮出 #content
                 w = _MarkdownStatic(md_text, classes=cls) if cls else _MarkdownStatic(md_text)
                 self._content().mount(w)
                 if sep:
                     self._has_blocks = True
-                self._scroll_end()
+                if do_follow:
+                    self._follow_scroll_end()
             except Exception:
                 pass
 
@@ -3662,9 +3688,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 cls = "blk" if self._has_blocks else ""
                 self._set_welcome(False)          # 开始流式 → 收起空态欢迎、亮出 #content
                 w = Static("", classes=cls)
+                follow = self._content_at_bottom()
                 try:
                     self._content().mount(w)
-                    self._scroll_end()
+                    if follow:
+                        self._follow_scroll_end()
                 except Exception:
                     pass
                 self._live_widget = w
@@ -3712,11 +3740,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 txt = self._simplest_status_text(0)
                 cls = (cls + " activity").strip()
                 w = ActivityBlock(txt, classes=cls)
+                follow = self._content_at_bottom()
                 self._content().mount(w)
                 self._simplest_status = w
                 self._simplest_phase = 0
                 self._has_blocks = True
-                self._scroll_end()
+                if follow:
+                    self._follow_scroll_end()
                 # 0.4s 一帧 → 点从 1 增到 3 再回到 1(约 1.2s 一轮)+ 颜色随相位流动。
                 self._simplest_timer = self.set_interval(0.4, self._simplest_tick)
             except Exception:
@@ -3804,21 +3834,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             w = getattr(self, "_simplest_status", None)
             if w is None:
                 return
-            try:
-                c = self._content()
-                outer_bottom = (c.is_vertical_scroll_end
-                                or int(c.scroll_y) >= int(c.max_scroll_y) - 1)
-            except Exception:
-                outer_bottom = True
+            outer_bottom = self._content_at_bottom()
             try:
                 changed = w.flush_refresh()
             except Exception:
                 changed = False
             if changed and getattr(w, "_expanded", False) and outer_bottom:
-                try:
-                    self.call_after_refresh(self._scroll_end)
-                except Exception:
-                    pass
+                self._follow_scroll_end()
 
         def _simplest_shell_start(self, total):
             """前台 shell 开始执行:记住起始时刻与限时(秒),到点后由 tick 切换成倒计时。
@@ -3960,7 +3982,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if not text or getattr(self, "_busy", False):
                 return
             self._bg_auto_notify_count = 0
-            self._mount(Text("❯ " + text, style="reverse"))
+            self._mount(Text("❯ " + text, style="reverse"), force_scroll=True)
             self._busy = True
             self._simplest_begin()
             self._run_turn(text)
@@ -4171,6 +4193,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if self._live_widget is None:
                 return
             w, reason, answer = self._live_widget, self._reason, self._answer
+            follow = self._content_at_bottom()   # 移除临时块会改布局,先记下用户是否在底部
             self._live_widget = None
             self._reason = ""
             self._answer = ""
@@ -4179,12 +4202,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
             if reason.strip():
-                self._mount(self._render_reason(reason), classes=self._reason_classes())
+                self._mount(self._render_reason(reason), classes=self._reason_classes(),
+                            follow=follow)
             if answer.strip():
                 try:
-                    self._mount_markdown(answer)
+                    self._mount_markdown(answer, follow=follow)
                 except Exception:
-                    self._mount(Text(answer))
+                    self._mount(Text(answer), follow=follow)
 
         def _bg_notify_enabled(self):
             try:
@@ -4712,12 +4736,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except queue.Empty:
                 pass
             if changed and (self._reason or self._answer):
+                follow = self._content_at_bottom()
                 self._ensure_live()
                 try:
                     self._live_widget.update(self._live_display())
                 except Exception:
                     pass
-                self._scroll_end()
+                if follow:
+                    self._follow_scroll_end()
             if self._simplest_on():
                 self._simplest_flush()
             self._refresh_status()
@@ -4765,13 +4791,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 self._busy = True
                 self._run_meta(action, arg)
                 return
-            self._mount(Text("❯ " + text, style="reverse"))
+            self._mount(Text("❯ " + text, style="reverse"), force_scroll=True)
             if self._busy:
                 # M4:边流式输出边输入 —— 上一轮还在跑时提交不丢弃,进队列;worker 会在下一个
                 # 小轮边界把它(们)作为"补充信息"并入本轮;纯问答则本轮结束后自动作为下一轮发。
                 self._pending.put(text)
                 self._mount(Text("（已加入队列：将在下一小轮或下一轮并入发给模型）", style="dim"),
-                            sep=False)
+                            sep=False, force_scroll=True)
                 return
             self._busy = True
             self._simplest_begin()
