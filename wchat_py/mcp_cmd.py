@@ -108,18 +108,21 @@ def _dump_preserving(path, data, indent_src, trailing_nl=1):
 
 
 def _trailing_newline(path):
-    """原文件末尾有几个换行;文件不存在时按 1(新建文件的常规约定)。"""
+    """原文件末尾有几个换行;文件不存在时按 1(新建文件的常规约定)。
+
+    CRLF 按一个换行计(旧实现把 \\r 和 \\n 各算一次,会把 CRLF 改成更多空行)。
+    """
     try:
         with open(path, "rb") as f:
             raw = f.read()
     except OSError:
         return 1
     n = 0
-    for b in reversed(raw):
-        if b in (0x0A, 0x0D):
+    i = len(raw)
+    while i > 0 and raw[i - 1] in (0x0A, 0x0D):
+        if raw[i - 1] == 0x0A:
             n += 1
-        else:
-            break
+        i -= 1
     return n
 
 
@@ -572,6 +575,9 @@ def _do_add(argv):
 
     path = _config_path()
     pairs = []                       # [(name, entry)] —— 所有形态最后都收敛到这里
+    if o["url"] and o["command"]:
+        _out("⚠ --url 与 --command 只能二选一(一个 server 要么远端要么本地命令)")
+        return 2
 
     # ---------------- 形态 0:JSON(最常见:从 README / 别家程序拷一段过来)----------
     if o["json"]:
@@ -594,9 +600,6 @@ def _do_add(argv):
 
     # ---------------- 形态 1:一行式 ----------------
     elif o["name"] and (o["url"] or o["command"]):
-        if o["kind"] == "http" and o["command"]:
-            _out("⚠ --url 与 --command 只能二选一(一个 server 要么远端要么本地命令)")
-            return 2
         pairs = [(o["name"], build_entry(
             "http" if o["url"] else "stdio",
             url=o["url"], command=o["command"], args=o["args"],

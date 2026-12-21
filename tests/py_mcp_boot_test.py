@@ -329,6 +329,7 @@ mb.list_json = lambda timeout=None: ([
 ], None)
 mb.sock_state = lambda: 2
 os.environ["MCP_LAZY"] = "1"
+os.environ["MCP_GRANT_MODE"] = "off"   # 本节只测不再互斥;首次授权另见 mcp_review_fixes_test
 mcp_boot.install(["wchat"])
 ok, why = mcp_boot.ensure_ready()
 print("READY=", ok)

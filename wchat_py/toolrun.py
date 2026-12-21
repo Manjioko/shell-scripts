@@ -813,6 +813,12 @@ def _run_tool(name, args_json):
         # 默认 dry_run 预览 + auto 拒绝 + 人工确认 + 复用 mcp_cmd 写盘 + 安装台账 + 审计。
         from wchat_py import mcp_manage as _mm
         return _mm.run(a)
+    if name == "mcp_admin":
+        # 运行态诊断/重试/重启:始终注册(静态 tools_spec),MCP 故障时也能用。
+        from wchat_py import mcp_admin as _ma
+        from wchat_py import mcp_boot as _mbc
+        return _mbc._cap_output(_ma.run(str(a.get("action") or "status"), a),
+                                _mbc._result_cap())
     if name == "read_skill":
         from wchat_py import skill as _sk
         # 按项目→全局优先级解析(与 system 中「可用技能列表」的 [项目]/[全局] 标记一致)

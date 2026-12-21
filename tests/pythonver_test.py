@@ -213,7 +213,9 @@ print("=== 5b. 全库编译不得有无效转义(SyntaxWarning) ===")
 # 不写 __pycache__、也不受"已缓存所以不报"的影响。
 _bad = []
 for _root, _dirs, _files in os.walk(REPO):
-    _dirs[:] = [d for d in _dirs if d not in (".git", "__pycache__", "node_modules", ".venv")]
+    # .scratch 是 gitignore 掉的本地草稿目录(不属于发布包),不参与"全库"扫描。
+    _dirs[:] = [d for d in _dirs
+                if d not in (".git", "__pycache__", "node_modules", ".venv", ".scratch")]
     for _fn in _files:
         if not _fn.endswith(".py"):
             continue

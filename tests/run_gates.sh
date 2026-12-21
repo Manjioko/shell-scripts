@@ -303,6 +303,12 @@ GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('项目级/全局技能(docs/skill-scopes.md):与memory共用project_key(最近git根)/分层注入[项目]优先覆盖同名[全局]且统一预算与max_inject/read_skill_scoped项目→全局解析与路径白名单/使用统计按project_key与全局隔离/skill工具与CLI add·remove·list支持scope并审计/ /skill仓库内默认项目级可显式global/旧单目录API兼容')
 
+GATE_NAMES+=('MCP修复')
+GATE_CMDS+=('python3 tests/mcp_review_fixes_test.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('MCP review 修复(docs/mcp-review-fixes.md):本地声明白名单+allowedTools空集/stdout前言JSON解析/mcp_admin始终可见+retry与off→on恢复/daemon归属与账本锁/外部内容围栏/首次授权确认/状态诊断/输出字节帽')
+
 # ⚠ 新闸门一律**追加在末尾**,别插在 主套件 之前:上面两处 `i == 9` 是按索引认主套件的
 #   (LIST_ONLY 与执行循环各一处),插中间会让"跳过慢闸门"的特例指到别的闸门上 ——
 #   这种"索引当身份证"的写法本就脆,但一次改动只治一个病,这里先不顺手重构。

@@ -9,6 +9,7 @@ bash 侧对应 mcp_boot + mcp_tools/mcp_schema/mcp_call。这里只做:
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -53,6 +54,40 @@ def sock_path():
 
 # 兼容:老代码/测试里有直接引用这个常量的地方(旧名保留一个默认值)
 SOCK_PATH = os.path.expanduser("~/.mcporter/daemon/user.sock")
+
+# 上一次 list_json 被排除的 server(诊断用):[{name, reason}]
+LAST_EXCLUDED = []
+
+# server/tool 名白名单:首位不能是 "-"(否则进 argv 会被当成选项),
+# 允许字母数字/下划线/点/横线,长度 ≤64。
+_NAME_OK = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+
+
+def name_ok(name):
+    return bool(name) and bool(_NAME_OK.match(str(name)))
+
+
+def parse_json_output(out):
+    """解析 mcporter stdout:先直接 json.loads,失败时逐行找 JSON 主体。
+
+    mcporter / npx 的 stdout 有时会夹一行非 JSON 前言(告警/版本提示),
+    旧 bash 靠 mcp_client.extract_json 兜住;Python 迁移后不能丢这层保护。
+    返回 (obj, None) 或 (None, 错误原因)。
+    """
+    if not isinstance(out, str):
+        return None, "输出不是文本"
+    try:
+        return json.loads(out), None
+    except Exception:
+        pass
+    try:
+        from wchat_py import mcp_client as _mc
+        body = _mc.extract_json(out)
+        if body is not None:
+            return json.loads(body), None
+    except Exception:
+        pass
+    return None, "不是合法 JSON"
 
 
 def sock_state():
@@ -193,7 +228,7 @@ def catalog_text(snap, usable):
             names = ", ".join(t.get("name", "") for t in (s.get("tools") or []))
             out.append("- %s · 可用 · %d 个工具: %s" % (n, tools_n, names))
         elif s.get("status") == "ok" and tools_n:
-            out.append("- %s · 连上了但**本会话不提供**(被另一个 wchat 会话占用)" % n)
+            out.append("- %s · 连上了但**本会话不提供**(可能被 allowedTools / MCP_ONLY 裁掉)" % n)
         else:
             issue = s.get("issue") or {}
             raw = str(issue.get("rawMessage") or s.get("error") or "?").replace("\n", " ")[:160]
@@ -261,7 +296,8 @@ def child_env():
     """
     env = {}
     for k, v in os.environ.items():
-        if k in _ENV_KEEP or k.startswith(_ENV_PREFIX_KEEP):
+        if (k in _ENV_KEEP or k.startswith(_ENV_PREFIX_KEEP)
+                or k == "WCHAT_MCP_CHROME_PROFILE"):
             env[k] = v
     for k in _manifest_env_names():
         if k in os.environ and k not in env:
@@ -456,6 +492,7 @@ def list_json(timeout=None):
     timeout=None 表示按 _discovery_budget() 自适应;显式传值只影响外框,per-server 仍走预算。
     """
     global LAST_COUNTS
+    LAST_EXCLUDED[:] = []
     if not shutil.which(LAUNCHER):
         return None, "找不到启动器 %s(本次按无 MCP 运行)" % LAUNCHER
     per_ms, outer = _discovery_budget()
@@ -465,20 +502,38 @@ def list_json(timeout=None):
                     timeout=outer)
     if out is None:
         return None, err
-    try:
-        d = json.loads(out)
-    except ValueError:
+    d, _jerr = parse_json_output(out)
+    if not isinstance(d, dict):
         return None, "mcporter list 输出非 JSON: %s" % (err or out[:120])
     LAST_COUNTS = d.get("counts") or {}
-    srv = d.get("servers") or []
     _cm = config_map()
-    for _s in srv:
-        _al = (_cm.get(_s.get("name")) or {}).get("allowedTools")
-        if isinstance(_al, list) and _al:
+    if not isinstance(_cm, dict):
+        _cm = {}
+    # P0-1:只暴露**本地清单显式声明且名字合法**的 server。
+    # mcporter 可能合并其它 AI 工具配置(imports)中的 server,不能让其进入能力面。
+    declared = {str(n) for n in _cm if name_ok(n)}
+    excluded = []
+    srv = []
+    for _s in (d.get("servers") or []):
+        if not isinstance(_s, dict):
+            continue
+        n = str(_s.get("name") or "")
+        if not name_ok(n):
+            excluded.append({"name": n, "reason": "invalid_name"})
+            continue
+        if n not in declared:
+            excluded.append({"name": n, "reason": "not_declared"})
+            continue
+        _al = (_cm.get(n) or {}).get("allowedTools")
+        # list(包括空数组)一旦出现就严格按它过滤;空数组 = 该 server 不暴露任何工具。
+        if isinstance(_al, list):
             _allow = set(str(x) for x in _al)
             _s["tools"] = [t for t in (_s.get("tools") or [])
                            if t.get("name") in _allow]
-    only = [x for x in (os.environ.get("MCP_ONLY", "") or "").replace(",", " ").split() if x]
+        srv.append(_s)
+    LAST_EXCLUDED[:] = excluded
+    only = [x for x in (os.environ.get("MCP_ONLY", "") or "").replace(",", " ").split()
+            if x and name_ok(x)]
     if only:
         srv = [s for s in srv if s.get("name") in only]
     return srv, None
@@ -534,10 +589,15 @@ def tools_text(srv, server):
 
 
 def schema(server, tool, timeout=60):
+    if not name_ok(server) or not name_ok(tool):
+        return "错误:非法 server/tool 名: %r / %r" % (server, tool)
     out, err = _run([LAUNCHER, "-y", PKG, "list", "%s.%s" % (server, tool),
                      "--schema", "--json"], timeout=timeout)
     if out is None:
         return "错误:取 schema 失败: %s" % err
+    obj, _je = parse_json_output(out)
+    if obj is not None:
+        return json.dumps(obj, ensure_ascii=False)
     return out.strip() or (err or "(无 schema 输出)")
 
 
@@ -655,21 +715,28 @@ def _attach_images(server, tool, blocks):
     return refs, paths, notes
 
 
+def _is_error_text(msg):
+    return ("MCP 调用已往返成功(不是网络失败/超时);这是参数或服务端执行错误,"
+            "不要原样重发。请先用 mcp_schema 核对参数后重试。\n服务端原文:\n%s" % msg)
+
+
 def call(server, tool, args, timeout=120):
+    if not name_ok(server) or not name_ok(tool):
+        return "错误:非法 server/tool 名: %r / %r" % (server, tool)
     aj = json.dumps(args or {}, ensure_ascii=False)
     argv = [LAUNCHER, "-y", PKG, "call", "%s.%s" % (server, tool),
             "--args", aj, "--output", "json", "--timeout", str(int(timeout * 1000))]
     out, err = _run(argv, timeout=timeout + 15)
     if out is None:
         return "错误:MCP 调用失败: %s" % err
-    try:
-        d = json.loads(out)
-    except ValueError:
+    d, _je = parse_json_output(out)
+    if not isinstance(d, dict):
         return out.strip() or (err or "(无输出)")
     content = d.get("content") or []
-    texts = [c.get("text", "") for c in content if c.get("type") == "text"]
+    texts = [c.get("text", "") for c in content if isinstance(c, dict)
+             and c.get("type") == "text"]
     res = "\n".join(texts) if texts else json.dumps(d, ensure_ascii=False)
-    blocks = [c for c in content if c.get("type") == "image"]
+    blocks = [c for c in content if isinstance(c, dict) and c.get("type") == "image"]
     if blocks:
         refs, paths, notes = _attach_images(server, tool, blocks)
         if refs:
@@ -677,7 +744,7 @@ def call(server, tool, args, timeout=120):
             _txt = "%s\n(截图已交给主模型:%d 张%s)" % (
                 res, len(refs), (";" + ";".join(notes)) if notes else "")
             if d.get("isError"):
-                return "错误(MCP isError): %s" % _txt
+                return "错误(MCP isError): " + _is_error_text(_txt)
             return "IMGJSON:" + json.dumps(
                 {"refs": refs, "text": _txt}, ensure_ascii=False)
         # 没直通:如实说清"有几张、在哪",别再把它说成已保存又没落盘。
@@ -691,5 +758,5 @@ def call(server, tool, args, timeout=120):
                    "\n".join("  " + p for p in paths) if paths else "  (写盘失败)",
                    ("\n  附注:" + ";".join(notes)) if notes else ""))
     if d.get("isError"):
-        return "错误(MCP isError): %s" % res
+        return "错误(MCP isError): " + _is_error_text(res)
     return res

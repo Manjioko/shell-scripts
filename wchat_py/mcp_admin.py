@@ -63,12 +63,14 @@ def _status_text(probe=False):
     # 要么 mcp_admin 的"启停"是摆设。
     st_env = os.environ.get("MCP_STATE") or ""
     en_env = os.environ.get("MCP_ENABLE") or ""
-    if en_env == "0" or st_env in ("off", "denied"):
+    if st_env == "failed" or boot._ST[0] == "failed":
+        out.append("**状态**: 本会话探测失败 —— 跑 action=doctor 看根因")
+    elif st_env in ("off", "denied") or (en_env == "0" and not os.environ.get("MCP_REQUESTED")):
         out.append("**状态**: 本会话 MCP 已关闭(-mcp=off / -no-mcp / auto 档不予启用)")
     elif st_env in ("ready", "busy", "ok", "degraded"):
         out.append("**状态**: 本会话已连接(惰性模式:用到时才探测)")
-    elif st_env in ("failed",):
-        out.append("**状态**: 本会话探测失败 —— 跑 action=doctor 看根因")
+    elif en_env == "0":
+        out.append("**状态**: 本会话 MCP 已关闭(-mcp=off / -no-mcp / auto 档不予启用)")
     else:
         out.append("**状态**: 惰性待用(工具已登记,首次调用才探测;"
                    "真终端交互下默认开,不需要额外『开启』)")
@@ -81,7 +83,15 @@ def _status_text(probe=False):
     # 没缓存且调用方没要求 probe → 明说"还没探测",并给出下一步。
     snap = None
     if probe:
+        _before = mb.sock_state()
         snap, err = mb.list_json(timeout=None)
+        if not err:
+            try:
+                if boot._adopt_daemon_after_probe(_before):
+                    import atexit
+                    atexit.register(boot._atexit_stop)
+            except Exception:
+                pass
         if err:
             out.append("  ⚠ 探测失败: %s" % err)
             snap = None
@@ -108,7 +118,7 @@ def _status_text(probe=False):
 
     # daemon 侧:**只读文件,不跑 npx**（daemon_pid() 要 4 秒）。
     pid, _ts = boot._read_daemon_owner()
-    sock = mb.SOCK_PATH
+    sock = mb.sock_path()
     out.append("**daemon**: %s"
                % (("标记 pid %d" % pid) if pid else "无归属标记"))
     try:
@@ -147,9 +157,10 @@ def _doctor_text():
         else:
             out.append("   ⚠ **%s 还存在,且内容不同** —— 这就是「两份清单」的来源。" % legacy)
             out.append("     它是旧副本,mcporter 自己(裸跑)会读它,但 wchat 不读。"
-                       "被它误导会得出错误结论。wchat 启动时会自动清理它。")
+                       "被它误导会得出错误结论。wchat 启动时只复制迁移、不会替用户删除它;"
+                       "确认没用后请用户自行移走。")
     else:
-        out.append("   ✓ %s 不存在(已清理,不会再误导)" % legacy)
+        out.append("   ✓ %s 不存在(不会误导)" % legacy)
 
     # ② imports 收口 —— 没收口会把别家程序的 server 混进来
     out.append("2) **imports 是否收口**(不收口会混进别的 AI 工具的 server)")
@@ -196,20 +207,27 @@ def _doctor_text():
 
 
 def _retry_text():
-    """本会话重新探测一次。"""
+    """本会话重新探测一次(成功后恢复 schema / known / 执行层)。"""
     from wchat_py import mcp_boot as boot
 
+    try:
+        boot._ensure_manifest_and_migrate()
+    except Exception:
+        pass
     # 清掉终态,允许重探
     try:
         boot._ST[0] = "idle"
         boot._BOOT_SRV[0] = None
         boot._SNAP[0] = None
         boot._ERR[0] = ""
+        boot._ERR_RAW[0] = ""
+        boot._PROBES[0] = 0
     except Exception:
         pass
     os.environ["MCP_STATE"] = "idle"
     ok, why = boot.ensure_ready()
     if ok:
+        boot._mark_ready()
         names = [s.get("name") for s in (boot._BOOT_SRV[0] or [])]
         return "✅ 重新探测成功,当前可用 server(%d): %s" % (len(names), ", ".join(names))
     return "⚠ 重新探测仍失败: %s" % (why or "原因不详")
@@ -222,7 +240,17 @@ def _restart_text():
 
     pid = boot.daemon_pid()
     opid, _ts = boot._read_daemon_owner()
-    if pid and opid != pid:
+    if opid and not pid:
+        return ("拒绝重启:**拿不到当前 daemon pid**,无法确认它是否本会话拉起的"
+                "(归属标记 pid=%s)。daemon 全机共享,不能冒险停掉别家的进程。\n"
+                "请先 `mcp_admin action=status probe=true` 或让用户执行 "
+                "`wchat mcp status` 确认现状。" % opid)
+    if not opid and pid:
+        return ("拒绝重启:**这个 daemon 没有归属标记**(活着 pid=%s),不是本会话拉起的。\n"
+                "daemon 是全机共享的(socket 只有一个),重启会打断 Claude Desktop 等"
+                "别家程序。请让用户自己在终端里确认后执行 `wchat mcp restart`,"
+                "或重开会话让 wchat 重新认领。" % pid)
+    if opid and opid != pid:
         return ("拒绝重启:**这个 daemon 不是本会话拉起的**(标记 pid=%s,活着 pid=%s)。\n"
                 "daemon 是全机共享的(socket 只有一个),重启会打断 Claude Desktop 等"
                 "别家程序。请让用户自己在终端里确认后执行 `wchat mcp restart`,"
