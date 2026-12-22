@@ -555,6 +555,15 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
         pass
     _tried = -1          # 已经试过压缩的用量值(同一个值不重复试,见下面的注释)
     msgs = messages_list(session.messages_json)
+
+    def _persist():
+        """把当前循环里的完整 msgs 同步回 session(压缩/重试/异常/取消都必须基于它)。"""
+        try:
+            session.messages_json = json.dumps(msgs, ensure_ascii=False)
+            session.msg_count = len(msgs)
+        except Exception:
+            pass
+
     if session.input_images:
         from wchat_py import img as _img
         from wchat_py import cli as _cli
@@ -585,6 +594,7 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
         session.input_images = []
     else:
         msgs.append({"role": "user", "content": content})
+    _persist()
     text = ""
     hit_limit = True
     # 中断回滚点:用户消息已写入(与 master 一致,中断后用户那句保留),本轮之后
@@ -613,9 +623,15 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
                 session.last_prompt_tokens = _cur     # 让 compact 的提示语也看到真值
                 if _cmp.due(_cur, session.token_threshold):
                     _tried = _cur
-                    _cr.compact(session, auto=True)
-                    msgs = messages_list(session.messages_json)
-                    _n_user = len(msgs)
+                    # compact 读的是 session.messages_json:先把当前 msgs(含本轮 user/
+                    # pending/已完成工具轮)同步过去,否则会拿旧历史压缩并丢掉当前轮。
+                    _persist()
+                    _res = _cr.compact(session, auto=True)
+                    _changed = _res[0] if isinstance(_res, (tuple, list)) else bool(_res)
+                    if _changed:
+                        msgs = messages_list(session.messages_json)
+                        _n_user = len(msgs)
+                        _persist()
         except Exception:
             pass
         # M4 每小轮边界注入"用户等待时的补充信息"(仅从第 2 个小轮起;首轮不注入)。
@@ -627,12 +643,14 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
                 _pend = []
             if _pend:
                 msgs.append({"role": "user", "content": PENDING_PREFIX + "\n" + "\n".join(_pend)})
+                _persist()
                 try:
                     from wchat_py.render import dim_after as _diminj
                     sys.stdout.write(" " + _diminj(" ", "（已把你等待时补充的信息并入本轮一起发给模型）") + "\n")
                     sys.stdout.flush()
                 except Exception:
                     pass
+        _persist()
         try:
             text, tcs, err = call_llm(msgs)
         except Aborted as _ab:
@@ -646,58 +664,112 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
             _partial = getattr(_ab, "text", "") or ""
             if _partial.strip():
                 msgs.append({"role": "assistant", "content": _partial})
-            session.messages_json = json.dumps(msgs, ensure_ascii=False)
-            session.msg_count = len(msgs)
+            _persist()
             try:
                 _ab.kept_msgs = len(msgs) - _n_user
             except Exception:
                 pass
             raise
+        except Exception as _le:
+            # 非预期异常(通信/实现 bug)也要保留当前 user/已完成工具轮,不能丢整轮。
+            _err = "API 请求失败(内部异常: %s): %s" % (type(_le).__name__, _le)
+            try:
+                sys.stderr.write(_err + "\n")
+                sys.stderr.flush()
+            except Exception:
+                pass
+            _persist()
+            try:
+                refresh_usage(session)
+            except Exception:
+                pass
+            return _err
         if err:
             # 请求失败自愈(对齐 master retry_after_compact):判定是上下文越界就
             # 压缩后重发一次。没有它,越界 = 直接失败,用户手动重发又付一次全量输入。
             try:
                 from wchat_py import cli as _cli
+                _persist()           # compact 必须看到当前 user/pending/tool 轮
                 if _cli._retry_after_compact(session, msgs, err):
                     msgs = messages_list(session.messages_json)
                     _n_user = len(msgs)
+                    _persist()
                     continue
             except Exception:
                 pass
-            session.messages_json = json.dumps(msgs, ensure_ascii=False)
-            session.msg_count = len(msgs)
+            _persist()
+            try:
+                refresh_usage(session)
+            except Exception:
+                pass
             return err
         if tcs:
+            # 畸形 tool_call 统一处理:缺 id 合成稳定 id;空 name 写成占位名,
+            # 执行侧不调工具但补配对的 error tool 结果(保证 assistant/tool 始终成对)。
+            from wchat_py import looputil as _lu
             msgs.append({"role": "assistant", "content": text or None,
-                         "tool_calls": [{"id": tc.get("id") or ("call_%d" % i), "type": "function",
-                                         "function": {"name": tc.get("name") or "",
-                                                      "arguments": tc.get("arguments") or "{}"}}
-                                        for i, tc in enumerate(tcs)]})
+                         "tool_calls": _lu.wire_tool_calls(tcs)})
+            _persist()
+            _cancelled_mid = False
             for i, tc in enumerate(tcs):
                 try:
                     session.tool_round = int(session.tool_round or 0) + 1
                 except (TypeError, ValueError):
                     session.tool_round = 1
-                out = run_tool(tc.get("name") or "", tc.get("arguments") or "{}")
-                from wchat_py.imgstate import imgjson_parts as _ijp, with_markers as _iwm
-                _img = _ijp(out)
-                if _img:
-                    _txt, _refs = _img
-                    msgs.append({"role": "tool", "content": _iwm(_txt, _refs),
-                                 "tool_call_id": tc.get("id") or ("call_%d" % i)})
-                    continue
-                msgs.append({"role": "tool", "content": out,
-                             "tool_call_id": tc.get("id") or ("call_%d" % i)})
+                _nm_raw = tc.get("name") or ""
+                _cid = str(tc.get("id") or "").strip() or ("call_%d" % i)
+                _is_cancel = False
+                try:
+                    from wchat_py import cancel as _cancel_mod
+                    _is_cancel = bool(_cancel_mod.cancelled())
+                except Exception:
+                    _is_cancel = False
+                if _is_cancel:
+                    _cancelled_mid = True
+                    out = ("错误:用户已中断本轮,本次工具调用未执行。"
+                           "已保留当前上下文;后续可直接补充或重试。")
+                elif not _nm_raw.strip():
+                    out = ("错误:这条工具调用缺少工具名(name=%r, id=%r),无法执行。"
+                           "请重新发起这次调用并带上完整的工具名与 id。"
+                           % (_nm_raw, _cid))
+                else:
+                    try:
+                        out = run_tool(_nm_raw.strip(), tc.get("arguments") or "{}")
+                    except Exception as _te:
+                        out = ("错误:工具 %s 执行内部异常(%s): %s。"
+                               "本次异常已作为工具结果回传;请根据错误调整或换方案。"
+                               % (_nm_raw.strip(), type(_te).__name__, _te))
+                msgs.append({"role": "tool", "content": _lu.tool_result_content(out),
+                             "tool_call_id": _cid})
+                _persist()
+            if not _cancelled_mid:
+                try:
+                    from wchat_py import cancel as _cancel_mod
+                    _cancelled_mid = bool(_cancel_mod.cancelled())
+                except Exception:
+                    pass
+            if _cancelled_mid:
+                _ab = Aborted()
+                try:
+                    _ab.kept_msgs = len(msgs) - _n_user
+                except Exception:
+                    pass
+                _persist()
+                raise _ab
             continue
         hit_limit = False
         msgs.append({"role": "assistant", "content": text or ""})
+        _persist()
         break
     if hit_limit:
         from wchat_py.render import dim_after as _dim2
         print(" " + _dim2(" ", "⏱ 已达工具轮次上限 %d(MAX_TOOL_ROUNDS),本轮结束;可再发\"继续\"接着跑"
                           % max_rounds))
-    session.messages_json = json.dumps(msgs, ensure_ascii=False)
-    session.msg_count = len(msgs)
+    _persist()
+    try:
+        refresh_usage(session)
+    except Exception:
+        pass
     return text
 
 

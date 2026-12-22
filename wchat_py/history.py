@@ -68,23 +68,79 @@ def pack(messages_json: str, model: str, thinking: str,
 
 
 def drop_orphan_tools(messages_json: str):
-    """剔除孤儿 tool 消息(前一条 assistant 不含其 tool_call_id 的,一律丢)。"""
+    """清理工具消息配对,保证聊天历史可用于下一轮请求。
+
+    旧实现只允许"紧挨着 assistant 的第一条 tool",于是一个 assistant 并行发起
+    多个 tool_call(常见)时,第 2 个 tool 结果会被当孤儿删掉,反而留下不完整的
+    tool_calls 让网关 400。这里按 assistant 声明的 call id 集合消费其后连续的
+    tool 消息:
+      · 所有匹配 id 的 tool 结果都保留(按 tool_calls 顺序);
+      · 未被匹配的 tool 消息丢弃;
+      · 某个 tool_call 没有结果时把它从 assistant.tool_calls 中移除(全部缺失时
+        若 assistant 有正文则降级为普通 assistant,否则整条丢弃)。
+    """
     try:
         msgs = json.loads(messages_json)
     except Exception:
         msgs = []
+    if not isinstance(msgs, list):
+        return []
     out = []
-    for m in msgs:
-        if m.get("role") == "tool":
-            ok = False
-            if out and out[-1].get("role") == "assistant":
-                tcs = out[-1].get("tool_calls") or []
-                ok = any(tc.get("id") == m.get("tool_call_id") for tc in tcs)
-            if ok:
-                out.append(m)
-            # else: 丢掉(孤儿)
-        else:
+    i = 0
+    n = len(msgs)
+    while i < n:
+        m = msgs[i]
+        if not isinstance(m, dict):
             out.append(m)
+            i += 1
+            continue
+        role = m.get("role")
+        if role == "assistant":
+            tcs = m.get("tool_calls")
+            if isinstance(tcs, list):
+                if not tcs:
+                    m2 = dict(m)
+                    m2.pop("tool_calls", None)
+                    out.append(m2)
+                    i += 1
+                    continue
+                call_ids = []
+                call_tcs = []
+                for tc in tcs:
+                    if not isinstance(tc, dict):
+                        continue
+                    tid = tc.get("id")
+                    if isinstance(tid, str) and tid:
+                        call_ids.append(tid)
+                        call_tcs.append(tc)
+                j = i + 1
+                got = {}
+                while j < n and isinstance(msgs[j], dict) and msgs[j].get("role") == "tool":
+                    tid = msgs[j].get("tool_call_id")
+                    if tid in call_ids and tid not in got:
+                        got[tid] = msgs[j]
+                    j += 1
+                kept = [tc for tc in call_tcs if tc.get("id") in got]
+                if kept:
+                    m2 = dict(m)
+                    m2["tool_calls"] = kept
+                    out.append(m2)
+                    for tc in kept:
+                        out.append(got[tc.get("id")])
+                else:
+                    c = m.get("content")
+                    if c not in (None, ""):
+                        m2 = dict(m)
+                        m2.pop("tool_calls", None)
+                        out.append(m2)
+                i = j
+                continue
+        if role == "tool":
+            # 没有紧邻在带 tool_calls 的 assistant 之后的 tool = 孤儿,丢弃
+            i += 1
+            continue
+        out.append(m)
+        i += 1
     return out
 
 

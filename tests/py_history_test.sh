@@ -38,10 +38,17 @@ printf '%s' '[{"role":"user","content":"a"}]' > "$W/hd4"
 dot() { pyrun drop_orphan_tools; }
 ck "drop_orphan:孤儿剔除"       "$(dot < "$W/hd1" | jq 'length')" "1"
 ck "drop_orphan:配对保留"       "$(dot < "$W/hd2" | jq 'length')" "2"
-ck "drop_orphan:不匹配剔除"     "$(dot < "$W/hd3" | jq 'length')" "1"
+ck "drop_orphan:不匹配时 assistant/孤儿一并剔除(不留下残缺 tool_calls)" \
+   "$(dot < "$W/hd3" | jq 'length')" "0"
 ck "drop_orphan:无 tool 原样"   "$(dot < "$W/hd4" | jq -c .)" "$(jq -c . "$W/hd4")"
 ck "drop_orphan:空数组"         "$(printf '[]' | dot | jq 'length')" "0"
 ck "drop_orphan:非 tool 全留"   "$(printf '%s' '[{"role":"tool","content":"r","tool_call_id":"t1"},{"role":"user","content":"z"}]' | dot | jq -c '[.[].role]')" '["user"]'
+# 同一个 assistant 并行多个 tool_calls:所有配对的 tool 结果都必须保留
+printf '%s' '[{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"f","arguments":"{}"}},{"id":"b","type":"function","function":{"name":"g","arguments":"{}"}}]},{"role":"tool","content":"ra","tool_call_id":"a"},{"role":"tool","content":"rb","tool_call_id":"b"}]' > "$W/hd5"
+ck "drop_orphan:多 tool_calls 的结果全部保留" \
+   "$(dot < "$W/hd5" | jq -c '[.[].role]')" '["assistant","tool","tool"]'
+ck "drop_orphan:多 tool_calls 的 id 配对完整" \
+   "$(dot < "$W/hd5" | jq -c '[.[]|select(.role=="tool")|.tool_call_id]')" '["a","b"]'
 
 # ---------- 结构锁:函数体内无 bash jq 回退,且有降级明示 ----------
 echo "--- 结构锁 ---"

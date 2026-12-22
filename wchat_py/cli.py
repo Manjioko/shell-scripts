@@ -118,7 +118,7 @@ def run_single_turn(content, model=""):
     return 0 if rc == 0 else 1
 
 
-def _consume_stream(p, on_text, on_reason):
+def _consume_stream(p, on_text, on_reason, meta=None):
     """读 llm 子进程的 JSON-lines 事件流,返回 (text, tcs, err)。
 
     抽成独立函数只为一件事:让 Ctrl+C 的 try/finally 包住整个读循环而不把循环体
@@ -182,6 +182,9 @@ def _consume_stream(p, on_text, on_reason):
                 os.environ["WCHAT_LAST_USAGE_SEEN"] = "1"
             except (TypeError, ValueError):
                 pass
+        elif t == "done":
+            if meta is not None:
+                meta["finish_reason"] = ev.get("v")
         elif t == "error":
             err = ev.get("v")
     return "".join(text), tcs, err
@@ -237,10 +240,23 @@ def _call_llm(msgs, model, on_text=None, on_reason=None):
     except OSError as _e:
         # 解释器路径失效时不要抛栈:回一句能据此行动的话。
         # (真实故障:brew 升级删了旧 Cellar,而本进程 sys.executable 还指着它)
+        if _ref_tmp:
+            try: os.unlink(_ref_tmp)
+            except OSError: pass
         return "", None, ("无法启动模型子进程(%s): %s\n"
                           "多半是 wchat 被升级而当前进程仍指向旧目录,"
                           "跑一次 `brew reinstall wchat` 后重开。" % (_runtime, _e))
-    p.stdin.write(_json.dumps(req, ensure_ascii=False)); p.stdin.close()
+    try:
+        p.stdin.write(_json.dumps(req, ensure_ascii=False)); p.stdin.close()
+    except Exception as _we:
+        try: p.kill()
+        except Exception: pass
+        try: p.wait()
+        except Exception: pass
+        if _ref_tmp:
+            try: os.unlink(_ref_tmp)
+            except OSError: pass
+        return "", None, "无法向模型子进程发送请求(%s): %s" % (type(_we).__name__, _we)
 
     # Ctrl+C 打断流式输出(与 master handle_ctrl_c 同一套语义):
     # 把 SIGINT 换成本处理器 → 只置标志 + kill 掉读流的子进程,让读循环立刻 EOF;
@@ -272,8 +288,10 @@ def _call_llm(msgs, model, on_text=None, on_reason=None):
         _LLM_ABORT = True
 
     _spawn_cancel_watcher(p, _set_abort)
+    _rc = None
+    _meta = {}
     try:
-        text, tcs, err = _consume_stream(p, on_text, on_reason)
+        text, tcs, err = _consume_stream(p, on_text, on_reason, meta=_meta)
     finally:
         if _old_int is not None:
             try:
@@ -282,9 +300,13 @@ def _call_llm(msgs, model, on_text=None, on_reason=None):
             except (ValueError, OSError, TypeError):
                 pass
         try:
-            p.wait()
+            _rc = p.wait()
         except Exception:
-            pass
+            _rc = None
+        if not _LLM_ABORT and err is None and _rc not in (None, 0):
+            err = ("模型子进程异常退出(rc=%s),本次没有得到有效回复"
+                   "(常见原因:缺依赖/被信号终止/解释器路径损坏)。"
+                   "请重试一次;仍失败请重开 wchat 或 brew reinstall wchat。" % _rc)
         # 记账:流式主对话。**必须放在 finally 里** —— 被 Ctrl+C 打断的请求也**已经**
         # 产生了输入侧的 token 消耗(服务端按收到的内容计费),不记就等于漏账。
         # 这里每被调用一次就记一笔:agent 工具循环里一次用户请求会触发 N 次,
@@ -311,6 +333,14 @@ def _call_llm(msgs, model, on_text=None, on_reason=None):
         # 半截/未执行的 tool_calls 落库会造成孤儿,下一轮请求被网关 400。
         from wchat_py.session import Aborted
         raise Aborted(text=text or "", tool_calls=tcs or [])
+    from wchat_py import looputil as _lu
+    _warn = _lu.finish_warning(_meta.get("finish_reason"))
+    if err is None and _warn:
+        try:
+            sys.stderr.write(_warn + "\n"); sys.stderr.flush()
+        except Exception:
+            pass
+        text = (text + "\n\n" + _warn) if text else _warn
     for _s in tcs:
         _s.pop("_i", None)
     return "".join(text), tcs, err
@@ -611,10 +641,16 @@ def _retry_after_compact(session, msgs, err):
         kind = _cmp.overflow_kind(err, _est, gate)
         if kind == "none":
             return False
+        try:
+            _res = _cr.compact(session, auto=True)
+        except Exception:
+            return False
+        _changed = _res[0] if isinstance(_res, (tuple, list)) else bool(_res)
         session._retry_done = True
+        if not _changed:
+            return False
         sys.stdout.write("\033[2m📦 上下文越界(%s),压缩历史后重发一次…\033[0m\n" % kind)
         sys.stdout.flush()
-        _cr.compact(session, auto=True)
         return True
     except Exception:
         return False
@@ -738,6 +774,12 @@ def run_turn(content, model="", max_rounds=None):
             sys.stdout.write(box.close()); sys.stdout.flush()
             sys.stdout.write("\n\033[2m⏹ 已中断,本轮输出已丢弃\033[0m\n"); sys.stdout.flush()
             return 130
+        except Exception as _le:
+            try: sys.stdout.write(box.close()); sys.stdout.flush()
+            except Exception: pass
+            sys.stderr.write("API 请求失败(内部异常: %s): %s\n" % (type(_le).__name__, _le))
+            sys.stderr.flush()
+            return 1
         if os.environ.get("WCHAT_TRACE") == "1":
             sys.stderr.write("TRACE round tcs=%d names=%r err=%r\n"
                              % (len(tcs), [t.get("name") for t in tcs], err)); sys.stderr.flush()
@@ -758,6 +800,12 @@ def run_turn(content, model="", max_rounds=None):
                 if _retry_after_compact(_ss, msgs, err):
                     _retry_state["done"] = True
                     msgs = _json.loads(_ss.messages_json)
+                    try:
+                        sys.stdout.write(box.close()); sys.stdout.flush()
+                    except Exception:
+                        pass
+                    reason.clear()
+                    last_text = ""
                     continue
             sys.stdout.write(box.close()); sys.stdout.flush()
             sys.stderr.write("API 请求失败: %s\n" % err); return 1
@@ -780,15 +828,14 @@ def run_turn(content, model="", max_rounds=None):
             sys.stdout.flush()
             last_text = ""
         # assistant 的 tool_calls 消息(正文也带上, 否则调用前的正文会丢)
+        from wchat_py import looputil as _lu
         msgs.append({"role": "assistant", "content": text or None,
-                     "tool_calls": [{"id": tc.get("id") or ("call_%d" % i), "type": "function",
-                                     "function": {"name": tc.get("name") or "",
-                                                  "arguments": tc.get("arguments") or "{}"}}
-                                    for i, tc in enumerate(tcs)]})
+                     "tool_calls": _lu.wire_tool_calls(tcs)})
         # 每个调用都必须有配对的 tool 结果, 否则下一轮 400(孤儿 tool_calls)
-        for tc in tcs:
+        for _i, tc in enumerate(tcs):
             _tcn = tc.get("name") or ""
             _tci = tc.get("id") or ""
+            _tcid = _tci.strip() or ("call_%d" % _i)
             # master: `[[ -z "$fn_name" || -z "$fn_id" ]] && continue`
             # (legacy_wchat.sh:7297)。**空的工具名不该被执行** —— Python 版原来会
             # 拿空名去查表,得到"工具  尚未迁移"这种既不是成功也不是真错误的回传。
@@ -796,35 +843,28 @@ def run_turn(content, model="", max_rounds=None):
             # 所以不能简单跳过:必须**补一条说明性的 tool 结果**把配对补上,
             # 同时明确告诉模型"这条调用没有名字,请重新发起"。
             if not _tcn.strip() or not _tci.strip():
-                _bad = ("错误:这条工具调用缺少 %s(name=%r, id=%r),无法执行。"
-                        "请重新发起这次调用并带上完整的工具名与 id。"
-                        % ("工具名" if not _tcn.strip() else "调用 id", _tcn, _tci))
-                sys.stdout.write("\033[2m⚠ 跳过一条无名工具调用(name=%r id=%r)\033[0m\n"
-                                 % (_tcn, _tci))
-                if _tci.strip():
-                    msgs.append({"role": "tool", "content": _bad, "tool_call_id": _tci})
-                else:
-                    # 连 id 都没有:无法构造合法的 tool 结果,只能整轮放弃,
-                    # 否则下一轮必 400(孤儿 tool_calls 没有配对)。
-                    sys.stdout.flush()
-                    return ("", None,
-                            "模型返回了缺少工具名与调用 id 的调用,无法继续"
-                            "(参数分片可能被网关拆坏了)。请重试一次。")
-                continue
+                if not _tcn.strip():
+                    _bad = ("错误:这条工具调用缺少工具名(name=%r, id=%r),无法执行。"
+                            "请重新发起这次调用并带上完整的工具名与 id。"
+                            % (_tcn, _tci))
+                    sys.stdout.write("\033[2m⚠ 跳过一条无名工具调用(name=%r id=%r)\033[0m\n"
+                                     % (_tcn, _tci))
+                    msgs.append({"role": "tool", "content": _bad, "tool_call_id": _tcid})
+                    continue
+                # 只有 id 缺失但有工具名:与 orchestrate 一致,补稳定 id 继续执行
+                _tci = _tcid
             # 同上:横幅后不留空行,空行放在整个工具块之后。
             sys.stdout.write(_banner_text(_tcn, tc.get("arguments") or ""))
             sys.stdout.flush()
-            out = _run_tool(tc.get("name") or "", tc.get("arguments") or "{}")
+            try:
+                out = _run_tool(_tcn.strip(), tc.get("arguments") or "{}")
+            except Exception as _te:
+                out = ("错误:工具 %s 执行内部异常(%s): %s。"
+                       "本次异常已作为工具结果回传;请根据错误调整或换方案。"
+                       % (_tcn.strip(), type(_te).__name__, _te))
             sys.stdout.write("\n"); sys.stdout.flush()
-            from wchat_py.imgstate import imgjson_parts as _ijp, with_markers as _iwm
-            _img = _ijp(out)
-            if _img:
-                _txt, _refs = _img
-                msgs.append({"role": "tool", "content": _iwm(_txt, _refs),
-                             "tool_call_id": tc.get("id") or ("call_%d" % tcs.index(tc))})
-                continue
-            msgs.append({"role": "tool", "content": out,
-                         "tool_call_id": tc.get("id") or ("call_%d" % tcs.index(tc))})
+            msgs.append({"role": "tool", "content": _lu.tool_result_content(out),
+                         "tool_call_id": _tcid})
     sys.stdout.write(box.close()); sys.stdout.flush()
     if reason:
         sys.stdout.write(render_reason("".join(reason)))

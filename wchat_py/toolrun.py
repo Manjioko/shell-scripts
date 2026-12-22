@@ -849,6 +849,23 @@ def _run_tool(name, args_json):
             return _webs.fetch_error("000", _url)
         # 纯 Python 渲染(替代 w3m):不再要求用户安装外部浏览器/渲染器
         _txt = _webs.html_to_text(_raw)
+        # 旧 bash 有 WEB_MAX_CHARS=20000 的按行截断;Python 迁移后曾丢失,整页文本会
+        # 一次性进上下文并在后续每个请求重发。恢复上限(新名优先,兼容旧名)。
+        try:
+            _wmax = int(os.environ.get("WEB_FETCH_MAX_CHARS")
+                        or os.environ.get("WEB_MAX_CHARS") or 20000)
+        except (TypeError, ValueError):
+            _wmax = 20000
+        if _wmax > 0 and len(_txt) > _wmax:
+            _acc, _out = 0, []
+            for _ln in _txt.splitlines():
+                if _acc + len(_ln) + 1 > _wmax:
+                    break
+                _out.append(_ln)
+                _acc += len(_ln) + 1
+            _part = "\n".join(_out) or _txt[:_wmax]
+            _txt = ("🌐 %s · 内容过长仅返回前 %d 字符(原 %d 字符):\n\n%s"
+                    % (_url, _wmax, len(_txt), _part))
         return _txt
     if name == "web_search":
         import json as _json

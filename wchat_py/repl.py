@@ -193,6 +193,13 @@ def _default_meta(action, arg, session=None):
             sys.stdout.write("\033[1;31m❌ 历史文件格式错误或为空: %s\033[0m\n" % path)
             sys.stdout.flush()
             return True
+        # 历史可能来自旧版本/崩溃现场:先清理孤儿 tool 及缺失结果的 tool_calls,
+        # 否则带着不完整配对进下一轮请求会被网关 400(旧 bash get_history 有这一步)。
+        try:
+            from wchat_py import history as _hist
+            msgs = _hist.drop_orphan_tools(_json.dumps(msgs, ensure_ascii=False))
+        except Exception:
+            pass
         # 始终刷新 system(技能/MCP 清单可能是旧的)
         from wchat_py.cli import _system_prompt_text
         _sys = {"role": "system", "content": _system_prompt_text()}
