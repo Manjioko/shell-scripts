@@ -169,26 +169,42 @@ def _content_text(m):
     return c if isinstance(c, str) else ("" if c is None else str(c))
 
 
-def render_for_summary(messages, start=1, cut=None):
+def _clip_message_text(text, maxc):
+    if not maxc or maxc <= 0 or len(text) <= maxc:
+        return text
+    if maxc <= 2:
+        return text[:maxc]
+    head = int((maxc - 1) * 0.7)
+    tail = maxc - 1 - head
+    return text[:head] + "…" + (text[-tail:] if tail > 0 else "")
+
+
+def render_for_summary(messages, start=1, cut=None, max_msg_chars=None):
     """把 messages 转成"人读的对话文本"（压缩摘要 / 技能提炼**共用同一口径**）。
 
     等价 jq：`.[$start:$cut][] | if .tool_calls != null then "[assistant → 工具调用] " +
     (.tool_calls|tostring) else "[" + .role + "] " + <_JQ_CONTENT_TEXT> end`
-
-    两处调用原本各写一份（`[$start:$cut]` 与 `[1:]`），只是范围不同 —— 合并成一个函数，
-    避免"两份格式化逻辑漂移"（那种漂移曾导致摘要凭空少一段，且不报错）。
+    现修正：带 tool_calls 的 assistant 若有正文，会先用 `[assistant] <content>` 保留正文，
+    再附 `[assistant → 工具调用] ...`（否则工具调用前的计划/结论会被摘要丢掉）。
+    `max_msg_chars` 给定时对单条转写做头尾裁剪（防巨型工具输出把摘要输入撑超上下文）。
     """
     seg = messages[start:cut] if cut is not None else messages[start:]
     lines = []
     for m in seg:
         if not isinstance(m, dict):
             continue
+        role = m.get("role")
+        txt = _content_text(m)
+        if max_msg_chars and max_msg_chars > 0:
+            txt = _clip_message_text(txt, max_msg_chars)
         tc = m.get("tool_calls")
         if tc is not None:
+            if txt:
+                lines.append("[%s] %s" % (role, txt))
             lines.append("[assistant → 工具调用] "
                          + json.dumps(tc, ensure_ascii=False, separators=(",", ":")))
         else:
-            lines.append("[%s] %s" % (m.get("role"), _content_text(m)))
+            lines.append("[%s] %s" % (role, txt))
     return "\n".join(lines)
 
 

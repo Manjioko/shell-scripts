@@ -601,6 +601,12 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
     # 追加的 assistant/tool 全部丢弃——否则半截正文配上半截 tool_calls 会污染下一轮
     # (孤儿 tool_calls 让网关 400)。
     _n_user = len(msgs)
+    try:
+        from wchat_py import looputil as _lu
+        _compact_cap = _lu.compact_max_per_turn()
+    except Exception:
+        _compact_cap = 6
+    _compact_n = 0
     for _r in range(max_rounds):
         # 主动压缩:最近一次请求带回的 usage 超阈值 → 本次请求前先摘要重写历史。
         #
@@ -621,8 +627,10 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
             _cur = max(_live, int(session.last_prompt_tokens or 0))
             if _cur > 0 and _cur != _tried:
                 session.last_prompt_tokens = _cur     # 让 compact 的提示语也看到真值
-                if _cmp.due(_cur, session.token_threshold):
+                if _cmp.due(_cur, session.token_threshold) and (
+                        _compact_cap <= 0 or _compact_n < _compact_cap):
                     _tried = _cur
+                    _compact_n += 1
                     # compact 读的是 session.messages_json:先把当前 msgs(含本轮 user/
                     # pending/已完成工具轮)同步过去,否则会拿旧历史压缩并丢掉当前轮。
                     _persist()
@@ -706,7 +714,10 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
         if tcs:
             # 畸形 tool_call 统一处理:缺 id 合成稳定 id;空 name 写成占位名,
             # 执行侧不调工具但补配对的 error tool 结果(保证 assistant/tool 始终成对)。
-            from wchat_py import looputil as _lu
+            try:
+                _lu
+            except NameError:
+                from wchat_py import looputil as _lu
             msgs.append({"role": "assistant", "content": text or None,
                          "tool_calls": _lu.wire_tool_calls(tcs)})
             _persist()

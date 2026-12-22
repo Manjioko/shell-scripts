@@ -216,7 +216,9 @@ class _Sess(object):
         self.msg_count = 30
         self.last_prompt_tokens = 0
         self.token_threshold = 1
-        self.ctx_overflow_gate = 100
+        # 粗算现在包含 tools schema(约数万字节 → 上万 token),gate 用 10 万避免
+        # "Connection error." 因固定 schema 成本被误判成 est 越界。
+        self.ctx_overflow_gate = 100000
         self._retry_done = False
 
 

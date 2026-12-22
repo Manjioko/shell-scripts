@@ -511,7 +511,7 @@ def _log_call(source, model, msgs, usage, ok=True, tools=None):
         pass
 
 
-def _nonstream_msg(msgs, model, tools=None, source="?"):
+def _nonstream_msg(msgs, model, tools=None, source="?", timeout=None):
     """非流式单次调用,返回 message 对象(支持 tools/function calling)。
 
     `source` 是记账归因标签 —— 这一层以前**完全不记 usage**,于是"token 消耗快"
@@ -523,6 +523,8 @@ def _nonstream_msg(msgs, model, tools=None, source="?"):
                        os.environ.get("API_KEY") or os.environ.get("WCHAT_API_KEY") or "",
                        default_api_key_header(_base, model))
     kw = build_nonstream_kwargs(model, msgs, tools, base_url=_base)
+    if timeout is not None:
+        kw["timeout"] = timeout
     try:
         resp = cli.chat.completions.create(**kw)
     except Exception:
@@ -634,7 +636,8 @@ def _retry_after_compact(session, msgs, err):
         from wchat_py import compaction as _cmp
         from wchat_py import compact_run as _cr
         try:
-            _est = len(json.dumps(msgs, ensure_ascii=False).encode("utf-8")) * 2 // 5
+            from wchat_py import looputil as _lu
+            _est = _lu.estimate_request_tokens(msgs)
         except Exception:
             _est = 0
         gate = int(getattr(session, "ctx_overflow_gate", 0) or 0)
@@ -732,10 +735,11 @@ def run_turn(content, model="", max_rounds=None):
         except ValueError:
             max_rounds = 250
     import json as _json
-    from wchat_py import msg as msgmod
+    from wchat_py import msg as msgmod, looputil as _lu
     from wchat_py.render import StreamBox, render_markdown, render_reason
     msgs = msgmod.append_user(msgmod.init(_system_prompt_text()), content)
     _retry_state = {"done": False}      # 本轮最多自愈(压缩重发)一次
+    _compact_n, _compact_cap = 0, _lu.compact_max_per_turn()
     box = StreamBox(int(os.environ.get("STREAM_WIN", "10")))
     last_text = ""
     reason = []
@@ -757,7 +761,8 @@ def run_turn(content, model="", max_rounds=None):
                 _th = int(os.environ.get("TOKEN_THRESHOLD") or 0)
             except ValueError:
                 _ls = _th = 0
-            if _cmp.due(_ls, _th):
+            if _cmp.due(_ls, _th) and (_compact_cap <= 0 or _compact_n < _compact_cap):
+                _compact_n += 1
                 import types as _types
                 _ss = _types.SimpleNamespace(messages_json=_json.dumps(msgs),
                                              msg_count=len(msgs),
@@ -828,7 +833,6 @@ def run_turn(content, model="", max_rounds=None):
             sys.stdout.flush()
             last_text = ""
         # assistant 的 tool_calls 消息(正文也带上, 否则调用前的正文会丢)
-        from wchat_py import looputil as _lu
         msgs.append({"role": "assistant", "content": text or None,
                      "tool_calls": _lu.wire_tool_calls(tcs)})
         # 每个调用都必须有配对的 tool 结果, 否则下一轮 400(孤儿 tool_calls)

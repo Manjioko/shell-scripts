@@ -44,7 +44,7 @@ def due(t, g) -> bool:
 # 上下文越界的错误签名(与 master HD_OVF_SIG 逐字一致)。
 # 命中 = 服务端明确说"超长",可以放心压缩后重发;不命中才看字节粗算兜底。
 OVF_SIG = re.compile(
-    r"(context (length|window|tokens)|maximum context|too many tokens"
+    r"(context[ _-]?(length|window|tokens)|maximum context|too many tokens"
     r"|token (limit|count).{0,20}(exceed|large)|prompt is too long"
     r"|input.{0,10}token.{0,20}exceed|reduce your (prompt|input)"
     r"|上下文(长度|窗口|过(长|大))|超出.{0,8}(长度|窗口|上限)|长度超限)",

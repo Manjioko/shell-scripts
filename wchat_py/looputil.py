@@ -5,6 +5,7 @@
 缺 id 处理、图片结果解析、输出截断不一致等问题）。
 """
 import json
+import os
 
 
 def wire_tool_calls(tcs):
@@ -50,3 +51,34 @@ def tool_result_content(out, max_override=None):
             return with_markers(txt, refs)
         return _trunc_for_context(out)
     return out
+
+
+def compact_max_per_turn():
+    """每个用户轮最多自动压缩次数（0/负值=不限制，默认 6）。"""
+    try:
+        v = int(os.environ.get("COMPACT_MAX_PER_TURN") or 6)
+    except (TypeError, ValueError):
+        v = 6
+    return v
+
+
+def estimate_request_tokens(msgs):
+    """请求体粗估 token（messages + tools schema 字节 *2/5）。
+
+    仅用于 overflow 兜底判据:tools schema 每请求都带,漏算会让 gate 附近漏判真越界。
+    """
+    import os as _os
+    try:
+        total = len(json.dumps(msgs, ensure_ascii=False).encode("utf-8"))
+    except Exception:
+        total = 0
+    try:
+        from wchat_py import tools as _tools
+        tb = _tools.build(provider=_os.environ.get("WEB_SEARCH_PROVIDER", ""),
+                          mcp_enable=(1 if _os.environ.get("MCP_ENABLE") == "1" else 0),
+                          mcp_tools=None)
+        raw = tb if isinstance(tb, str) else json.dumps(tb, ensure_ascii=False)
+        total += len(raw.encode("utf-8"))
+    except Exception:
+        pass
+    return total * 2 // 5

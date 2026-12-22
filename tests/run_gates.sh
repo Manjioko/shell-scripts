@@ -321,6 +321,12 @@ GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('模型主 loop review 修复(docs/model-loop-review-fixes.md):orchestrate 压缩/重试保留当前轮/异常/取消/usage/畸形调用/history多工具清理+/l接线/_call_llm退出码·finish_reason·stdin异常/run_turn缺id与空name/异常/重试清残留/web_fetch与主循环工具输出截断')
 
+GATE_NAMES+=('压缩修复')
+GATE_CMDS+=('python3 tests/compaction_review_fixes_test.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('上下文压缩 review 修复(docs/compaction-review-fixes.md):pinmax合并失败保旧摘要/KEEP_MSGS夹紧/chunked摘要+摘要与单条消息上限/render_for_summary保留assistant正文/token-aware尾部裁剪/每轮压缩上限/overflow粗算含tools schema+下划线错误码/reasoning回退与timeout')
+
 # ⚠ 新闸门一律**追加在末尾**,别插在 主套件 之前:上面两处 `i == 9` 是按索引认主套件的
 #   (LIST_ONLY 与执行循环各一处),插中间会让"跳过慢闸门"的特例指到别的闸门上 ——
 #   这种"索引当身份证"的写法本就脆,但一次改动只治一个病,这里先不顺手重构。
