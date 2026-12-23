@@ -84,7 +84,7 @@ def read_fmt(resolved: str, path: str, offset, limit, read_max) -> dict:
         # ⚠ 头部用**字面** `\n`(反斜杠+n):复刻 bash 双引号串 `"...:\n\n$out"` ——
         #   bash 双引号里 `\n` 是两个字符。原实现即如此(疑似历史笔误,应为 $'\n'),
         #   迁移只做等价、不改行为;要修另开一刀。
-        content = "📄 %s · %s:\\n\\n%s" % (path, head, out.rstrip("\n"))
+        content = "📄 %s · %s:\n\n%s" % (path, head, out.rstrip("\n"))
     elif read_max > 0 and sum(len(x) + 1 for x in lines[start:]) > read_max:
         parts = []
         acc = 0
@@ -96,17 +96,17 @@ def read_fmt(resolved: str, path: str, offset, limit, read_max) -> dict:
         returned = len(parts)
         end = start + returned
         content = ("📄 %s · 第 %d-%d 行(共 %d 行 / %d 字符),文件过大仅返回前半部分"
-                   "(本次 %d 行)。继续请用 offset=%d 读取下一段:\\n\\n%s"
+                   "(本次 %d 行)。继续请用 offset=%d 读取下一段:\n\n%s"
                    % (path, offset, end, shown_total, total_chars, len(parts),
                       end + 1, "".join(parts).rstrip("\n")))
     else:
         returned = n - start
         out = "".join("%6d│ %s\n" % (i + 1, ln) for i, ln in enumerate(lines[start:], start))
         if offset > 1:
-            content = "📄 %s · 第 %d-%d 行(共 %d 行):\\n\\n%s" % (
+            content = "📄 %s · 第 %d-%d 行(共 %d 行):\n\n%s" % (
                 path, offset, n, shown_total, out.rstrip("\n"))
         else:
-            content = "📄 %s · 共 %d 行:\\n\\n%s" % (path, shown_total, out.rstrip("\n"))
+            content = "📄 %s · 共 %d 行:\n\n%s" % (path, shown_total, out.rstrip("\n"))
     return {"content": content, "lines": total_lines, "returned": returned,
             "shown": shown_total}
 

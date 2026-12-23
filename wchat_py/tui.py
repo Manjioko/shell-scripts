@@ -241,6 +241,57 @@ def _validate_workdir(path):
     return True, p
 
 
+def _tui_cache_root():
+    ct = os.environ.get("CT_HOME") or os.path.join(
+        os.environ.get("HOME", "") or os.path.expanduser("~"), ".ct")
+    return os.path.join(ct, "cache")
+
+
+def _video_frame_dir():
+    """当前进程私有的视频首帧缓存目录(按 pid 隔离,退出清理)。"""
+    return os.path.join(_tui_cache_root(), "video_frame", str(os.getpid()))
+
+
+def _prune_video_frames(max_age=7 * 86400):
+    """启动时清理陈旧视频首帧目录/文件(只删超过 max_age 且非本进程的)。"""
+    import shutil
+    import time
+    root = os.path.join(_tui_cache_root(), "video_frame")
+    try:
+        if not os.path.isdir(root):
+            return 0
+        now = time.time()
+        mypid = str(os.getpid())
+        n = 0
+        for name in os.listdir(root):
+            p = os.path.join(root, name)
+            try:
+                age = now - os.path.getmtime(p)
+            except OSError:
+                continue
+            if name == mypid or age < max_age:
+                continue
+            try:
+                if os.path.isdir(p) and not os.path.islink(p):
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    os.unlink(p)
+                n += 1
+            except OSError:
+                pass
+        return n
+    except Exception:
+        return 0
+
+
+def _cleanup_video_frames():
+    import shutil
+    try:
+        shutil.rmtree(_video_frame_dir(), ignore_errors=True)
+    except Exception:
+        pass
+
+
 def _open_path_in_file_manager(path):
     """用系统文件管理器打开目录(用户点击工作目录栏「在文件管理器打开」时调用)。
     这是**用户主动的 GUI 动作**,不经过模型工具链,与硬墙无关。返回 (ok, msg)。
@@ -2599,7 +2650,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     self.call_from_thread(self._apply_git_poll, new_map, preview,
                                            branch, self._workdir_full)
                 except Exception:
-                    pass
+                    try:
+                        self._git_poll_busy = False
+                    except Exception:
+                        pass
 
             try:
                 import threading as _th
@@ -2991,7 +3045,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     _placeholder = Static(Text("（正在抽取首帧…）", style="#6a6a6a"))
                     body.mount(_placeholder)
                     _p = str(path)
-                    _frame_dir = os.path.join(os.path.expanduser("~"), ".ct", "cache", "video_frame")
+                    _frame_dir = _video_frame_dir()
 
                     def _worker():
                         frame = _video_first_frame(_p, _frame_dir)
@@ -3196,8 +3250,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     self._current_preview_sig = (st,)
                 try:
-                    with open(path, "r", errors="replace") as f:
-                        lines = f.readlines()
+                    from itertools import islice as _islice
+                    with open(path, "r", encoding="utf-8", errors="replace") as f:
+                        lines = list(_islice(f, MAX_LINES + 1))
                 except Exception as e:
                     header.append(f"  无法读取:{e}", style="red")
                     body.mount(Static(header))
@@ -3205,10 +3260,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     self._sync_panes()
                     return
                 truncated = len(lines) > MAX_LINES
-                code = "".join(lines[:MAX_LINES])
+                lines = lines[:MAX_LINES]
+                code = "".join(lines)
                 lexer = os.path.splitext(str(path))[1].lstrip(".") or "text"
                 if truncated:
-                    header.append(f"  (已截断,仅前 {MAX_LINES} 行,共 {len(lines)} 行)", style="yellow")
+                    header.append(f"  (已截断,仅显示前 {MAX_LINES} 行)", style="yellow")
                 body.mount(Static(header))
                 # 用可选中复制的 _CodeStatic(Syntax 渲成 Text,带 offset)。原 Static(Syntax)
                 # 是 RichVisual 选不中(用户实报:无改动文件不能选中复制)。
@@ -5037,6 +5093,10 @@ def run_tui(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_c
             _clip.prune_old_clip_dirs()
         except Exception:
             pass
+        try:
+            _prune_video_frames()
+        except Exception:
+            pass
         _app = make_app(handle_line, banner=banner, on_meta=on_meta, first_turn=first_turn,
                         on_workdir_change=on_workdir_change, token_info=token_info)
         # 鼠标捕获开关:Textual 全屏默认开鼠标捕获(\x1b[?1000h 等),终端会把"文件拖拽"当
@@ -5066,6 +5126,10 @@ def run_tui(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_c
         try:
             from wchat_py import clipimg as _clip
             _clip.cleanup_session_clip()
+        except Exception:
+            pass
+        try:
+            _cleanup_video_frames()
         except Exception:
             pass
     return 0

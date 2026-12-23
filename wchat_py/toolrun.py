@@ -855,14 +855,36 @@ def _run_tool(name, args_json):
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                           "AppleWebKit/537.36"})
         try:
+            _maxb = int(os.environ.get("WEB_FETCH_MAX_BYTES") or 2 * 1024 * 1024)
+        except (TypeError, ValueError):
+            _maxb = 2 * 1024 * 1024
+        _trunc_b = False
+        _ct = ""
+        try:
             with _ur.urlopen(_req, timeout=30) as _r:
-                _raw = _r.read().decode("utf-8", "replace")
+                try:
+                    _hd = getattr(_r, "headers", None)
+                    if _hd is not None:
+                        _ct = _hd.get("Content-Type", "") or ""
+                except Exception:
+                    _ct = ""
+                try:
+                    _rawb = _r.read(_maxb + 1) if _maxb > 0 else _r.read()
+                except TypeError:
+                    # 测试桩/旧响应对象只实现无参 read()
+                    _rawb = _r.read()
+                if _maxb > 0 and len(_rawb) > _maxb:
+                    _rawb = _rawb[:_maxb]
+                    _trunc_b = True
         except _ue.HTTPError as _e:
             return _webs.fetch_error(str(_e.code), _url)
         except Exception:
             return _webs.fetch_error("000", _url)
-        # 纯 Python 渲染(替代 w3m):不再要求用户安装外部浏览器/渲染器
+        # 纯 Python 渲染(替代 w3m):保留 pre 缩进,并按页面 charset 解码
+        _raw = _webs.decode_html(_rawb, _ct)
         _txt = _webs.html_to_text(_raw)
+        if _trunc_b:
+            _txt += "\n(网页响应超过 %d 字节,已截断原始 HTML)" % _maxb
         # 旧 bash 有 WEB_MAX_CHARS=20000 的按行截断;Python 迁移后曾丢失,整页文本会
         # 一次性进上下文并在后续每个请求重发。恢复上限(新名优先,兼容旧名)。
         try:
@@ -1169,7 +1191,9 @@ def _run_tool(name, args_json):
         from wchat_py import audit as _audit
         cmd = a.get("command") or ""
         from wchat_py.hardwall import detail as _hd_detail
-        _auto = os.environ.get("AUTO_MODE") in ("full", "sandbox")
+        from wchat_py.auto_enable import current_mode as _current_mode
+        _amode = _current_mode()
+        _auto = _amode in ("full", "sandbox")
         if os.environ.get("WCHAT_TRACE") == "1":
             sys.stderr.write("TRACE shell auto=%r mode=%r cmd=%.20s\n"
                              % (_auto, os.environ.get("AUTO_MODE"), cmd)); sys.stderr.flush()
@@ -1286,7 +1310,7 @@ def _run_tool(name, args_json):
                 if not _auth_reason:
                     _auth_reason = ("初审未自动放行(未给出具体原因)" if _av2 == "N"
                                     else "初审不可用(安全兜底)")
-                if os.environ.get("AUTO_MODE") == "read":
+                if _amode == "read":
                     from wchat_py.render import confirm_block as _confirm2
                     if not _confirm2("需要人工确认", mark=_auth_reason):
                         _audit.record(os.environ.get("AUTO_AUDIT_LOG", ""), "shell",

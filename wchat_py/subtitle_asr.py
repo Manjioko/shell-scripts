@@ -27,23 +27,41 @@ _TARGET_SR = 16000
 
 
 def load_wav_16k(path):
-    """读 wav(任意采样率/声道)→ 单声道 16k float32 数组。不依赖 ffmpeg。"""
+    """读 wav(任意采样率/声道/8/16/24/32-bit PCM)→ 单声道 16k float32 数组。不依赖 ffmpeg。"""
     import wave
     import numpy as np
     with wave.open(path, "rb") as w:
+        if (w.getcomptype() or "").upper() != "NONE":
+            raise ValueError("仅支持未压缩 PCM WAV(收到压缩格式 %s)" % w.getcomptype())
         sr = w.getframerate()
-        ch = w.getnchannels()
+        ch = max(1, w.getnchannels())
+        width = w.getsampwidth()
         n = w.getnframes()
         raw = w.readframes(n)
-    pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if width == 1:
+        pcm = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    elif width == 2:
+        pcm = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    elif width == 3:
+        b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+        v = b[:, 0] | (b[:, 1] << 8) | (b[:, 2] << 16)
+        v = np.where(v >= (1 << 23), v - (1 << 24), v).astype(np.float32)
+        pcm = v / 8388608.0
+    elif width == 4:
+        pcm = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
+    else:
+        raise ValueError("不支持的 WAV 位深: %d 字节采样(仅支持 8/16/24/32-bit PCM)" % width)
     if ch > 1:
-        pcm = pcm.reshape(-1, ch).mean(axis=1)
+        # 防止截断导致 reshape 失败:按完整帧数取整
+        use = (len(pcm) // ch) * ch
+        pcm = pcm[:use].reshape(-1, ch).mean(axis=1)
     if sr != _TARGET_SR and len(pcm) > 0:
         new_len = int(round(len(pcm) * _TARGET_SR / sr))
         x_old = np.linspace(0.0, 1.0, len(pcm), endpoint=False)
         x_new = np.linspace(0.0, 1.0, new_len, endpoint=False)
         pcm = np.interp(x_new, x_old, pcm).astype(np.float32)
-    return pcm, (len(raw) / (sr * max(1, ch) * 2) if sr else 0.0)
+    dur = (float(n) / float(sr)) if sr else 0.0
+    return pcm.astype(np.float32), dur
 
 
 def transcribe(path, model_size, lang, model_dir):

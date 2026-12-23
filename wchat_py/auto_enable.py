@@ -9,6 +9,11 @@ import sys
 import time
 
 
+def current_mode():
+    """当前 auto 档位(空串=未开启);AUTO_MODE 与 WCHAT_AUTO_MODE 双识别。"""
+    return (os.environ.get("AUTO_MODE") or os.environ.get("WCHAT_AUTO_MODE") or "").strip().lower()
+
+
 def _git_rev():
     try:
         p = subprocess.run(["git", "rev-parse", "--short", "HEAD"],

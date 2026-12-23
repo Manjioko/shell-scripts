@@ -343,11 +343,16 @@ def _re_exec(venv):
     py = _venv_python(venv)
     if not _venv_ok(venv):
         return False
+    _had = os.environ.get("WCHAT_BOOTSTRAPPED")
     os.environ["WCHAT_BOOTSTRAPPED"] = "1"
     argv = [py, os.path.abspath(sys.argv[0])] + sys.argv[1:]
     try:
         os.execv(py, argv)
     except OSError as e:
+        if _had is None:
+            os.environ.pop("WCHAT_BOOTSTRAPPED", None)
+        else:
+            os.environ["WCHAT_BOOTSTRAPPED"] = _had
         _log("⚠ venv 启动失败(%s),回退系统 Python" % e)
         return False
 

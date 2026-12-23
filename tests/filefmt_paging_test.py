@@ -59,18 +59,10 @@ def mkfile(name, n, width=60):
     return p
 
 
-_SEP = chr(92) + "n"          # 字面反斜杠+n:头部与正文之间用的就是这个(复刻 bash)
-
-
 def body_lines(content):
-    r"""把带行号的正文拆回 [(行号, 原文)]。
-
-    ⚠ 头部与正文之间是**字面** `\n\n`(两个字符 `\` `n` 各两遍),不是真换行 ——
-    这是复刻 bash 双引号串的老笔误。所以先按字面量切掉头部,再按真换行拆行;
-    直接 split("\n") 会把"头部+第一行正文"粘成一段,静默吃掉第一行(第一版就踩了)。
-    """
+    """把带行号的正文拆回 [(行号, 原文)]。头部与正文之间现在是真换行。"""
     out = []
-    for ln in content.split(_SEP + _SEP)[-1].split("\n"):
+    for ln in content.split("\n"):
         if "│" not in ln:
             continue
         num, _, text = ln.partition("│")
@@ -88,6 +80,10 @@ rows = body_lines(r["content"])
 ck("offset=100 limit=5 → 恰好 5 行", len(rows) == 5, repr(len(rows)))
 ck("首行是第 100 行", rows and rows[0][0] == 100, repr(rows[:1]))
 ck("头部写实际区间", "第 100-104 行" in r["content"], r["content"][:60])
+
+ck("头部使用真换行(不再有字面 backslash-n 占位)",
+   ":\\n\\n" not in r["content"] and ":\n\n" in r["content"],
+   repr(r["content"][:80]))
 
 print("=== 2. 零进展检测:只给 offset 也必须读下一段(核心判据) ===")
 # 复刻真实场景:文件超过 read_max → 提示"继续分段读" → 模型只给 offset。

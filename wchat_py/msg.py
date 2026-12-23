@@ -86,7 +86,8 @@ def auth_add(auth_json: str, addctx: str, role: str, keep) -> str:
 
     裁剪:保留 system(.[0]) + 最近 keep 组问答(每组 user+assistant 两条)。不裁剪会让
     审批链无上限增长——越判越慢越贵,更危险的是历史裁定会**锚化**后续判断。
-    裁剪阈值/切片与 bash 旧实现逐条对齐(jq `.[(-2*keep):]`,keep=0 时即整段,刻意不改)。
+    keep<=0 表示不裁剪(保留整段);注意 Python 的 `[-0:]` 是整段,直接拼 `[0:1]`
+    会把 system 复制一遍 —— 这里必须显式分支跳过裁剪,与“keep=0 即整段”的旧口径一致。
     """
     try:
         msgs = json.loads(auth_json)
@@ -99,7 +100,7 @@ def auth_add(auth_json: str, addctx: str, role: str, keep) -> str:
     except (TypeError, ValueError):
         k = 0
     msgs.append({"role": role, "content": addctx})
-    if len(msgs) > 1 + 2 * k:
+    if k > 0 and len(msgs) > 1 + 2 * k:
         msgs = msgs[0:1] + msgs[-2 * k:]
     return json.dumps(msgs, ensure_ascii=False)
 

@@ -57,7 +57,7 @@ class Session:
     rw_count: int = 0
     pro_model: str = ""
     flash_model: str = ""
-    auto_tiers: list = field(default_factory=lambda: ["sandbox", "full"])
+    auto_tiers: list = field(default_factory=lambda: ["sandbox", "full", "read"])
     input_images: list = field(default_factory=list)
     vision_disabled: bool = False
     deny_streak: int = 0
@@ -110,7 +110,7 @@ class Session:
             rw_count=i("WCHAT_RW_COUNT", 0),
             pro_model=e.get("PRO_MODEL", ""),
             flash_model=e.get("FLASH_MODEL", ""),
-            auto_tiers=(e.get("AUTO_TIERS", "").split() or ["sandbox", "full"]),
+            auto_tiers=(e.get("AUTO_TIERS", "").split() or ["sandbox", "full", "read"]),
             deny_streak_max=i("AUTO_DENY_STREAK", 3),
             allow_ro=e.get("WCHAT_ALLOW_RO", "").split(),
             allow_rw=e.get("WCHAT_ALLOW_RW", "").split(),

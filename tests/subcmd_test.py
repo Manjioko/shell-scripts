@@ -56,8 +56,12 @@ from wchat_py import setup                      # noqa: E402
 cfg = setup.config_path()
 open(cfg, "w").write(
     'BASE_URL="https://a/v1/chat/completions" # @model deepseek\n'
+    'WCHAT_API_KEY="sk-a" # @model deepseek\n'
+    'FLASH_MODEL="ds" # @model deepseek\n'
     'PRO_MODEL="ds" # @model deepseek\n'
     '# BASE_URL="https://q/v1/chat/completions" # @model qwen\n'
+    '# WCHAT_API_KEY="sk-q" # @model qwen\n'
+    '# FLASH_MODEL="qw" # @model qwen\n'
     '# PRO_MODEL="qw" # @model qwen\n')
 os.chmod(cfg, 0o600)
 

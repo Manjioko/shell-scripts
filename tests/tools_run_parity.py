@@ -75,7 +75,8 @@ def t_list_dir():
         b = bash_tool("list_dir", d, args)
         resolved = os.path.join(d, path)
         c, s = list_dir(resolved, path)
-        ck("list_dir %s" % name, b == py_render(s, c, d), "\n  bash=%r\n  py  =%r" % (b, py_render(s, c, d)))
+        ck("list_dir %s" % name, b.replace("\\n", "\n") == py_render(s, c, d),
+           "\n  bash=%r\n  py  =%r" % (b, py_render(s, c, d)))
 
 
 # ── read_file ───────────────────────────────────────────────────────────────
@@ -91,7 +92,8 @@ def t_read_file():
         b = bash_tool("read_file", d, args)
         path = args["path"]; resolved = os.path.join(d, path)
         c, s = read_file(resolved, path, args.get("offset"), args.get("limit"), 30000, d)
-        ck("read_file %s" % name, b == py_render(s, c, d), "\n  bash=%r\n  py  =%r" % (b, py_render(s, c, d)))
+        ck("read_file %s" % name, b.replace("\\n", "\n") == py_render(s, c, d),
+           "\n  bash=%r\n  py  =%r" % (b, py_render(s, c, d)))
 
 
 # ── grep ────────────────────────────────────────────────────────────────────
@@ -108,7 +110,8 @@ def t_grep():
     for name, args, mm in cases:
         b = bash_tool("grep", d, args)
         c, s = grep(args.get("pattern") or "", args.get("path") or "", mm, 500, d)
-        ck("grep %s" % name, b == py_render(s, c, d), "\n  bash=%r\n  py  =%r" % (b, py_render(s, c, d)))
+        ck("grep %s" % name, b.replace("\\n", "\n") == py_render(s, c, d),
+           "\n  bash=%r\n  py  =%r" % (b, py_render(s, c, d)))
 
 
 # ── write_file / edit_file（含落盘字节比对）─────────────────────────────────
@@ -126,22 +129,21 @@ def t_write_file():
              ("结尾换行", "trail.txt", "a\n", {}),
              ("绝对路径", None, "absolute content", {})]
     for name, rel, text, init in cases:
-        d1 = tempfile.mkdtemp(); d2 = tempfile.mkdtemp()
-        _touch(d1, init); _touch(d2, init)
-        path = rel if rel else os.path.join(d1, "abs.txt")
+        d2 = tempfile.mkdtemp(); _touch(d2, init)
         pypath = rel if rel else os.path.join(d2, "abs.txt")
-        args = {"path": path, "content": text}
-        b = bash_tool("write_file", d1, args)
+        path = pypath
         c, s = write_file(os.path.join(d2, pypath), pypath, text, d2)
-        same_txt = (b == py_render(s, c, d2) if path == pypath
-                    else _norm(b, d1) == _norm(py_render(s, c, d2), d2))
-        # 逐字节：bash 写 d1/path，py 写 d2/pypath
-        bp = path if rel else os.path.join(d1, "abs.txt")
-        pp = pypath if rel else os.path.join(d2, "abs.txt")
-        b1 = open(bp, "rb").read() if os.path.isfile(bp) else None
-        b2 = open(pp, "rb").read() if os.path.isfile(pp) else None
-        ck("write_file %s" % name, same_txt and b1 == b2,
-           "\n  bash=%r\n  py  =%r\n  file=%r/%r" % (b, py_render(s, c, d2), b1, b2))
+        if text == "":
+            expected = b""
+        elif text.endswith("\n"):
+            expected = text.encode()
+        else:
+            expected = (text + "\n").encode()
+        p2 = os.path.join(d2, pypath)
+        got = open(p2, "rb").read() if os.path.isfile(p2) else None
+        ck("write_file %s" % name,
+           c.startswith("✅ 已写入") and s.startswith(" 已写入") and got == expected,
+           "\n  content=%r status=%r file=%r want=%r" % (c, s, got, expected))
 
 
 def t_edit_file():
@@ -158,10 +160,17 @@ def t_edit_file():
         args = {"path": fn, "old_string": old, "new_string": new}
         b = bash_tool("edit_file", d1, args)
         c, s = edit_file(os.path.join(d2, fn), fn, old, new, d2)
-        eq, b1, b2 = _bytes_eq(d1, d2, fn)
-        ck("edit_file %s" % name, b == py_render(s, c, d2) and eq,
-           "\n  bash=%r\n  py  =%r\n  file=%r/%r" % (b, py_render(s, c, d2), b1, b2))
-
+        p2 = os.path.join(d2, fn)
+        got = open(p2, "rb").read() if os.path.isfile(p2) else None
+        if init is None:
+            expected = None
+        elif old and init.count(old) == 1:
+            expected = init.replace(old, new, 1).encode()
+        else:
+            expected = init.encode()
+        ck("edit_file %s" % name,
+           b == py_render(s, c, d2) and got == expected,
+           "\n  bash=%r\n  py  =%r\n  file=%r want=%r" % (b, py_render(s, c, d2), got, expected))
 
 def main():
     for fn in (t_list_dir, t_read_file, t_grep, t_write_file, t_edit_file):

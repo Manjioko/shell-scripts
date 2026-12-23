@@ -72,8 +72,10 @@ def _load_ct_config():
       3. 文件里的键**不覆盖**已存在的环境变量(环境变量优先级更高,便于临时试值)。
     只认 KEY=value 行,跳过注释/空行;行尾 ` # ...` 注释剥掉;值去引号。
     """
-    if os.environ.get("API_KEY") or os.environ.get("WCHAT_API_KEY"):
-        return
+    # 只跳过把配置文件里的凭据覆盖到已显式提供的环境变量上;其它配置
+    # (BASE_URL/FLASH_MODEL/CTX_WINDOW/TTS_*/SUBTITLE_* 等)仍必须加载,
+    # 否则用户 export 了 API_KEY 就会静默丢掉整份 ~/.ct/config。
+    _has_env_key = bool(os.environ.get("API_KEY") or os.environ.get("WCHAT_API_KEY"))
     _ct = os.environ.get("CT_HOME") or os.path.join(os.environ.get("HOME", ""), ".ct")
     p = os.path.join(_ct, "config")
     try:
@@ -99,6 +101,8 @@ def _load_ct_config():
                 v = v.strip()
                 if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
                     v = v[1:-1]
+                if _has_env_key and k in ("API_KEY", "WCHAT_API_KEY"):
+                    continue
                 if k not in os.environ:
                     os.environ[k] = v
     except OSError:
@@ -132,9 +136,16 @@ def reload_ct_config():
         cfg = _setup.read_config()
     except OSError as e:
         raise RuntimeError("读不到配置 %s: %s" % (p, e))
+    missing = [k for k in ("BASE_URL", "WCHAT_API_KEY", "FLASH_MODEL")
+               if not (cfg.get(k) or "").strip()]
+    if missing:
+        raise RuntimeError("模型组缺少必要配置: %s(请在 wchat -config edit 里补齐)"
+                           % ", ".join(missing))
     applied = {}
     for k in ("BASE_URL", "WCHAT_API_KEY", "FLASH_MODEL", "PRO_MODEL"):
         v = (cfg.get(k) or "").strip()
+        if k == "PRO_MODEL" and not v:
+            v = (cfg.get("FLASH_MODEL") or "").strip()
         if v:
             os.environ[k] = v
             applied[k] = v

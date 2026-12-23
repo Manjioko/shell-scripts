@@ -29,11 +29,12 @@ def list_dir(resolved, display_path):
         return ("错误:目录不存在: %s" % display_path, None)
     try:
         names = os.listdir(resolved)
-    except OSError:
-        names = []
+    except OSError as e:
+        return ("错误:无法读取目录: %s(%s)" % (display_path, e.strerror or e),
+                " ⛔ 无法读取目录:%s" % display_path)
     files = sorted(n for n in names if os.path.isfile(os.path.join(resolved, n)))
     dirs = sorted(n for n in names if os.path.isdir(os.path.join(resolved, n)))
-    content = "目录 %s:\\n[文件]\\n%s\\n\\n[子目录]\\n%s" % (
+    content = "目录 %s:\n[文件]\n%s\n\n[子目录]\n%s" % (
         display_path,
         "\n".join(files) if files else "(空)",
         "\n".join(dirs) if dirs else "(空)")
@@ -112,7 +113,20 @@ def grep(pattern, path, max_matches, max_col, work_root):
         return ("错误:路径不存在: %s" % path, None)
     cmd = ["grep", "-rnIE", "--exclude-dir=.git", "--exclude-dir=node_modules",
            "--exclude-dir=.venv", "-e", pattern, resolved]
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        _to = float(os.environ.get("GREP_TIMEOUT") or 30)
+    except (TypeError, ValueError):
+        _to = 30.0
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=_to if _to > 0 else None)
+    except subprocess.TimeoutExpired:
+        return ("错误:grep 超时(>%ss),请缩小搜索路径或提高 GREP_TIMEOUT" % _to, None)
+    except OSError as e:
+        return ("错误:无法运行 grep: %s" % e, None)
+    if p.returncode > 1:
+        _err = (p.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        return ("错误:grep 执行失败: %s" % (_err[0] if _err else "rc=%d" % p.returncode), None)
     lines = p.stdout.split(b"\n")
     if lines and lines[-1] == b"":
         lines = lines[:-1]
@@ -122,7 +136,7 @@ def grep(pattern, path, max_matches, max_col, work_root):
     out = cl.decode("utf-8", "replace").rstrip("\n")
     if not out:
         return ('未找到匹配 "%s" 的内容。' % pattern, " 已搜索:%s" % pattern)
-    return ('搜索 "%s" 的结果:\\n%s' % (pattern, out), " 已搜索:%s" % pattern)
+    return ('搜索 "%s" 的结果:\n%s' % (pattern, out), " 已搜索:%s" % pattern)
 
 
 def write_file(resolved, display_path, text, work_root):
@@ -137,16 +151,28 @@ def write_file(resolved, display_path, text, work_root):
         os.makedirs(parent, exist_ok=True)
     except OSError:
         return ("错误:无法创建目录: %s" % display_path, None)
+    if text == "":
+        data = b""
+    elif text.endswith("\n"):
+        data = text.encode("utf-8")
+    else:
+        data = (text + "\n").encode("utf-8")
     try:
         with open(resolved, "wb") as fh:
-            fh.write((text + "\n").encode("utf-8"))
-    except OSError:
-        pass
-    if not os.path.exists(resolved):
-        return ("❌ 写入未落地:%s(相对路径 %s 按工作根 %s 解析,写后该绝对路径上不存在)"
-                % (resolved, display_path, work_root), " ⛔ 写入未落地:%s" % resolved)
-    with open(resolved, "rb") as fh:
-        nlines = fh.read().count(b"\n")
+            fh.write(data)
+    except OSError as e:
+        return ("错误:写入文件失败: %s(%s)" % (display_path, e.strerror or e),
+                " ⛔ 写入失败:%s" % resolved)
+    try:
+        with open(resolved, "rb") as fh:
+            got = fh.read()
+    except OSError as e:
+        return ("错误:写入后无法校验: %s(%s)" % (display_path, e.strerror or e),
+                " ⛔ 写入校验失败:%s" % resolved)
+    if got != data:
+        return ("错误:写入未落地或内容不一致: %s(期望 %d 字节,实际 %d 字节)"
+                % (display_path, len(data), len(got)), " ⛔ 写入内容不一致:%s" % resolved)
+    nlines = got.count(b"\n")
     msg = "✅ 已写入 %s(%d 行)· 实际落点 %s" % (display_path, nlines, resolved)
     if not os.path.isabs(display_path):
         msg += "\n" + "   (相对路径按工作根 %s 解析;若这不是你要的位置,改用绝对路径。工作根由进程启动时的目录决定,与后续 cd 无关)" % work_root
@@ -167,9 +193,15 @@ def edit_file(resolved, display_path, old_string, new_string, work_root):
                 " ⛔ 文件不存在:%s" % resolved)
     if not old_string:
         return ("错误:old_string 不能为空", None)
-    with open(resolved, "rb") as fh:
-        data = fh.read().decode("utf-8", "replace")
-    data = data.rstrip("\n")
+    try:
+        with open(resolved, "rb") as fh:
+            raw = fh.read()
+        data = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return ("错误:%s 不是合法 UTF-8 文本,拒绝编辑(避免把二进制/其它编码文件改坏)" % display_path,
+                " ⛔ 文件不是 UTF-8,未修改:%s" % resolved)
+    except OSError as e:
+        return ("错误:读取文件失败: %s(%s)" % (display_path, e.strerror or e), None)
     count = data.count(old_string)
     if count == 0:
         return ("错误:在 %s 中未找到指定内容,未做任何修改。请用 read_file 重新确认原文。" % display_path,
@@ -178,6 +210,10 @@ def edit_file(resolved, display_path, old_string, new_string, work_root):
         return ("错误:指定内容在 %s 中出现 %d 次,不唯一,未做任何修改。请提供更长的上下文使其唯一。" % (display_path, count),
                 " ⚠️  待替换内容出现 %d 次,不唯一,文件未修改" % count)
     new_data = data.replace(old_string, new_string, 1)
-    with open(resolved, "wb") as fh:
-        fh.write(new_data.encode("utf-8"))
+    try:
+        with open(resolved, "wb") as fh:
+            fh.write(new_data.encode("utf-8"))
+    except OSError as e:
+        return ("错误:写入文件失败: %s(%s)" % (display_path, e.strerror or e),
+                " ⛔ 写入失败:%s" % resolved)
     return ("✅ 已修改 %s(替换 1 处)" % display_path, " 已修改 %s" % display_path)

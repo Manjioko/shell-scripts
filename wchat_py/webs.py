@@ -64,11 +64,34 @@ def build_body(provider: str, query: str, model: str):
     return None
 
 
+def decode_html(data, content_type=""):
+    """按 HTTP Content-Type / HTML meta 的 charset 解码;未知时 utf-8 → gb18030 → replace。"""
+    import re as _re
+    if isinstance(data, str):
+        return data
+    raw = data or b""
+    ct = content_type or ""
+    m = _re.search(r"charset\s*=\s*[\"']?([\w.:-]+)", ct, _re.I)
+    charset = m.group(1) if m else ""
+    if not charset:
+        m2 = _re.search(rb"<meta[^>]+charset\s*=\s*[\"']?([\w.:-]+)", raw[:4096], _re.I)
+        if m2:
+            charset = m2.group(1).decode("ascii", "ignore")
+    for enc in [charset, "utf-8", "gb18030"]:
+        if not enc:
+            continue
+        try:
+            return raw.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return raw.decode("utf-8", "replace")
+
+
 def html_to_text(html: str) -> str:
     """纯 Python HTML→可读文本(替代 w3m -dump 的默认路径)。
 
-    去 script/style、块级标签转换行、解码实体、压缩空白;不追求与 w3m 逐字节一致,
-    但保证正文可读、链接文字保留。
+    去 script/style、块级标签转换行、解码实体、压缩普通文本空白；
+    `<pre>` 内保留原有缩进与行结构(代码/日志块不被压成一行)。
     """
     from html.parser import HTMLParser
 
@@ -79,32 +102,35 @@ def html_to_text(html: str) -> str:
 
         def __init__(self):
             super().__init__(convert_charrefs=True)
-            self.out = []
+            self.parts = []          # [(text, is_pre)]
             self.skip = 0
             self.pre = 0
+
+        def _emit(self, text):
+            self.parts.append((text, self.pre > 0))
 
         def handle_starttag(self, tag, attrs):
             if tag in self.SKIP:
                 self.skip += 1
             elif tag == "pre":
                 self.pre += 1
-                self.out.append("\n")
+                self._emit("\n")
             elif tag in self.BLOCK:
-                self.out.append("\n")
+                self._emit("\n")
 
         def handle_endtag(self, tag):
             if tag in self.SKIP and self.skip:
                 self.skip -= 1
             elif tag == "pre" and self.pre:
                 self.pre -= 1
-                self.out.append("\n")
+                self._emit("\n")
             elif tag in self.BLOCK:
-                self.out.append("\n")
+                self._emit("\n")
 
         def handle_data(self, data):
             if self.skip:
                 return
-            self.out.append(data if self.pre else data)
+            self._emit(data)
 
     p = _P()
     try:
@@ -112,20 +138,38 @@ def html_to_text(html: str) -> str:
         p.close()
     except Exception:
         return (html or "").strip()
-    text = "".join(p.out)
-    # 行内空白压缩 + 连续空行最多留一行
-    lines = [" ".join(ln.split()) for ln in text.splitlines()]
-    out = []
-    blank = False
-    for ln in lines:
-        if not ln:
+    # 先把带 pre 标记的数据切成行,再只压缩普通文本行的空白
+    lines, cur, cur_pre = [], [], False
+
+    def _flush():
+        nonlocal cur, cur_pre
+        lines.append(("".join(cur), cur_pre))
+        cur, cur_pre = [], False
+
+    for data, is_pre in p.parts:
+        chunks = data.split("\n")
+        for i, ch in enumerate(chunks):
+            if i > 0:
+                _flush()
+            if ch:
+                cur.append(ch)
+                cur_pre = cur_pre or is_pre
+    _flush()
+    out, blank = [], False
+    for line, is_pre in lines:
+        if is_pre:
+            out.append(line.rstrip("\r"))
+            blank = not line.strip()
+            continue
+        s = " ".join(line.split())
+        if not s:
             if not blank:
                 out.append("")
             blank = True
         else:
-            out.append(ln)
+            out.append(s)
             blank = False
-    return "\n".join(out).strip()
+    return "\n".join(out).strip("\n")
 
 
 def fetch_error(code: str, url: str) -> str:

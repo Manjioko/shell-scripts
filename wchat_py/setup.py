@@ -281,6 +281,43 @@ def _dedupe(lines):
     return dropped
 
 
+def _cfg_lock(fn):
+    """串行化配置写操作(同一主机上并发的 wchat model / -config 不抢同一 .tmp/.bak)。"""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapped(*a, **k):
+        lf = None
+        fcntl_mod = None
+        try:
+            p = config_path()
+            os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+            import fcntl as fcntl_mod
+            lf = open(p + ".lock", "a+")
+            fcntl_mod.flock(lf, fcntl_mod.LOCK_EX)
+        except Exception:
+            if lf is not None:
+                try:
+                    lf.close()
+                except Exception:
+                    pass
+            lf = None
+        try:
+            return fn(*a, **k)
+        finally:
+            if lf is not None:
+                try:
+                    fcntl_mod.flock(lf, fcntl_mod.LOCK_UN)
+                except Exception:
+                    pass
+                try:
+                    lf.close()
+                except Exception:
+                    pass
+    return wrapped
+
+
+@_cfg_lock
 def write_group(name, pairs, activate=True):
     """把一组配置写进 ~/.ct/config(ctmodel 格式)。返回路径。
 
@@ -521,6 +558,7 @@ def guess_new_group(pairs=None):
     return ""
 
 
+@_cfg_lock
 def _save_lines(lines):
     """把完整行列表原子写回 config(备份 + 600)。供删除/重排等组操作用。"""
     p = config_path()
@@ -1437,11 +1475,18 @@ def cmd_model(argv):
     return _model_switch(a, "-n" in argv[1:])
 
 
+@_cfg_lock
 def _model_switch(name, dry):
     lines = _read_lines()
     groups = model_groups()
     if name not in groups:
         sys.stderr.write("未知模型组: %s(可用: %s)\n" % (name, " ".join(groups) or "(无)"))
+        return RC_NEED_USER
+    _grp = read_groups().get(name) or {}
+    _miss = [k for k in REQUIRED if not (_grp.get(k) or "").strip()]
+    if _miss:
+        sys.stderr.write("模型组 %s 缺少必要配置: %s;拒绝切换(请先 wchat -config edit %s)\n"
+                         % (name, ", ".join(_miss), name))
         return RC_NEED_USER
     new, changed = [], []
     for ln in lines:

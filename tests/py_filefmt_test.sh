@@ -26,8 +26,9 @@ ck "多字节:按字符累计截断,含第1行"   "$(fc "$W/rf3" /p 1 0 15 | gre
 ck "多字节:截断后不含第2行"           "$(fc "$W/rf3" /p 1 0 15 | grep -c 'abcdefghij')" "0"
 ck "多字节:头部给"过大仅前半"提示"     "$(fc "$W/rf3" /p 1 0 15 | grep -c '文件过大仅返回前半部分')" "1"
 ck "末尾无换行的文件:末行照常给"       "$(fc "$W/rf4" /p 1 0 30000 | grep -c '     1│ no trailing newline')" "1"
-# 历史隐 bug 的**等价复刻**:头部用的是**字面** `\n`(反斜杠+n),不是真换行 —— 迁移只做等价。
-ck "头部保留字面 \\n(复刻旧行为)"      "$(fc "$W/rf1" /p 1 0 30000 | grep -cF '行:\n\n')" "1"
+# 头部现在使用真换行;旧的字面 backslash-n 必须消失。
+ck "头部不再有字面 backslash-n"        "$(fc "$W/rf1" /p 1 0 30000 | grep -cF '行:\n\n')" "0"
+ck "头部与正文用真换行分隔"            "$(fc "$W/rf1" /p 1 0 30000 | grep -c '共 4 行:')" "1"
 ck "lines 字段=总行数"                "$(pyread "$W/rf1" /p 1 0 30000 | jq -r '.lines')" "4"
 ck "未知子命令 rc=1"                  "$(pyread nope 2>/dev/null; echo $?)" "1"
 

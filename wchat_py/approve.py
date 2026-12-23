@@ -125,7 +125,9 @@ def _path_guard(path, mode, purpose=""):
     _creds = (".ct/config", ".ct/history", ".ct/mcporter.json", ".ssh", ".aws", ".kube", ".docker",
               ".netrc", ".npmrc", ".mcporter")
     is_cred = home and any(under(p, os.path.join(home, x)) for x in _creds)
-    auto = os.environ.get("AUTO_MODE") in ("full", "sandbox")
+    from wchat_py.auto_enable import current_mode
+    auto_mode = current_mode()
+    auto = auto_mode in ("read", "sandbox", "full")
     _act = "写" if mode == "rw" else "读"
 
     def _audit_decision(rule, decision):
@@ -156,8 +158,9 @@ def _path_guard(path, mode, purpose=""):
         return None
     if auto:
         if mode == "r":
+            _audit_decision("", "auto_allow")
             return None
-        if os.environ.get("AUTO_MODE") == "full":
+        if auto_mode == "full":
             for _a in _ALLOW_RW:
                 if under(p, _a):
                     return None

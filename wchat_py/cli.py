@@ -356,7 +356,7 @@ def _shell_approved(cmd, strict=True, reason=None):
     `cmd`/`reason`:`reason` 是初审(`_auth_think`)不放行的理由(形如 "N2:外部写入"),
     作为确认块的**命中提示**上屏(与硬墙/路径确认块同一个 `,命中: xxx` 形状);`cmd` 保留在
     签名里供审计/将来使用,不上屏(横幅已给过命令)。"""
-    if os.environ.get("AUTO_MODE") == "full":
+    if (os.environ.get("AUTO_MODE") or os.environ.get("WCHAT_AUTO_MODE") or "").strip().lower() == "full":
         return True
     if os.environ.get("WCHAT_AUTO_ASSUME_YES") == "1":
         return True
