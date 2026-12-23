@@ -120,17 +120,16 @@ ROUTE_HINT = (
     "与内置工具的分工:read_file/grep 读的是磁盘上的静态文本,web_fetch 取的是静态 HTML;"
     "**只要答案依赖 JS 执行后或程序运行后才成立的状态,内置工具一律给不出**——这时用 mcp_call,"
     "不要拿前两者凑一个看起来像的答案。\n"
-    "**当被问到『能不能/如何用 MCP』,或你不确定此刻有哪些 server/工具可用时:先调用 mcp_tools(不带参数)"
-    "查看本次真实可用的 server 与工具,再据实回答。不要读文档、不要查 memory、不要凭记忆断言——"
-    "memory 与文档是历史记录,不代表当前可用性;一律以 mcp_tools 的实时返回为准。**\n"
-    "每个 server 具体能做什么,以下面清单里它自己那行的说明为准(写\"未提供用途说明\"的表示信息缺失,"
+    "**当被问到『能不能/如何用 MCP』,或你不确定此刻有哪些 server/工具可用时:先调用 mcp_tools"
+    "查看本次真实可用的 server 与工具(不带参数=全貌),再据实回答。**\n"
+    "每个 server 具体能做什么,以 mcp_tools 的实时输出为准(写\"未提供用途说明\"的表示信息缺失,"
     "先 mcp_tools 看它的工具名单,别猜)。"
 )
 
 
 def _base_specs():
     """三个通用 MCP 工具的定义。**描述里不放目录**(目录是可变的,见 tool_specs)。"""
-    return [
+    specs = [
         {"type": "function", "function": {
             "name": "mcp_tools",
             "description": "列出 MCP server 的工具名+一行摘要。"
@@ -143,14 +142,15 @@ def _base_specs():
                            "required": []}}},
         {"type": "function", "function": {
             "name": "mcp_schema",
-            "description": "取单个 MCP 工具的完整参数结构(参数报错后用一次)。",
+            "description": "取单个 MCP 工具的完整参数结构。不确定参数结构或调用报错后用一次,不要逐个预取。",
             "parameters": {"type": "object",
                            "properties": {"server": {"type": "string"},
                                           "tool": {"type": "string"}},
                            "required": ["server", "tool"]}}},
         {"type": "function", "function": {
             "name": "mcp_call",
-            "description": "调用一个 MCP 工具并取回结果。args 须符合该工具参数结构。"
+            "description": "调用一个 MCP 工具并取回结果。args 须符合该工具参数结构"
+                           "(不确定结构或调用报错后用 mcp_schema 核对)。"
                            "截图/渲染类工具返回的图片会直接作为图片交给你的眼睛(占 image token);"
                            "其他工具若返回图片,只落盘并给出确切路径,需要看时用 read_image 读它。",
             "parameters": {"type": "object",
@@ -158,33 +158,19 @@ def _base_specs():
                                           "tool": {"type": "string"},
                                           "args": {"type": "object", "additionalProperties": True}},
                            "required": ["server", "tool"]}}},
-        {"type": "function", "function": {
-            "name": "mcp_admin",
-            "description":
-                "MCP 的**运行态**唯一管理入口(状态/诊断/重试/重启);"
-                "清单的安装/移除请用 mcp_manage 工具。"
-                "**MCP 的运行态启停与排障只走这个工具,不要用 run_shell_command 去跑 "
-                "`npx mcporter` / `pkill` / `ps` 之类** —— 你会读到错的配置文件、"
-                "误杀别家程序的 daemon,而且那份清单不是我们的。\n"
-                "action=status:清单路径 + 声明的 server + 各自健康 + daemon pid/连接数。\n"
-                "action=doctor:**遇到『server 不见了/连不上』先跑这个**。它会检查"
-                "生效清单是否唯一、有没有 `~/.mcporter/mcporter.json` 残留(那是旧副本,"
-                "会误导排查)、`imports` 是否收口(否则会混进别的程序的 server)、"
-                "daemon 连接数是否超配。\n"
-                "action=retry:本会话重新探测一次(等价重新连接)。\n"
-                "action=restart_daemon:重启 daemon。**只有确认这个 daemon 是本会话"
-                "拉起的、且没有别的 wchat 在用才会执行**,否则会拒绝并说明原因"
-                "(daemon 全机共享,贸然重启会打断别家程序)。",
-            "parameters": {"type": "object",
-                           "properties": {"action": {
-                               "type": "string",
-                               "enum": ["status", "doctor", "retry", "restart_daemon"]},
-                               "probe": {
-                                   "type": "boolean",
-                                   "description": "仅 status 用:true 时真去连一遍拿健康"
-                                                  "(几秒);默认只读文件,毫秒返回"}},
-                           "required": []}}},
     ]
+    # mcp_admin 的唯一定义在静态 tools_spec.json(始终注册,见 mcp_boot 去重);
+    # 这里只引用它,避免同一份长描述在两处维护漂移。
+    spec_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools_spec.json")
+    try:
+        with open(spec_path, encoding="utf-8") as f:
+            for _t in json.load(f) or []:
+                if ((_t or {}).get("function") or {}).get("name") == "mcp_admin":
+                    specs.append(json.loads(json.dumps(_t)))
+                    break
+    except (OSError, ValueError):
+        pass
+    return specs
 
 
 TOOL_SPECS = _base_specs()
@@ -212,7 +198,7 @@ def tool_specs(snap=None):
     for _s in specs:
         if _s["function"]["name"] == "mcp_call":
             _s["function"]["description"] = (
-                "调用一个 MCP 工具并取回结果。args 须符合该工具参数结构。\n" + ROUTE_HINT)
+                _s["function"]["description"] + "\n" + ROUTE_HINT)
     _ = snap   # 刻意不用:见上面的"绝不能写会话状态"
     return specs
 
@@ -236,7 +222,7 @@ def catalog_text(snap, usable):
                        % (n, s.get("status") or "?", raw))
     if len(out) == 1:
         out.append("(清单为空:没有任何 server 被声明)")
-    out.append("先用 mcp_schema 取参数结构再 mcp_call;标了不可用的不要重试。")
+    out.append("不确定参数结构或调用报错后,先用 mcp_schema 核对再 mcp_call;标了不可用的不要重试。")
     return "\n".join(out)
 
 

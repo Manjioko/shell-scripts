@@ -98,10 +98,11 @@ def _note_path_grants(cmd, mode="rw"):
             _grant_path(line, "rw")
 
 
-def _path_guard(path, mode):
+def _path_guard(path, mode, purpose=""):
     """工作目录外访问闸(对应 bash path_access):返回 None=放行, 字符串=拒绝原因。"""
     if not path:
         return None
+    purpose = str(purpose or "").strip()
     p = os.path.realpath(os.path.expanduser(path))
     root = os.path.realpath(os.environ.get("WORK_ROOT") or os.getcwd())
     home = os.path.realpath(os.environ.get("HOME") or "")
@@ -127,10 +128,13 @@ def _path_guard(path, mode):
     auto = os.environ.get("AUTO_MODE") in ("full", "sandbox")
     _act = "写" if mode == "rw" else "读"
 
-    def _deny_status(rule):
+    def _audit_decision(rule, decision):
         from wchat_py import audit as _au
         _au.record(os.environ.get("AUTO_AUDIT_LOG", ""), "path", rule=rule,
-                   decision="auto_deny", path=path)
+                   decision=decision, path=path, purpose=purpose)
+
+    def _deny_status(rule):
+        _audit_decision(rule, "auto_deny")
         # 拒绝只给"哪条规则 + 命中的路径",不回显处置建议(那是给模型的)。
         # 与硬墙拒绝、人工确认块同一个形状(render.reject_line)。
         from wchat_py.render import reject_line as _reject
@@ -146,7 +150,9 @@ def _path_guard(path, mode):
         from wchat_py.render import confirm_block
         if not confirm_block("高危路径(不可%s)" % _act, mark=path,
                              strict=True, ask="是否放行"):
+            _audit_decision("P1", "human_deny")
             return "用户拒绝访问: %s" % path
+        _audit_decision("P1", "human_allow")
         return None
     if auto:
         if mode == "r":
@@ -165,7 +171,9 @@ def _path_guard(path, mode):
     if not confirm_block("工作目录外%s" % _act, mark=path,
                          strict=False, ask="是否放行"):
         reject_line("⛔ 用户拒绝%s" % _act, mark=path)
+        _audit_decision("OUT", "human_deny")
         return "用户拒绝访问工作目录外文件: %s" % path
+    _audit_decision("OUT", "human_allow")
     # 记账要在**拿到许可之后**,而且记的是实际被问的那条路径(不是 key:
     # 旧实现这里写的是未定义变量 `key`,NameError 一抛,授权永远记不上,
     # 于是同一个目录每次访问都要再问人 —— 这就是"多次授权"的来源之一)。

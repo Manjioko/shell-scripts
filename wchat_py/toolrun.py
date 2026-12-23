@@ -628,7 +628,7 @@ def _run_tool(name, args_json):
         resolved = os.path.expanduser(path)
         if not os.path.isabs(resolved):
             resolved = os.path.join(os.getcwd(), resolved)
-        _deny = _path_guard(resolved, "r")
+        _deny = _path_guard(resolved, "r", purpose=a.get("purpose") or "")
         if _deny:
             return _deny
         work_root = os.environ.get("WORK_ROOT") or os.getcwd()
@@ -644,8 +644,22 @@ def _run_tool(name, args_json):
             _deny = _path_guard(_gp, "r")
             if _deny:
                 return _deny
-        content, status = grep(a.get("pattern") or "", _gp,
-                               int(os.environ.get("GREP_MAX_MATCHES", "200")),
+        try:
+            _mm_env = int(os.environ.get("GREP_MAX_MATCHES", "200"))
+        except ValueError:
+            _mm_env = 200
+        _mm_raw = a.get("max_matches")
+        if _mm_raw is None or _mm_raw == "":
+            _mm = _mm_env
+        else:
+            try:
+                _mm = int(_mm_raw)
+            except (TypeError, ValueError):
+                return "错误:max_matches 必须是正整数,收到 %r" % (_mm_raw,)
+            if _mm <= 0:
+                return "错误:max_matches 必须是正整数,收到 %r" % (_mm_raw,)
+        _mm = max(1, min(_mm, 5000))
+        content, status = grep(a.get("pattern") or "", _gp, _mm,
                                int(os.environ.get("GREP_MAX_COL", "500")), work_root)
         if status:
             _status(status)

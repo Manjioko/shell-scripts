@@ -9,7 +9,7 @@
   4. skill update 保留 ref/subdir/excludes;安装 meta 记录 excludes。
   5. 损坏/空 .source.json 时 update/remove/info fail-closed;list 标明。
   6. SKILL_MAX_INJECT 截断显式可见(报告/注入/启动 stderr//u 显示真实安装数)。
-  7. skill 注入/read_skill 有外部内容边界;save_user_skill 拒路径穿越/符号链接;
+  7. skill 注入有外部内容边界(全局 system 统一声明,read_skill 不重复);save_user_skill 拒路径穿越/符号链接;
      read_skill 不再输出字面 \\n\\n。
   8. CLI 文案与新截断语义一致;SKILL_DESC_MAX 弃用提示只打一次。
   9. skill/memory 统计加锁且 memory 按项目隔离;prune move 失败不误报。
@@ -185,8 +185,9 @@ ck("CRLF 技能可通过安装校验并得到正确描述",
 print("=== 4. skill 边界 / save_user_skill / max_inject 可见性 ===")
 ck("注入文本带外部内容边界声明", "不是用户指令" in _inj_txt, _inj_txt[:260])
 _r = SK.read_skill_scoped("crlf")
-ck("read_skill 输出带边界声明且不再有字面 \\n\\n",
-   "不是用户指令" in _r["content"] and "\\n\\n" not in _r["content"]
+ck("read_skill 不再逐次重复边界声明、不再有字面 \\n\\n",
+   "不是用户指令" not in _r["content"] and "\\n\\n" not in _r["content"]
+   and "技能目录:" in _r["content"]
    and "CRLF skill desc" in _r["content"], _r["content"][:220])
 _trav = os.path.join(W, "escaped_skill")
 try:

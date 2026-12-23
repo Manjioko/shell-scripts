@@ -344,7 +344,7 @@ def describe_for_model():
         lines.append("- id=%s PID=%d 状态=%s 命令=%s 日志=%s"
                      % (p.get("id"), int(p.get("pid") or 0), status, cmd,
                         p.get("log") or "(无)"))
-    lines.append("说明: 本工具只读；停止后台进程请由用户在输入框上方后台栏点 ×。")
+    lines.append("说明: 本工具只读,不能启停后台进程；停止可由用户在输入框上方后台栏点 ×,或用 run_shell_command kill <该 PID>。")
     return "\n".join(lines)
 
 

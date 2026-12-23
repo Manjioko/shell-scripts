@@ -41,8 +41,8 @@ def marker_text():
         n = 0
     ct = os.environ.get("CT_HOME") or os.path.join(os.environ.get("HOME", ""), ".ct")
     alog = os.environ.get("AUTO_AUDIT_LOG") or os.path.join(ct, "auto", "audit.log")
-    return ("\033[2m⚡ auto=%s · 本次会话已自动放行 %d 次 · 审计 %s · -noauto 关闭 · "
-            "Ctrl+C 两次中止并急停\033[0m" % (tier, n, alog.replace(os.path.expanduser("~"), "~")))
+    return ("\033[2m⚡ auto=%s · 本次会话已自动放行 %d 次 · 审计 %s · /noauto 关闭 · "
+            "退出 /q\033[0m" % (tier, n, alog.replace(os.path.expanduser("~"), "~")))
 
 
 def enable(tier):
@@ -171,7 +171,7 @@ def enable(tier):
     os.environ["WCHAT_AUTO_BACKUPS"] = "0"
     audit.record(alog, "session", verdict="started", tier=tier, work_root=root,
                  backup=bdir, rollback=_git_rev())
-    w("\033[1;31m  ⚡ auto 已开启\033[0m \033[2m审计: %s · 备份: %s · 急停: Ctrl+C 两次\033[0m\n\n"
+    w("\033[1;31m  ⚡ auto 已开启\033[0m \033[2m审计: %s · 备份: %s · 关闭: /noauto\033[0m\n\n"
       % (alog, bdir))
     os.environ["WCHAT_AUTO_APPROVALS"] = "0"
     w(marker_text() + "\n")

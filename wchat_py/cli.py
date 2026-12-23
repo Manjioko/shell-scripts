@@ -369,7 +369,7 @@ def _shell_approved(cmd, strict=True, reason=None):
     return confirm_block("需要人工确认", strict=strict, mark=(reason or ""))
 
 
-from wchat_py.prompts import AUTO_FINAL_SYS as _AFS, AUTH_HEAD as _AH, AUTH_TAIL as _AT
+from wchat_py.prompts import AUTO_FINAL_SYS as _AFS, AUTH_HEAD as _AH, AUTH_TAIL as _AT, SYSTEM_CORE as _SYSTEM_CORE
 from wchat_py.session import Aborted          # Ctrl+C 打断本轮的信号(见 session.Aborted)
 AUTO_FINAL_SYS = _AFS
 AUTH_SYS = _AH + "{workdir}" + _AT
@@ -660,8 +660,8 @@ def _retry_after_compact(session, msgs, err):
 
 
 def _system_prompt_text():
-    """单轮(-st)与 REPL 共用的 system:基础句 + 技能清单 + MCP 清单(与 master 一致)。"""
-    base = "You are a helpful assistant."
+    """单轮(-st)与 REPL 共用的 system:核心规则 + 工作目录 + 技能/记忆/MCP 注入。"""
+    base = _SYSTEM_CORE
     # **告诉模型它自己的工作目录(WORK_ROOT)**:否则 system 里唯一的绝对路径是记忆库的
     # topics 目录(见下方 memory.injection),模型会张冠李戴地把"记忆目录"答成"当前工作目录"
     # (用户实报:问"你的工作目录是什么"答成 ~/.ct/memory/<proj>-<hash>)。切换工作目录后本

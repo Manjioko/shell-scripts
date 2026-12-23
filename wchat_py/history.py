@@ -1,11 +1,11 @@
 """history —— 历史存档里的**纯 JSON 变换**(迁移自 wchat.sh 的 save_history/get_history)。
 
 只摘"消息结构的变形"这两段,上屏/文件名清洗/全局赋值/文件 IO 全留 bash:
-  · `strip_injected`    —— system 注入段(技能/记忆/auto/MCP)的统一剥离口。`pack`(bash
+  · `strip_injected`    —— system 运行时注入段(技能/记忆等)的统一剥离口。`pack`(bash
                             存盘路)与 `session.save_history`(Python 存盘路)共用它,
                             免得"两条存盘路各剥各的,其中一条忘了剥";
   · `pack`              —— 存盘前把 messages 包成存档对象,并**剥掉 system 里的注入段**
-                           (技能/auto/MCP 清单不随历史存档,加载时重新注入最新列表);
+                           (技能/记忆清单不随历史存档,加载时重新注入最新列表);
   · `drop_orphan_tools` —— 加载时剔除"孤儿 tool"(前一条不是含其 tool_call_id 的
                            assistant),否则 API 400 且无输出。
 
@@ -52,8 +52,8 @@ def pack(messages_json: str, model: str, thinking: str,
     """存盘对象:`{model, messages(已剥注入段), thinking:{type}, reasoning_effort, stream}`。
 
     剥离 = `.content | split($mark)[0] | split($mark2)[0] | split($mark3)[0]`:
-    每刀取第一次出现**之前**的部分(标记不在则原样)。auto 注入段必须剥,否则下次普通模式
-    加载这份历史,system 里还写着"当前处于 auto 模式"。
+    每刀取第一次出现**之前**的部分(标记不在则原样)。运行时注入段必须剥,否则下次
+    会话加载这份历史会带着过期的技能/记忆内容。
     """
     msgs = json.loads(messages_json)
     strip_injected(msgs, (mark, mark2, mark3))
