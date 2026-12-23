@@ -836,6 +836,23 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
                 return
+            # 拖拽/复制进来的本地文件路径 → 真正插入文件/图片占位(不再只是普通文本)。
+            try:
+                from wchat_py import repl as _repl0
+                _paths = _repl0.paste_file_paths(data)
+            except Exception:
+                _paths = []
+            if _paths:
+                for _fp in _paths:
+                    try:
+                        self._insert_placeholder_line(_repl0._file_placeholder(_fp))
+                    except Exception:
+                        pass
+                try:
+                    self.focus()
+                except Exception:
+                    pass
+                return
             if "\n" not in data:
                 # 单行:自己插(不再 await super(),否则会与 MRO 里的基类 _on_paste 各插一遍)。
                 r = self._replace_via_keyboard(data, *self.selection)
@@ -893,6 +910,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     pass
                 return
             text = self._restore_pastes(text)     # 粘贴占位 → 全文(在清空前、投递前换回)
+            self._pastes.clear()                   # 已提交:不再长期占用内存保存大段粘贴全文
             self.text = ""
             try:
                 self.cursor_location = (0, 0)
@@ -1022,8 +1040,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 from wchat_py import repl as _repl
             except Exception:
                 return
-            ct = os.environ.get("CT_HOME") or os.path.join(os.environ.get("HOME", ""), ".ct")
-            clip_dir = os.path.join(ct, "clip")
+            try:
+                clip_dir = _cimg.session_clip_dir()
+            except Exception:
+                ct = os.environ.get("CT_HOME") or os.path.join(
+                    os.environ.get("HOME", ""), ".ct")
+                clip_dir = os.path.join(ct, "clip", str(os.getpid()))
             try:
                 path = _cimg._clip_image_file(clip_dir)
             except Exception:
@@ -1038,6 +1060,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             else:
                 try:
                     self.app.bell()
+                except Exception:
+                    pass
+                try:
+                    self.app._mount(Text("（未检测到剪贴板图片，或读取失败；可直接把图片文件拖入或点 ＋ 选择）",
+                                         style="dim"), sep=False, force_scroll=True)
                 except Exception:
                     pass
 
@@ -4804,11 +4831,31 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._run_turn(text)
 
         def _drain_pending(self):
-            """worker(orchestrate)在每小轮边界调用:取出并清空累积的补充消息(线程安全)。"""
+            """worker(orchestrate)在每小轮边界调用:取出并清空累积的补充消息(线程安全)。
+
+            必须在**进队列后/消费时**补做与主提交一致的占位解析:否则等待期间粘贴的
+            图片/文件占位会被当普通文本注入,附件直接丢失。这里返回结构化 dict
+            (text/images/warnings),由 session.orchestrate 挂上图片并显示警告。"""
             out = []
             try:
+                from wchat_py import repl as _replp
+            except Exception:
+                _replp = None
+            try:
                 while True:
-                    out.append(self._pending.get_nowait())
+                    raw = self._pending.get_nowait()
+                    if _replp is not None and not isinstance(raw, dict):
+                        try:
+                            _prep = _replp.prepare_user_input(str(raw))
+                            # 纯文本仍返回字符串(保持 handle_line/poller 的旧契约);
+                            # 带图片或解析警告时返回结构化 dict,供 orchestrate 挂图/提示。
+                            if not _prep.get("images") and not _prep.get("warnings"):
+                                raw = _prep.get("text") or ""
+                            else:
+                                raw = _prep
+                        except Exception:
+                            raw = str(raw)
+                    out.append(raw)
             except queue.Empty:
                 pass
             return out
@@ -4985,6 +5032,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 def run_tui(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_change=None,
             token_info=None):
     try:
+        try:
+            from wchat_py import clipimg as _clip
+            _clip.prune_old_clip_dirs()
+        except Exception:
+            pass
         _app = make_app(handle_line, banner=banner, on_meta=on_meta, first_turn=first_turn,
                         on_workdir_change=on_workdir_change, token_info=token_info)
         # 鼠标捕获开关:Textual 全屏默认开鼠标捕获(\x1b[?1000h 等),终端会把"文件拖拽"当
@@ -5009,6 +5061,11 @@ def run_tui(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_c
             _render.set_line_hook(None)
             _render.set_history_hook(None)
             _render.set_term_cols(0)      # 退出 TUI 恢复真实终端宽度
+        except Exception:
+            pass
+        try:
+            from wchat_py import clipimg as _clip
+            _clip.cleanup_session_clip()
         except Exception:
             pass
     return 0

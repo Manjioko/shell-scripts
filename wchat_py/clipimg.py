@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def _run(args, timeout=3, **kwargs):
@@ -172,6 +173,9 @@ def _clip_image_file(clip_dir):
         data, ext = _grab_wsl()
     elif os.environ.get("WAYLAND_DISPLAY"):
         data, ext = _grab_wayland()
+        if not data or not ext:
+            # Wayland 没有 wl-paste / 取不到时回退 X11(XWayland 下 xclip 往往可用)
+            data, ext = _grab_x11()
     else:
         data, ext = _grab_x11()
     if not data or not ext:
@@ -184,3 +188,55 @@ def _clip_image_file(clip_dir):
         return path
     except OSError:
         return None
+
+
+def clip_base_dir():
+    """剪贴板图片根目录(遵循 CT_HOME,便于测试隔离)。"""
+    ct = os.environ.get("CT_HOME") or os.path.join(
+        os.environ.get("HOME", "") or os.path.expanduser("~"), ".ct")
+    return os.path.join(ct, "clip")
+
+
+def session_clip_dir():
+    """当前会话私有目录:不同 wchat 进程互不共享。"""
+    return os.path.join(clip_base_dir(), str(os.getpid()))
+
+
+def cleanup_session_clip():
+    """退出 TUI 时删掉本会话的剪贴板临时图片(避免截图长期留在磁盘)。"""
+    try:
+        shutil.rmtree(session_clip_dir(), ignore_errors=True)
+    except Exception:
+        pass
+
+
+def prune_old_clip_dirs(max_age=7 * 86400):
+    """启动时清理陈旧剪贴板目录/遗留文件;只删超过 max_age 且非本进程的项。"""
+    base = clip_base_dir()
+    try:
+        if not os.path.isdir(base):
+            return 0
+        now = time.time()
+        mypid = str(os.getpid())
+        n = 0
+        for name in os.listdir(base):
+            p = os.path.join(base, name)
+            try:
+                age = now - os.path.getmtime(p)
+            except OSError:
+                continue
+            if name == mypid:
+                continue
+            if age < max_age:
+                continue
+            try:
+                if os.path.isdir(p) and not os.path.islink(p):
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    os.unlink(p)
+                n += 1
+            except OSError:
+                pass
+        return n
+    except Exception:
+        return 0

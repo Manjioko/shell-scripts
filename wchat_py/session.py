@@ -59,6 +59,7 @@ class Session:
     flash_model: str = ""
     auto_tiers: list = field(default_factory=lambda: ["sandbox", "full"])
     input_images: list = field(default_factory=list)
+    vision_disabled: bool = False
     deny_streak: int = 0
     deny_streak_max: int = 3
     allow_ro: list = field(default_factory=list)
@@ -523,6 +524,86 @@ def _data_url(path):
 PENDING_PREFIX = "【用户在等待你时补充了以下信息,请在继续完成当前任务的同时一并考虑】"
 
 
+def _user_image_caption(path):
+    """用户附图 caption:保留路径(回收后唯一重看抓手)+ 条件式指引(不要多调 read_image)。"""
+    return ("用户粘贴的图片: %s（这张图已随本条消息附上:你现在看得到画面就直接作答,"
+            "不要重复调用 read_image;看不到时(例如它已被回收)再调用本工具重看）" % path)
+
+
+def _emit_dim(msg):
+    try:
+        from wchat_py.render import dim_after as _dim
+        sys.stdout.write(" " + _dim(" ", msg) + "\n")
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+
+def _attach_user_images(content, image_paths, emit=True):
+    """校验/加载/登记一批用户图片,返回 (带 caption+IMGREF 的文本, 成功数, 缩过数, 警告列表)。
+
+    任何加载失败都**跳过该图**并返回警告,绝不把原路径当 data URL 注册(否则请求会带
+    非法 image_url)。同时做批量硬上限检查,避免一次贴很多图把当前请求打爆。
+    """
+    import os as _os
+    if not image_paths:
+        return content, 0, 0, []
+    from wchat_py import img as _img
+    from wchat_py import imgstate as _ist
+    try:
+        _maxside = int(_os.environ.get("IMG_INLINE_MAX_SIDE") or 2048)
+    except ValueError:
+        _maxside = 2048
+    budget = _ist.env_int("IMG_LIVE_BUDGET_TOKENS", 6000)
+    hard_toks = _ist.env_int("IMG_LIVE_HARD_TOKENS", 0)
+    if hard_toks <= 0 and budget > 0:
+        hard_toks = budget * 2
+    max_bytes = _ist.env_int("IMG_LIVE_MAX_BYTES", 12 * 1024 * 1024)
+    base_n, base_toks, base_bytes = _ist.live_stats()
+    add_toks = add_bytes = 0
+    ok_blocks, warnings, fails = [], [], []
+    ok = shrunk = 0
+    n = len(image_paths)
+    for _p in image_paths:
+        info = _img.load_image(_p, _maxside)
+        if not info or not info.get("url"):
+            why = (info or {}).get("error") or "无法读取图片"
+            warnings.append("图片未能附加: %s(%s)" % (_p, why))
+            fails.append("(图片未能附加: %s — %s)" % (_os.path.basename(str(_p)), why))
+            continue
+        actual = int(info.get("actual_side") or 0)
+        orig = int(info.get("orig_side") or 0)
+        cost = _ist.est_tokens(actual)
+        b64len = int(info.get("bytes") or len(info.get("url") or ""))
+        if hard_toks > 0 and base_toks + add_toks + cost > hard_toks:
+            why = "超出本会话图片预算(IMG_LIVE_HARD_TOKENS=%d),已跳过" % hard_toks
+            warnings.append("图片未能附加: %s(%s)" % (_p, why))
+            fails.append("(图片未能附加: %s — %s)" % (_os.path.basename(str(_p)), why))
+            continue
+        if max_bytes > 0 and base_bytes + add_bytes + b64len > max_bytes:
+            why = "超出本会话图片字节上限(IMG_LIVE_MAX_BYTES=%d),已跳过" % max_bytes
+            warnings.append("图片未能附加: %s(%s)" % (_p, why))
+            fails.append("(图片未能附加: %s — %s)" % (_os.path.basename(str(_p)), why))
+            continue
+        if orig and actual and actual < orig:
+            if emit:
+                _emit_dim("⤷ %s 已缩到 %dpx(精度随之下调)" % (_os.path.basename(_p), actual))
+            shrunk += 1
+        ref = _ist.register_image_url(_p, info["url"], actual, src="user")
+        ok_blocks.append(_user_image_caption(_p) + "\n[[IMGREF:%s]]" % ref)
+        add_toks += cost
+        add_bytes += b64len
+        ok += 1
+    parts = []
+    if content:
+        parts.append(content)
+    parts.extend(ok_blocks)
+    parts.extend(fails)
+    if emit and ok:
+        _emit_dim("🖼 %d/%d 张原图已随本轮消息交给主模型(其中 %d 张已缩过)" % (ok, n, shrunk))
+    return "\n".join(parts), ok, shrunk, warnings
+
+
 def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queue=None):
     """带工具续发的一轮编排（llm/tool 可注入，便于离线自测配对）。
 
@@ -565,33 +646,18 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
             pass
 
     if session.input_images:
-        from wchat_py import img as _img
-        from wchat_py import cli as _cli
-        try:
-            _maxside = int(os.environ.get("IMG_INLINE_MAX_SIDE") or 2048)
-        except ValueError:
-            _maxside = 2048
-        _markers = []
-        _shrunk = 0
-        _n = len(session.input_images)
-        for _p in session.input_images:
-            _url, _mime, _orig, _actual = _img.load_data_url(_p, _maxside)
-            if _orig and _actual and _actual < _orig:
-                from wchat_py.render import dim_after as _dim1
-                sys.stdout.write(" " + _dim1(" ", "⤷ %s 已缩到 %dpx(精度随之下调)"
-                                             % (os.path.basename(_p), _actual)) + "\n")
-                _shrunk += 1
-            from wchat_py.imgstate import register_image_url
-            # src="user":回收时用户亲手粘的图最后才踢(docs §十六 F-2)
-            _ref = register_image_url(_p, _url, _actual, src="user")
-            _markers.append("[[IMGREF:%s]]" % _ref)
-        from wchat_py.render import dim_after as _dim
-        sys.stdout.write(" " + _dim(" ", "🖼 %d/%d 张原图已随本轮消息交给主模型"
-                                    "(其中 %d 张已缩过)" % (_n, _n, _shrunk)) + "\n")
-        sys.stdout.flush()
-        msgs.append({"role": "user",
-                     "content": content + ("\n" if content else "") + "\n".join(_markers)})
+        _imgs_in = list(session.input_images)
         session.input_images = []
+        if getattr(session, "vision_disabled", False):
+            for _p in _imgs_in:
+                _emit_dim("⚠ 当前模型不支持图片输入,已跳过: %s" % _p)
+            content = (content + ("\n" if content else "") +
+                       "(系统提示:当前模型不支持图片输入,已跳过 %d 张图片)" % len(_imgs_in))
+        else:
+            content, _ok_n, _sh_n, _warns = _attach_user_images(content, _imgs_in)
+            for _w in _warns:
+                _emit_dim("⚠ " + _w)
+        msgs.append({"role": "user", "content": content})
     else:
         msgs.append({"role": "user", "content": content})
     _persist()
@@ -646,9 +712,31 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
         # 多条**合并成一条** user,强前缀 PENDING_PREFIX;放在压缩之后(压缩会重写 msgs)。
         if poll_queue is not None and _r > 0:
             try:
-                _pend = [str(x) for x in (poll_queue() or []) if str(x).strip()]
+                _raw_pend = list(poll_queue() or [])
             except Exception:
-                _pend = []
+                _raw_pend = []
+            _pend = []
+            for _x in _raw_pend:
+                if isinstance(_x, dict):
+                    _pt = str(_x.get("text") or "")
+                    for _pw in (_x.get("warnings") or []):
+                        _emit_dim("⚠ " + str(_pw))
+                    _pimgs = _x.get("images") or []
+                    if _pimgs and getattr(session, "vision_disabled", False):
+                        for _pp in _pimgs:
+                            _emit_dim("⚠ 当前模型不支持图片输入,已跳过: %s" % _pp)
+                        _pt = (_pt + ("\n" if _pt else "") +
+                               "(系统提示:当前模型不支持图片输入,已跳过 %d 张图片)" % len(_pimgs))
+                    elif _pimgs:
+                        _pt, _pok, _psh, _pwarns = _attach_user_images(_pt, _pimgs)
+                        for _pw in _pwarns:
+                            _emit_dim("⚠ " + str(_pw))
+                    if str(_pt).strip():
+                        _pend.append(_pt)
+                else:
+                    _sx = str(_x).strip()
+                    if _sx:
+                        _pend.append(_sx)
             if _pend:
                 msgs.append({"role": "user", "content": PENDING_PREFIX + "\n" + "\n".join(_pend)})
                 _persist()
@@ -693,6 +781,21 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
                 pass
             return _err
         if err:
+            # 端点拒绝图片(模型不具备视觉能力):记住并丢掉活图,重试一次不带图的请求;
+            # 否则用户每贴一次图都会稳定 400,且历史里一直带着 image_url 永不恢复。
+            try:
+                from wchat_py import img as _img, imgstate as _ist
+                if (not getattr(session, "vision_disabled", False)
+                        and _ist.live_stats()[0] > 0 and _img.reject_wording(err)):
+                    session.vision_disabled = True
+                    _n_drop = len(_ist.live_items())
+                    for _fp, _st in list(_ist.live_items()):
+                        _ist.drop_ref(_st.get("ref"), "vision-unsupported")
+                    _emit_dim("⚠ 当前模型不支持图片输入,已移除 %d 张图片并自动重试不带图的请求" % _n_drop)
+                    _persist()
+                    continue
+            except Exception:
+                pass
             # 请求失败自愈(对齐 master retry_after_compact):判定是上下文越界就
             # 压缩后重发一次。没有它,越界 = 直接失败,用户手动重发又付一次全量输入。
             try:

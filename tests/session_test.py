@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """session.Session.from_env 自检：env 字段正确读入 + usage_lines 反映真实值。末行 RESULT ...。"""
+import base64
 import os
 import sys
 import tempfile
@@ -484,7 +485,8 @@ import re as _re
 from wchat_py import request as _req, imgstate as _imgstate
 
 _img = os.path.join(tempfile.mkdtemp(), "a.png")
-open(_img, "wb").write(b"\x89PNG\r\n")
+open(_img, "wb").write(base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC"))
 _si = Session()
 _si.input_images = [_img]
 _cap = {}

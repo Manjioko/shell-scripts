@@ -114,7 +114,8 @@ def expand_refs(messages, ref_map, gone_pre, gone_hint):
             txt = _trim(_drop(c, known))
             if gone:
                 txt += "\n%s(%d 张本次不在上下文),需要时重新调用 read_image" % (gone_pre, len(gone))
-            parts.append({"type": "text", "text": txt})
+            if txt:
+                parts.append({"type": "text", "text": txt})
             m2["content"] = parts
         else:
             m2["content"] = "%s\n%s\n%s" % (gone_pre, _trim(_drop(c, gone)), gone_hint)

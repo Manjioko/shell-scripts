@@ -1534,6 +1534,23 @@ async def _app_paste_check():
         for _ in range(20):
             await pilot.pause()
         ck("21 聚焦输入框粘贴不双写", inp.text == "/home/u/a.txt", repr(inp.text))
+        # 粘贴/拖拽的是现存图片文件 → 应变成图片占位(而不是只留路径文本)
+        import tempfile as _tf21
+        _fd, _fp = _tf21.mkstemp(suffix=".png")
+        os.write(_fd, b"\x89PNG\r\n\x1a\n")
+        os.close(_fd)
+        try:
+            inp.text = ""
+            app.post_message(_ev21.Paste(_fp))
+            for _ in range(20):
+                await pilot.pause()
+            ck("21 粘贴现存图片路径 → 转成图片占位",
+               ("📋 [图片] " + _fp) in inp.text, repr(inp.text))
+        finally:
+            try:
+                os.unlink(_fp)
+            except OSError:
+                pass
 
 
 try:

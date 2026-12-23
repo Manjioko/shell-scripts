@@ -20,65 +20,233 @@ import sys
 from . import _contract
 
 
-def load_data_url(path, max_side=2048):
-    """读图片为 data URL,超过 max_side 先缩(Pillow 优先, 否则 macOS sips)。
-    返回 (url, mime, orig_side, actual_side)。失败返回 (path, "", 0, 0)。"""
+def _magic_mime(data):
+    """只靠文件头识别常见图片格式;识别不了返回空串。"""
+    if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) >= 33 and data[12:16] == b"IHDR":
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")) and len(data) >= 13:
+        return "image/gif"
+    if data.startswith(b"BM") and len(data) >= 14:
+        return "image/bmp"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def _encode_resized(im, side, fmt):
+    """按格式编码缩放后的图片。JPEG 保持 JPEG(避免 PNG 体积暴涨);其余转 PNG。"""
+    import io
+    from PIL import Image as _I
+    if fmt in ("JPEG", "JPG"):
+        if im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=88, optimize=True)
+        return buf.getvalue(), "image/jpeg"
+    if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+        if im.mode == "P":
+            im = im.convert("RGBA")
+    elif im.mode not in ("RGB", "L"):
+        im = im.convert("RGB")
+    buf = io.BytesIO()
+    im.save(buf, format="PNG", optimize=True)
+    return buf.getvalue(), "image/png"
+
+
+def load_image(path, max_side=2048, max_bytes=None):
+    """读取并验证一张本地图片,返回 dict:
+      {url, mime, orig_side, actual_side, width, height, bytes, error}
+    失败时 url=None,error 为面向用户的中文原因(绝不返回原路径冒充 URL)。
+
+    与 `toolrun._encode_variant` 同口径的关键点:缩放不放大;不需要动就保留原字节/格式;
+    JPEG 缩放后仍出 JPEG(原用户上传路径曾一律转 PNG,体积/画质双输)。
+    """
     import base64
+    import io
     import mimetypes
     import os
+    import shutil
     import subprocess
-    mime = mimetypes.guess_type(path)[0] or "image/png"
-    orig = actual = 0
-    data = None
+    import tempfile
+    out = {"url": None, "mime": "", "orig_side": 0, "actual_side": 0,
+           "width": 0, "height": 0, "bytes": 0, "error": ""}
     try:
-        from PIL import Image
-        im = Image.open(path)
-        orig = max(im.size)
-        if max_side and orig > max_side:
-            im.thumbnail((max_side, max_side))
-            import io
-            buf = io.BytesIO()
-            im.convert("RGB").save(buf, format="PNG")
-            data = buf.getvalue()
-            mime = "image/png"
-            actual = max_side
-        else:
-            actual = orig
+        p = os.path.expanduser(str(path or ""))
     except Exception:
-        data = None
-    if data is None:
+        p = ""
+    if not p or not os.path.isfile(p):
+        out["error"] = "文件不存在或不是普通文件"
+        return out
+    try:
+        with open(p, "rb") as f:
+            head = f.read(64)
+        fsize = os.path.getsize(p)
+    except OSError as e:
+        out["error"] = "无法读取文件: %s" % (e.strerror or e)
+        return out
+    if fsize <= 0:
+        out["error"] = "文件为空"
+        return out
+    if fsize > int(os.environ.get("IMG_UPLOAD_MAX_FILE_BYTES") or 64 * 1024 * 1024):
+        out["error"] = "原图文件过大(超过 IMG_UPLOAD_MAX_FILE_BYTES)"
+        return out
+    try:
+        mb = int(max_bytes) if max_bytes is not None else int(
+            os.environ.get("IMG_LIVE_MAX_BYTES") or 12 * 1024 * 1024)
+    except (TypeError, ValueError):
+        mb = 12 * 1024 * 1024
+    try:
+        max_side = int(max_side or 0)
+    except (TypeError, ValueError):
+        max_side = 2048
+
+    try:
+        import PIL  # noqa: F401
+        _have_pil = True
+    except Exception:
+        _have_pil = False
+
+    # 1) Pillow:能解码/验证 + 精确缩放 + 保格式
+    if _have_pil:
         try:
-            import shutil
-            if max_side and shutil.which("sips"):
-                g = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", path],
-                                   capture_output=True, text=True)
-                nums = [int(x.split(":")[1]) for x in g.stdout.splitlines()
-                        if "pixel" in x and x.split(":")[1].strip().isdigit()]
-                if nums:
-                    orig = max(nums)
-                    actual = orig
-                if nums and max(nums) > max_side:
-                    import tempfile
+            from PIL import Image, ImageOps
+            with Image.open(p) as _raw:
+                fmt = (_raw.format or "").upper()
+                _raw.load()
+                im = ImageOps.exif_transpose(_raw) if hasattr(ImageOps, "exif_transpose") else _raw.copy()
+                if im is None:
+                    im = _raw.copy()
+                ow, oh = _raw.size
+                w0, h0 = im.size
+                need = bool(max_side and max(w0, h0) > max_side)
+                if not need:
+                    with open(p, "rb") as f:
+                        data = f.read()
+                    mime = Image.MIME.get(fmt) or mimetypes.guess_type(p)[0] or _magic_mime(data) or "image/png"
+                    b64 = (len(data) + 2) // 3 * 4
+                    if mb > 0 and b64 > mb:
+                        out["error"] = "图片过大(base64 %d 字节超过 IMG_LIVE_MAX_BYTES=%d)" % (b64, mb)
+                        return out
+                    out.update({"url": "data:%s;base64,%s" % (mime, base64.b64encode(data).decode()),
+                                "mime": mime, "orig_side": max(ow, oh),
+                                "actual_side": max(w0, h0), "width": w0, "height": h0,
+                                "bytes": b64})
+                    return out
+                _ladder = inline_sides(str(max_side), os.environ.get("IMG_INLINE_SHRINK", "1"),
+                                        os.environ.get("IMG_INLINE_SHRINK_LADDER", "1536 1024 768")).split()
+                _sides = []
+                for x in _ladder:
+                    try:
+                        xi = int(x)
+                    except ValueError:
+                        continue
+                    if xi > 0 and xi not in _sides:
+                        _sides.append(xi)
+                if max_side > 0 and max_side not in _sides:
+                    _sides.append(max_side)
+                last_err = "缩图失败"
+                for sside in _sides:
+                    try:
+                        work = im.copy()
+                        work.thumbnail((sside, sside))
+                        data, mime = _encode_resized(work, sside, fmt)
+                    except Exception as e:
+                        last_err = "编码失败: %s" % e
+                        continue
+                    b64 = (len(data) + 2) // 3 * 4
+                    if mb > 0 and b64 > mb:
+                        last_err = "压到最长边 %dpx 后仍超过 IMG_LIVE_MAX_BYTES(%d 字节)" % (sside, mb)
+                        continue
+                    out.update({"url": "data:%s;base64,%s" % (mime, base64.b64encode(data).decode()),
+                                "mime": mime, "orig_side": max(ow, oh),
+                                "actual_side": int(max(work.size)), "width": work.size[0],
+                                "height": work.size[1], "bytes": b64})
+                    return out
+                out["error"] = last_err
+                return out
+        except Exception as e:
+            # Pillow 在场却打不开/解码失败 → 明确判损坏,不回退裸字节(否则坏图会进请求)
+            out["error"] = "无法解码图片(文件损坏或格式不支持): %s" % (str(e).splitlines()[0] if str(e) else type(e).__name__)
+            return out
+
+    # 2) 无 Pillow:macOS sips 兜底(读尺寸/缩放)
+    if shutil.which("sips"):
+        try:
+            g = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", p],
+                               capture_output=True, text=True)
+            nums = [int(x.split(":")[1]) for x in g.stdout.splitlines()
+                    if "pixel" in x and ":" in x and x.split(":")[1].strip().isdigit()]
+            if nums:
+                ow, oh = nums[0], nums[1]
+                if max_side and max(ow, oh) > max_side:
                     tmp = tempfile.mktemp(suffix=".png")
-                    r = subprocess.run(["sips", "-Z", str(max_side), path, "--out", tmp],
+                    r = subprocess.run(["sips", "-Z", str(max_side), p, "--out", tmp],
                                        capture_output=True, text=True)
                     if r.returncode == 0 and os.path.isfile(tmp):
                         with open(tmp, "rb") as f:
                             data = f.read()
                         os.unlink(tmp)
-                        mime = "image/png"
-                        actual = max_side
-        except Exception:
-            data = None
-    if data is None:
-        try:
-            with open(path, "rb") as f:
-                data = f.read()
-            actual = actual or orig
-        except OSError:
-            return (path, "", 0, 0)
-    return ("data:%s;base64,%s" % (mime, base64.b64encode(data).decode()),
-            mime, orig, actual)
+                        ratio = float(max_side) / max(ow, oh)
+                        w, h = max(1, round(ow * ratio)), max(1, round(oh * ratio))
+                        b64 = (len(data) + 2) // 3 * 4
+                        if mb > 0 and b64 > mb:
+                            out["error"] = "压到最长边 %dpx 后仍超过 IMG_LIVE_MAX_BYTES(%d 字节)" % (max_side, mb)
+                            return out
+                        out.update({"url": "data:image/png;base64,%s" % base64.b64encode(data).decode(),
+                                    "mime": "image/png", "orig_side": max(ow, oh),
+                                    "actual_side": max(w, h), "width": w, "height": h, "bytes": b64})
+                        return out
+                with open(p, "rb") as f:
+                    data = f.read()
+                mime = _magic_mime(data) or mimetypes.guess_type(p)[0] or ""
+                if not mime:
+                    out["error"] = "无法识别图片格式(文件损坏或格式不支持)"
+                    return out
+                b64 = (len(data) + 2) // 3 * 4
+                if mb > 0 and b64 > mb:
+                    out["error"] = "图片过大(base64 %d 字节超过 IMG_LIVE_MAX_BYTES=%d)" % (b64, mb)
+                    return out
+                out.update({"url": "data:%s;base64,%s" % (mime, base64.b64encode(data).decode()),
+                            "mime": mime, "orig_side": max(ow, oh), "actual_side": max(ow, oh),
+                            "width": ow, "height": oh, "bytes": b64})
+                return out
+        except Exception as e:
+            out["error"] = "sips 处理失败: %s" % e
+            return out
+
+    # 3) 无 Pillow/sips:只接受文件头可识别的格式;超过 max_side 无法缩放时明确提示
+    mime = _magic_mime(head + b"")
+    if not mime:
+        out["error"] = "无法识别图片格式(文件损坏或格式不支持)"
+        return out
+    try:
+        with open(p, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        out["error"] = "无法读取文件: %s" % e
+        return out
+    b64 = (len(data) + 2) // 3 * 4
+    if mb > 0 and b64 > mb:
+        out["error"] = "图片过大(base64 %d 字节超过 IMG_LIVE_MAX_BYTES=%d)" % (b64, mb)
+        return out
+    out.update({"url": "data:%s;base64,%s" % (mime, base64.b64encode(data).decode()),
+                "mime": mime, "orig_side": 0, "actual_side": 0,
+                "width": 0, "height": 0, "bytes": b64})
+    return out
+
+
+def load_data_url(path, max_side=2048):
+    """兼容旧接口:返回 (url, mime, orig_side, actual_side);失败 url 为 None。
+
+    调用方(用户上传)应优先用 `load_image()` 拿 error 原因,不要再把原路径当 url。
+    """
+    r = load_image(path, max_side=max_side)
+    if not r.get("url"):
+        return (None, "", 0, 0)
+    return (r["url"], r.get("mime") or "", r.get("orig_side") or 0,
+            r.get("actual_side") or 0)
 
 
 def _not_then_support(lc: str) -> bool:

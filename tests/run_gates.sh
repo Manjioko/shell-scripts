@@ -333,6 +333,12 @@ GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('提示词 review 修复(docs/prompts-review-fixes.md):工具描述与实现一致(shell越界写/reason/去w3m·web_fetch纯Python·skill限制范围·memory直接read·后台停止流程)/MCP路径与schema时机一致+mcp_admin单一真源/system核心规则与外部数据边界/AUTH字数统一/auto横幅去Ctrl+C/purpose入审计/max_matches生效/技能800字硬约束')
 
+GATE_NAMES+=('图片输入修复')
+GATE_CMDS+=('python3 tests/image_input_review_fixes_test.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('图片上传/输入框 review 修复(docs/image-input-review-fixes.md):坏图不冒充URL/坏占位不泄漏且告警/用户图caption带路径/纯图无空text/pending队列图片解析/模型拒图重试与vision_disabled/拖拽路径转占位/剪贴板会话隔离清理/-img校验')
+
 # ⚠ 新闸门一律**追加在末尾**,别插在 主套件 之前:上面两处 `i == 9` 是按索引认主套件的
 #   (LIST_ONLY 与执行循环各一处),插中间会让"跳过慢闸门"的特例指到别的闸门上 ——
 #   这种"索引当身份证"的写法本就脆,但一次改动只治一个病,这里先不顺手重构。

@@ -537,12 +537,19 @@ def _default_meta(action, arg, session=None):
         return True
     if action == "image":
         from wchat_py.cli import inp_msg
-        from wchat_py.session import Session, add_image
+        from wchat_py.session import add_image
         if not arg:
             inp_msg("用法: -img <图片路径>")
         else:
-            add_image(sess, arg)
-            inp_msg("[图片] %s" % arg)
+            p = os.path.expanduser(arg.strip().strip("'\""))
+            if not os.path.isfile(p):
+                inp_msg("⚠ 图片不存在或无法读取: %s" % p)
+            elif not _is_image(p):
+                inp_msg("⚠ 不是支持的图片格式(仅 JPEG/PNG/GIF/WebP/BMP): %s" % p)
+            else:
+                _grant_read(p)
+                add_image(sess, p)
+                inp_msg("[图片] %s" % p)
         return True
     if action == "clear":
         sys.stdout.write("\033[H\033[2J")
@@ -641,34 +648,113 @@ def _one_line_err(e):
     return s.splitlines()[0] if s else repr(e)
 
 
-def parse_placeholders(text):
-    """把 Ctrl-F/@ 带进来的占位行解析成授权 + 转述(等价 bash parse_placeholders)。
-    返回 (新文本, 图片路径列表)。"""
-    imgs = []
-    out = []
+def _placeholder_path(line, prefix):
+    """从占位行取路径:只去掉行尾的零宽原子标记与行尾 \r,
+    不用通用 strip()(会弄坏文件名首尾的合法空格),也不删路径中间的零宽字符。"""
+    p = line[len(prefix):]
+    if p.endswith("\r"):
+        p = p[:-1]
+    p = p.rstrip("\u200b")
+    if p and not os.path.isfile(p):
+        _alt = p.strip()
+        if _alt and os.path.isfile(_alt):
+            return _alt
+    return p
+
+
+def parse_placeholders_full(text):
+    """把 Ctrl-F / 粘贴占位行解析成 (新文本, 图片路径列表, 警告列表)。
+
+    与旧 `parse_placeholders` 的区别:
+      · 非法/不存在的图片占位**必须被消费掉并产出警告**,不能原样漏给模型;
+      · 文件占位不存在/不是文本同样给警告,不留原始占位行;
+      · 只剥占位行尾的零宽标记,不破坏正文/路径里的其它字符。
+    """
+    imgs, out, warnings = [], [], []
     for line in (text or "").split("\n"):
         raw = line
-        line = line.replace("\u200b", "")
-        if line.startswith(_PLACE_IMG):
-            p = line[len(_PLACE_IMG):].strip()
-            if os.path.isfile(p) and _is_image(p):
+        clean = line.rstrip("\u200b")
+        if clean.startswith(_PLACE_IMG):
+            p = _placeholder_path(line, _PLACE_IMG)
+            if p and os.path.isfile(p) and _is_image(p):
                 imgs.append(p)
                 _grant_read(p)
-                continue
-        elif line.startswith(_PLACE_FILE):
-            p = line[len(_PLACE_FILE):].strip()
-            if os.path.isfile(p) and _is_text_file(p):
+            else:
+                why = "文件不存在" if not p or not os.path.isfile(p) else "不是支持的图片格式"
+                warnings.append("图片未能附加: %s(%s)" % (p or "(空路径)", why))
+            continue
+        if clean.startswith(_PLACE_FILE):
+            p = _placeholder_path(line, _PLACE_FILE)
+            if p and os.path.isfile(p) and _is_text_file(p):
                 _grant_read(p)
                 # 直接给内容(小文件),大文件/转换失败退回"给路径 + 分页读"。见 _autoread_block。
                 out.append(_autoread_block(p))
-                continue
-        elif line.startswith(_PLACE_SKIP):
-            p = line[len(_PLACE_SKIP):].strip()
+            else:
+                why = "文件不存在" if not p or not os.path.isfile(p) else "不是支持的文本格式"
+                warnings.append("文件未能附加: %s(%s)" % (p or "(空路径)", why))
+            continue
+        if clean.startswith(_PLACE_SKIP):
+            p = _placeholder_path(line, _PLACE_SKIP)
             out.append("(用户尝试选择文件: %s,但该文件不是文本/图片格式,已被跳过。"
                        "请勿尝试读取;如需处理请告知用户先转换格式。)" % p)
             continue
         out.append(raw)
-    return "\n".join(out), imgs
+    return "\n".join(out), imgs, warnings
+
+
+def parse_placeholders(text):
+    """兼容旧接口:返回 (新文本, 图片路径列表);警告请用 `parse_placeholders_full`。"""
+    t, imgs, _w = parse_placeholders_full(text)
+    return t, imgs
+
+
+def prepare_user_input(text):
+    """TUI 队列/提交共用的用户输入准备结果(dict: text/images/warnings)。"""
+    t, imgs, warns = parse_placeholders_full(text)
+    return {"text": t, "images": imgs, "warnings": warns}
+
+
+def paste_file_paths(text):
+    """终端拖拽/粘贴进来的纯文件路径 → 真实绝对路径列表(非文件返回 [])。
+
+    支持单文件/多文件(每行一个)、成对引号、file:// URI、WSL 下 Windows 盘符路径。
+    只在**每一行都是现存绝对文件**时返回,普通文本永远按文本走,不误伤。"""
+    if not text or not str(text).strip():
+        return []
+    from urllib.parse import unquote, urlparse
+    out = []
+
+    def _one(raw):
+        s = str(raw or "").strip()
+        if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+            s = s[1:-1].strip()
+        if not s:
+            return ""
+        if s.lower().startswith("file://"):
+            try:
+                u = urlparse(s)
+                s = unquote(u.path or "")
+            except Exception:
+                return ""
+        if ":" in s and len(s) >= 3 and s[1] == ":" and s[2] in ("\\", "/"):
+            if _is_wsl_env():
+                try:
+                    s = _win_to_wsl_path(s)
+                except Exception:
+                    pass
+        s = os.path.expanduser(s)
+        if not os.path.isabs(s) or not os.path.isfile(s):
+            return ""
+        return s
+
+    for ln in str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if not ln.strip():
+            continue
+        p = _one(ln)
+        if not p:
+            return []
+        out.append(p)
+    return out
 
 
 def _grant_read(path):
@@ -704,12 +790,20 @@ def session_text_handler(session, call_llm, run_tool, out=None, write_final=True
                 pass
 
     def handler(text):
-        text, _imgs = parse_placeholders(text)
+        text, _imgs, _warns = parse_placeholders_full(text)
+        for _w in _warns:
+            try:
+                out.write("⚠ %s\n" % _w)
+                out.flush()
+            except Exception:
+                pass
         if _imgs:
             try:
                 session.input_images.extend(_imgs)
             except Exception:
                 pass
+        if _warns and not _imgs and not (text or "").strip():
+            return
         try:
             r = orchestrate(session, text, call_llm, run_tool, poll_queue=poll_queue)
         except Aborted as _ab:
