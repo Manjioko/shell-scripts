@@ -629,8 +629,8 @@ try:
     from wchat_py.render import display_width as _dw  # noqa: E402
     _lf = asyncio.run(_line_fit_check())
     _lines = _lf.get("lines", [])
-    ck("一行不折:展开块高 == 可见行数(无折行)",
-       bool(_lines) and _lf.get("height") == len(_lines),
+    ck("一行不折:展开块高 == 可见行数 + 明细框上下边框2(无折行)",
+       bool(_lines) and _lf.get("height") == len(_lines) + 2,
        "height=%r lines=%r" % (_lf.get("height"), _lines))
     ck("一行不折:每行显示宽度不超过控件宽度",
        bool(_lines) and all(_dw(x) <= _lf.get("width", 0) for x in _lines),
@@ -750,6 +750,16 @@ async def _height_scroll_check():
         res["expanded_w"] = w.region.width
         res["head_h"] = w._head_widget.size.height
         res["detail_h"] = w._detail_scroll.size.height
+        try:
+            res["border_top"] = str(w.styles.border_top[0])
+        except Exception:
+            res["border_top"] = ""
+        try:
+            res["detail_border_top"] = str(w._detail_scroll.styles.border_top[0])
+        except Exception:
+            res["detail_border_top"] = ""
+        res["head_y"] = w._head_widget.region.y
+        res["detail_y"] = w._detail_scroll.region.y
         res["detail_virtual_h"] = w._detail_scroll.virtual_size.height
         res["max_scroll"] = w._detail_scroll.max_scroll_y
         res["scroll_color"] = str(w._detail_scroll.styles.scrollbar_color)
@@ -776,12 +786,17 @@ async def _height_scroll_check():
 try:
     _hs = asyncio.run(_height_scroll_check())
     ck("限高:长明细折叠态仍只占 1 行", _hs.get("collapsed_h") == 1, repr(_hs.get("collapsed_h")))
-    ck("限高:展开态含外框总高 17 行(内容 15 + 上下边框 2)",
-       _hs.get("expanded_h") == 17 and _hs.get("expanded_content_h") == 15
-       and _hs.get("head_h") == 1 and _hs.get("detail_h") == 14,
+    ck("限高:头行在框外(1行)+ 明细 stream box(内容14+边框2)= 总高17",
+       _hs.get("expanded_h") == 17 and _hs.get("expanded_content_h") == 17
+       and _hs.get("head_h") == 1 and _hs.get("detail_h") == 14
+       and _hs.get("border_top") in ("", "none", "None"),
        repr((_hs.get("expanded_h"), _hs.get("expanded_content_h"),
-             _hs.get("head_h"), _hs.get("detail_h"))))
-    ck("限宽:展开 stream box 外宽上限 96 列(宽屏不铺满内容区)",
+             _hs.get("head_h"), _hs.get("detail_h"), _hs.get("border_top"))))
+    ck("stream box 只包明细:头行在上方、明细框有 round 边框",
+       _hs.get("detail_border_top") == "round"
+       and _hs.get("head_y", 0) < _hs.get("detail_y", 0),
+       repr((_hs.get("head_y"), _hs.get("detail_y"), _hs.get("detail_border_top"))))
+    ck("限宽:展开态宽度上限 96 列(宽屏不铺满内容区)",
        _hs.get("expanded_w") == 96, repr(_hs.get("expanded_w")))
     ck("滚动条:明细区用强调紫 #bd93f9(与内容区灰色整体滚动条区分)",
        "189, 147, 249" in _hs.get("scroll_color", ""), repr(_hs.get("scroll_color")))

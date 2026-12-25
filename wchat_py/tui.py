@@ -567,8 +567,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
           点击头行展开；
         - 展开态按真实到达顺序交错显示「思考摘要 + 工具调用横幅/状态摘要」(不改变 tf=1/2)；
           思考每段只显示首个非空行(超宽截断/后续行丢弃并补 …)；
-        - 展开态是限宽 stream box:宽 100%、上限 96 列,圆角灰框 + 内边距;
-          内容区最高 15 行(头 1 行 + 明细最多 14 行),含上下边框总高 17 行;
+        - 头行【处理中/处理完成】在 stream box **外面**,只有展开的明细套圆角灰框:
+          宽 100%、上限 96 列;明细框内容区最高 14 行(含边框总高 16,加头行共 17);
           超出由明细区原生竖向滚动(滚轮/滚动条均可,滚动条紫色与内容区整体区分),
           头行固定不动、始终可点收起；
         - 运行中展开时自动跟随到最底部;用户手动上滚后暂停跟随,滚回底部恢复;
@@ -581,8 +581,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
           .content 还发现不了)。所以拼文本方法刻意叫 `_build_text()`。
         """
 
-        # 外框/排版常量必须与 CSS 同步:
-        # 外宽上限 96 列;展开态左右边框 2 + 内边距 2 + 明细滚动条 1 = 5 列装饰。
+        # 排版常量必须与 CSS 同步:
+        # 外宽上限 96 列;展开明细框左右边框 2 + 内边距 2 + 明细滚动条 1 = 5 列装饰。
         _MAX_COLS = 96
         _CHROME_COLS = 5
 
@@ -674,7 +674,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
         @classmethod
         def _budget(cls, prefix_width=0):
-            """一行可用宽度:内容区宽度与 96 列外宽取小,再扣边框/内边距/滚动条。"""
+            """一行可用宽度:内容区宽度与 96 列外宽取小,扣明细框边框/内边距/滚动条。"""
             try:
                 from wchat_py.render import term_cols as _tc
                 base = int(_tc())
@@ -776,8 +776,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 return
             try:
                 if self._expanded:
-                    # 只认头行(含外框顶边):点击落在明细滚动区里时不误收起。
-                    # 带边框后事件 y 是相对目标控件的本地 0,必须用 screen_y 与明细区屏幕行比较。
+                    # 只认头行:点击落在明细滚动区里时不误收起。
+                    # 用 screen_y 与明细区屏幕行比较(不依赖有无边框的本地 y 偏移)。
                     sy = getattr(event, "screen_y", None)
                     d = self._detail_scroll
                     if sy is not None and d is not None:
@@ -2276,16 +2276,17 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            用 margin-top 而不是插空 Static:空 Static 会被"无纯空白子件"的闸门判红,
            且会污染消息列表。continuation(工具块的框线/状态行)不加 .blk。 */
         #content .blk { margin-top: 1; }
-        /* -simplest 活动折叠块:折叠态单行无框;展开态是限宽 stream box(外宽 ≤96 列),
-           圆角灰框 + 内边距,内容区最高 15 行(头1+明细14)加上下边框总高 17 行;
+        /* -simplest 活动折叠块:头行【处理中/处理完成】在框外,只有展开的明细在 stream box 里。
+           头行 always 无框;展开态明细框圆角灰框 + 内边距,内容最多 14 行(加边框总高 16),
            超出在明细区原生竖向滚动,滚动条用强调紫与内容区灰色整体滚动条区分。 */
         #content .activity { pointer: pointer; width: 100%; max-width: 96;
                             height: auto; max-height: 17; overflow: hidden;
                             padding: 0; border: none; background: transparent; }
-        #content .activity.expanded { border: round #6a6a6a; padding: 0 1; }
+        #content .activity.expanded { border: none; padding: 0; }
         #content .activity > .activity-head { height: 1; width: 1fr; padding: 0; pointer: pointer; }
-        #content .activity > .activity-detail { display: none; height: auto; max-height: 14;
-                            overflow-y: auto; overflow-x: hidden; padding: 0; border: none;
+        #content .activity > .activity-detail { display: none; height: auto; max-height: 16;
+                            overflow-y: auto; overflow-x: hidden; padding: 0 1;
+                            border: round #6a6a6a; background: transparent;
                             scrollbar-size-vertical: 1; scrollbar-color: #bd93f9;
                             scrollbar-color-hover: #d0b0ff; scrollbar-color-active: #e6c8ff;
                             scrollbar-background: transparent;
