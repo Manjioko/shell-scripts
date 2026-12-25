@@ -614,6 +614,38 @@ def _h14_msg(hint):
             "或把安装交给人工执行;不要改用别的源、也不要用 curl|sh 绕" % hint)
 
 
+# H6 展示用:取完整目标(如 `~/.ssh/id_rsa` 而不是 `~/.ssh/`、`.npmrc` 而不是裸后缀)。
+# 只用于命中提示,不参与判定(判定仍走 hd_re_secret_dir 等原正则)。
+_SECRET_TARGET_RE = re.compile(
+    r"(?:(?:~|\$\{?HOME\}?|/Users/[^/\s\"']+|/home/[^/\s\"']+|\.)/)?"
+    r"\.(?:ssh|aws|gnupg|subversion|docker|kube|config/(?:gh|gcloud|azure)"
+    r"|ct/(?:config|history|mcporter\.json)(?:\.bak)?|mcporter)"
+    r"(?:/[^\s;&|<>()'\"`,]+)?"
+    r"|(?<![A-Za-z0-9])(?:(?:~|\$\{?HOME\}?|/Users/[^/\s\"']+|/home/[^/\s\"']+)/)?"
+    r"\.(?:npmrc|netrc|_netrc|pypirc|htpasswd|pgpass|git-credentials)"
+    r"|(?<![A-Za-z0-9])spnego-machine(?![A-Za-z0-9])",
+    _ASCII)
+
+
+def _h14reg_hit(c):
+    """H14 换源命中提示:取「哪个源参数 + 值」,而不只是 flag 名。
+
+    与规则判定口径对齐(规则认 `-i https://…` / 环境变量 / `brew tap https://…`,
+    旧 detail 只查长 flag,于是 `pip install -i https://evil/x pkg` 的弹窗里
+    命中显示成包名,完全看不见换源这回事)。
+    """
+    m = re.search(
+        r"(?:--index-url|--extra-index-url|--registry|--find-links)(?:=|\s+)\S+"
+        r"|(?:^|\s)-i\s+https?://\S+"
+        r"|(?:PIP_INDEX_URL|PIP_EXTRA_INDEX_URL|NPM_CONFIG_REGISTRY|YARN_REGISTRY)"
+        r"=[^\s;&|]+"
+        r"|brew\s+tap\s+https?://\S+",
+        c or "", _ASCII)
+    if not m:
+        return ""
+    return m.group(0).strip()[:120]
+
+
 def _frag(rid, c):
     """best-effort 复刻 bash hd_note_hit 的 (命中: …) 片段：取决定该规则的正则首个匹配。"""
     def first(names, text):
@@ -630,7 +662,13 @@ def _frag(rid, c):
     if rid == "H3":
         return first(("hd_re_wipe_root", "hd_re_wipe_flag"), _safe(hd.mask_readonly, c))
     if rid == "H4":
-        return first(("hd_re_disk",), _safe(hd.mask_readonly, c))
+        _mc = _safe(hd.mask_readonly, c)
+        # hd_re_disk 只匹配到 `of=/dev/disk`,真实设备 `/dev/disk4` 的数字会被切掉 →
+        # 弹窗里写「of=/dev/disk」误导(看着像磁盘整盘,实际是分区/具体盘)。这里补全。
+        _mm = re.search(r"dd[ \t][^;&|]*of=/dev/(?:r?disk|sd|nvme|hd)[A-Za-z0-9]*", _mc, _ASCII)
+        if _mm:
+            return _mm.group(0).strip()
+        return first(("hd_re_disk",), _mc)
     if rid == "H5":
         # 与 _has_write 同口径:在 _write_view(只留真重定向的 `>`)里找命中的**重定向目标**。
         # 提不出干净目标时给写动词;再提不出给一句干净描述 —— 绝不再吐 `>`/`1`/`$b` 这类碎片。
@@ -646,8 +684,12 @@ def _frag(rid, c):
         mm = re.search(getattr(R, "hd_re_write_verb"), cc, _ASCII)
         return mm.group(0) if mm else ""
     if rid == "H6":
-        return first(("hd_re_secret_dir", "hd_re_keychain", "hd_re_keyfile", "hd_re_shadow"),
-                     _safe(hd.mask_msg, _strip_comments_safe(c)))
+        _mc = _safe(hd.mask_msg, _strip_comments_safe(c))
+        _m = _SECRET_TARGET_RE.search(_mc)
+        if _m:
+            _t = _m.group(0).strip()
+            return _t.rstrip("/") if _t.endswith("/") and _t.count("/") > 1 else _t
+        return first(("hd_re_secret_dir", "hd_re_keychain", "hd_re_keyfile", "hd_re_shadow"), _mc)
     if rid == "H7":
         return first(("hd_re_force_push", "hd_re_history_rewrite"), c)
     if rid == "H8":
@@ -655,16 +697,20 @@ def _frag(rid, c):
     if rid == "H9":
         return first(("hd_re_killhost",), c)
     if rid == "H10":
-        return first(("hd_re_secret_ref",), c)
+        # curl -F file=@.env 的正则命中片段带语法前缀 `@`,人看着像邮箱/装饰;去掉。
+        return first(("hd_re_secret_ref",), c).lstrip("@<=")
     if rid == "H11":
+        _multi = len([_ln for _ln in (c or "").splitlines() if _ln.strip()]) > 1
+        _pfx = lambda idx: ("第%d行 " % (c[:idx].count("\n") + 1)) if _multi else ""
         mm = re.search(getattr(R, "hd_re_sys_redirect_wide"), c, _ASCII)
         if not mm:
             mm = re.search(getattr(R, "hd_re_sys_redirect"), c, _ASCII)
         if mm:
-            return "第%d行 %s" % (c[:mm.start()].count("\n") + 1, mm.group(0))
+            return _pfx(mm.start()) + mm.group(0)
         mm = re.search(r"(?:^|[ \t=&])(/(?:etc|usr|bin|sbin|System|Library|var|private)/[^\s;&|<>()]*)", c)
         if mm:
-            return "第%d行 %s" % (c[:mm.start(1)].count("\n") + 1, mm.group(1))
+            return _pfx(mm.start(1)) + mm.group(1)
+        return ""
     if rid == "H13":
         mm = re.search(
             r"(?:defaults\s+(?:write|delete|read\[)|plutil\s+(?:-replace|-insert|-remove|-convert)|"
@@ -706,9 +752,9 @@ def detail(cmd, auto=False):
     if not r:
         return r, s, ""
     if r == "H14":
-        mm = re.search(r"--index-url|--registry|--extra-index-url|--find-links", c)
-        if mm:
-            return r, s, _MSGS.get("H14REG", "") + "(命中: %s)" % mm.group(0)
+        _reg = _h14reg_hit(c)
+        if _reg:
+            return r, s, _MSGS.get("H14REG", "") + "(命中: %s)" % _reg
         _hint = _h14_hint(c)
         # 普通安装(brew/pip/npm …):命中 = 要装的**包名**。原来 _h14_msg 根本没拼 (命中: …),
         # 弹窗里只有规则号、没有"命中什么"(用户实报"有些权限弹窗没有命中信息")。

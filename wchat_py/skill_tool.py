@@ -382,8 +382,11 @@ def _confirm_available():
     return sys.stdin.isatty()
 
 
-def _ask_human(title, text, ask, strict=True):
-    """把 `text` 摊给人看,再问一句。返回是否批准;原因写进 `_REASON`。"""
+def _ask_human(title, text, ask, strict=True, mark=""):
+    """把 `text` 摊给人看,再问一句。返回是否批准;原因写进 `_REASON`。
+
+    `mark`: 弹窗里的命中摘要(TUI 弹窗会盖住 stdout 预览,不能只靠"见上")。
+    """
     sys.stdout.write(text.rstrip("\n") + "\n")
     sys.stdout.flush()
     _hook = None
@@ -396,14 +399,24 @@ def _ask_human(title, text, ask, strict=True):
         _REASON[0] = "no_tty"
         return False
     from wchat_py.render import confirm_block
-    ok = confirm_block(title, strict=strict, ask=ask)
+    ok = confirm_block(title, strict=strict, ask=ask, mark=mark)
     _REASON[0] = "human_yes" if ok else "human_no"
     return ok
 
 
-def _confirm_and_record(text):
-    """install/update 的确认回调。strict:装进来的是一段常驻上下文、模型**可能照着执行**的第三方文本。"""
-    return _ask_human("安装第三方技能(来源见上)", text, ask="是否安装")
+def _confirm_and_record(text, mark="", title="安装第三方技能"):
+    """install/update 的确认回调。strict:装进来的是一段常驻上下文、模型**可能照着执行**的第三方文本。
+
+    标题含来源不再写"来源见上":TUI 弹窗会盖住 stdout 的预览文字,来源必须进 mark。
+    """
+    return _ask_human(title, text, ask="是否安装", mark=mark)
+
+
+def _make_confirm(mark="", title="安装第三方技能"):
+    """SI.preview_and_install 只回调 confirm(text);用闭包把摘要带进去。"""
+    def _confirm(text):
+        return _confirm_and_record(text, mark=mark, title=title)
+    return _confirm
 
 
 def _as_bool(v, default=True):
@@ -570,7 +583,9 @@ def _do_install(a):
 
     _REASON[0] = ""
     # ⚠ 只有 `ask` 才要人确认。授权通过 / auto 点名过的**绝不能再问一遍**。
-    _confirm = _confirm_and_record if verdict == "ask" else None
+    _m_skill = name or (", ".join(str(x) for x in skills[:3]) if skills else "")
+    _mark = ("技能 %s · " % _m_skill if _m_skill else "") + "来自 %s" % source
+    _confirm = _make_confirm(_mark) if verdict == "ask" else None
     res = SI.preview_and_install(source, skills=skills, name_override=name,
                                  dry_run=False, confirm=_confirm, scope=scope)
     return _finish_install(res, source, verdict, "install", scope=scope)
@@ -672,7 +687,8 @@ def _do_update(a):
             "继续更新会用来源里的版本覆盖它们;旧目录会另存为 .bak-%s-<时间戳> 备份,"
             "改过的内容不会凭空消失,但不会再是当前版本。"
             % (name, len(dirty), source, _which, name),
-            ask="是否覆盖")
+            ask="是否覆盖",
+            mark="技能 %s · %d 个文件有本地改动 · 来自 %s" % (name, len(dirty), source))
         if not ok:
             why = _REASON[0] or "human_no"
             _audit(why, action="update", source=source, skill=name, dirty=len(dirty), **sf)
@@ -685,7 +701,8 @@ def _do_update(a):
 
     _REASON[0] = ""
     # 无本地改动 + 非 ask ⇒ 不需要再问。有改动时人**已经**在上面那一问里表态了。
-    _confirm = _confirm_and_record if (verdict == "ask" and not need_ask) else None
+    _confirm = (_make_confirm("技能 %s · 来自 %s" % (name, source), title="更新第三方技能")
+                if (verdict == "ask" and not need_ask) else None)
     # `only_names` 是必须的:多技能来源里只更新**这一个**,不能把同来源的其余技能
     # 一起覆盖(`force=True` 会逐个盖过去)。
     res = SI.preview_and_install(fetch_source, dry_run=False, force=True,
@@ -736,7 +753,7 @@ def _do_remove(a):
             return _deny_text("remove", "非交互环境,没有人能确认")
         _REASON[0] = ""
         ok = _ask_human("删除技能", "即将把技能 %s 移进 .trash(不真删,可恢复)。"
-                        % name, ask="是否删除")
+                        % name, ask="是否删除", mark="技能 %s" % name)
         if not ok:
             _audit(_REASON[0] or "human_no", action="remove", skill=name, **sf)
             return "已取消删除 %s,未改动任何文件。" % name

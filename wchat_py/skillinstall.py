@@ -805,15 +805,16 @@ def install_one(info, spec, commit="", force=False, dry_run=False,
 
 
 # ─────────────────────────────────────────────────────────── CLI
-def _ask(question, ask="是否继续"):
+def _ask(question, ask="是否继续", mark=""):
     """yes/no 提问(装技能)。统一走 render.confirm_block,不再自带自己的语法。
 
     非 tty(管道/CI)一律当"否" —— fail-closed,不能因为读不到人就把东西装进去。
+    `mark`: 弹窗里的命中摘要(如技能名);全部为 None 时保持原样。
     """
     if not sys.stdin.isatty():
         return False
     from wchat_py.render import confirm_block
-    return confirm_block(question.rstrip("?？"), ask=ask)
+    return confirm_block(question.rstrip("?？"), ask=ask, mark=mark)
 
 
 # ── 多技能:选出要装哪些(菜单 / --skill / --all)────────────────────
@@ -1169,7 +1170,10 @@ def _install_many(chosen, spec, commit, root, excludes, force, dry, yes,
     if dry:
         return "many", "", None
     if not yes:
-        if not _ask("安装这 %d 个技能?" % len(valid)):
+        _names = ", ".join(v[2]["name"] for v in valid[:6])
+        if len(valid) > 6:
+            _names += " 等 %d 个" % len(valid)
+        if not _ask("安装这 %d 个技能" % len(valid), mark="技能 %s" % _names):
             sys.stdout.write("已取消,未改动任何文件\n")
             return None, "", None
 
@@ -1321,7 +1325,7 @@ def cmd_add(argv):
                                      "截掉中间(优先句子边界);请把触发词放在开头或结尾\n"
                                      % info["desc_budget"])
                 if not yes and not dry:
-                    if not _ask("继续安装?"):
+                    if not _ask("继续安装", mark="技能 %s · 来自 %s" % (info["name"], spec["url"])):
                         sys.stdout.write("已取消,未改动任何文件\n")
                         return 0
                 dest, backup = install_one(info, spec, commit, force=force, dry_run=dry,

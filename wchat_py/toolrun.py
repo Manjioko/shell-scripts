@@ -1306,7 +1306,8 @@ def _run_tool(name, args_json):
                 # 确认块同一个 `,命中: xxx` 形状)。没有理由时(初审拒绝但没给原因 / 初审
                 # 异常判不出)也必须**明说兜底**,否则弹窗只剩一句"需要人工确认",用户
                 # 根本不知道为啥要授权(用户实报)。
-                _auth_reason = (_ars2 or "").strip()
+                from wchat_py.authparse import humanize_reason as _human_reason
+                _auth_reason = _human_reason((_ars2 or "").strip())
                 if not _auth_reason:
                     _auth_reason = ("初审未自动放行(未给出具体原因)" if _av2 == "N"
                                     else "初审不可用(安全兜底)")

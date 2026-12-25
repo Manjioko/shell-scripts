@@ -471,7 +471,8 @@ def _default_meta(action, arg, session=None):
         inp_msg('────────────────────────')
         if sys.stdin.isatty():
             from wchat_py.render import confirm_block
-            if not confirm_block("保存该技能", ask="是否保存", no_word="取消"):
+            if not confirm_block("保存该技能", mark="技能 %s · %s" % (_name, _label),
+                                 ask="是否保存", no_word="取消"):
                 inp_msg("已取消")
                 return True
         try:

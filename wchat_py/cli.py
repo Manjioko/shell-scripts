@@ -17,7 +17,7 @@ import sys
 
 # 流式取消通道(TUI 下 Ctrl+C 打断当前轮):实现在 wchat_py/cancel.py(纯 stdlib,不 import cli)。
 # 这里保留薄别名,维持 `cli.request_llm_cancel()` 等旧调用面不变。
-from wchat_py import cancel as _cancel
+from wchat_py import cancel as _cancel, authparse as _ap
 request_llm_cancel = _cancel.request
 clear_llm_cancel = _cancel.clear
 llm_cancelled = _cancel.cancelled
@@ -376,7 +376,7 @@ AUTH_SYS = _AH + "{workdir}" + _AT
 
 
 _VERDICT_RE = re.compile(
-    r"(?<![A-Za-z])(ALLOW|DENY|YES|NO|Y|N)(?![A-Za-z])", re.IGNORECASE)
+    r"(?<![A-Za-z])(ALLOW|DENY|YES|NO|Y|N)(?![A-Za-z0-9])", re.IGNORECASE)
 # 判定词前面常有的装饰:`**ALLOW**`、`- ALLOW`、`> ALLOW`、`1. ALLOW`、`【ALLOW】`
 _VERDICT_LEAD = " \t\r\n*_`#>~-•·)]}"
 _VERDICT_SEP = " \t\r\n:：,，。.、;；-—()（）[]【】\"'“”*_`"
@@ -413,6 +413,8 @@ def _parse_verdict(raw):
     lines = [l for l in lines if l][:5]      # 只在开头几行找,别扫到理由深处
     if not lines:
         return None, None
+    _nc = _ap.n_code_line(lines[0])  # 规范 N编号:原因(保留 N;展示层再翻人话)
+    if _nc: return "N", _nc
     for line in lines:
         for m in _VERDICT_RE.finditer(line):
             tok = m.group(1).upper()

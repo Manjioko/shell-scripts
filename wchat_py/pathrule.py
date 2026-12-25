@@ -109,38 +109,44 @@ def hard_deny_path(path, mode, auto_mode, home, work_root, subdirs, tmp_prefixes
     # 在 macOS 上把 /home/demo 拼成 /demo,反而把前缀带偏。
     home_n = os.path.realpath(home) if home else home
 
+    def _disp(p):
+        # 命中提示里把家目录缩成 ~(弹窗/拒绝行都看这个),其余路径原样。
+        if home_n and home_n != "/" and (p == home_n or p.startswith(home_n + "/")):
+            return "~" + p[len(home_n):]
+        return p
+
     # LINK:目录内豁免不成立(一条链接就能穿过整份名单)。必须排在最前。
     if _in_root(np, home, work_root) and link_escapes_root(np, home, work_root):
         rule, msg = "LINK", _MSG_LINK
-        note(np)
+        note(_disp(np))
         return {"rule": rule, "msg": msg}
 
     # P1:$HOME 下凭据/会话目录(用 home_n:见上面为什么要归一 home)
     for s in _HOME_CRED_SUBS:
         if np.startswith(home_n + "/" + s):
             rule, msg = "P1", _MSG_P1_HOMECRED
-            note(np)
+            note(_disp(np))
             return {"rule": rule, "msg": msg}
     for s in (home_n + "/.mcporter", home_n + "/.local/share/mcporter"):
         if np == s or np.startswith(s + "/"):
             rule, msg = "P1", _MSG_P1_HOMECRED
-            note(np)
+            note(_disp(np))
             return {"rule": rule, "msg": msg}
     # P1:他人家目录下的凭据目录
     if hd.foreign_cred_path(np, home, subdirs):
         rule, msg = "P1", _MSG_P1_FOREIGN
-        note(np)
+        note(_disp(np))
         return {"rule": rule, "msg": msg}
     # P1:工作目录外的凭据**文件名**
     if not _in_root(np, home, work_root):
         base = np.rsplit("/", 1)[-1]
         if base in _CRED_FILENAMES:
             rule, msg = "P1", _MSG_P1_FILE
-            note(np)
+            note(_disp(np))
             return {"rule": rule, "msg": msg}
         if np.endswith(_CRED_EXT) or base in ("id_rsa", "id_ed25519", "id_ecdsa"):
             rule, msg = "P1", _MSG_P1_KEY
-            note(np)
+            note(_disp(np))
             return {"rule": rule, "msg": msg}
 
     # P2/P3(仅写侧)
@@ -157,7 +163,7 @@ def hard_deny_path(path, mode, auto_mode, home, work_root, subdirs, tmp_prefixes
         #   正常的 /tmp 临时文件照旧放行(见上面那条 return)。
         if np == home_n or re.match(re.escape(home_n) + r"/\.[A-Za-z]", np):
             rule, msg = "P2", _MSG_P2_HOME
-            note(np)
+            note(_disp(np))
             return {"rule": rule, "msg": msg}
         for tp in _TMP_LITERALS + list(tmp_prefixes):
             if np == tp or np.startswith(tp + "/"):
@@ -167,7 +173,7 @@ def hard_deny_path(path, mode, auto_mode, home, work_root, subdirs, tmp_prefixes
         for sp in _SYS_PREFIXES:
             if np == sp or np.startswith(sp + "/"):
                 rule, msg = "P2", _MSG_P2_SYS
-                note(np)
+                note(_disp(np))
                 return {"rule": rule, "msg": msg}
         if auto_mode:
             if not (np == work_root or np.startswith(work_root + "/")):

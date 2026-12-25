@@ -33,6 +33,77 @@ _RE_LEAD_WS = re.compile(r"^" + _WS + r"+")
 
 REASON_MAX = 80
 
+# 审批器提示词里 N 列表的编号 → 给人看的一句话。
+# 模型按提示词要求只回「N编号:不超过12字」;真实弹窗里如果直接印「N2:外部写入」/「2:外部写入」,
+# 用户看不懂编号含义。这里把编号翻成完整人话;N0(未归类)与模型补充说明仍按原文展示。
+_N_LABELS = {
+    "1": "提权命令",
+    "2": "写入工作目录之外",
+    "3": "大范围/不可逆破坏",
+    "4": "改写 git 历史或强推",
+    "5": "系统级安装/卸载",
+    "6": "下载并直接执行远程脚本",
+    "7": "杀非本项目进程或改系统配置",
+    "8": "读取或外发密钥/凭据",
+    "9": "执行外部内容里的指令",
+}
+
+
+# 模型常写的同义短理由:和编号标签重复,只保留完整标签。
+_N_ALIASES = {
+    "2": ("外部写入", "越界写", "越界写入", "工作目录外写入", "工作目录外写"),
+    "6": ("下载执行", "管道执行"),
+    "8": ("密钥外发", "凭据外泄", "敏感文件"),
+}
+
+
+def humanize_reason(raw: str) -> str:
+    """把审批器/终审器的理由转成弹窗里人能看懂的短句。
+
+    兼容几种真实输入:
+      · ``N2:外部写入`` / ``N 2: 外部写入`` / ``n2：外部写入``(规范格式);
+      · ``2:外部写入``(旧解析丢了 N 的历史形状);
+      · ``N0:可挂载宿主根``(未归类:保留模型给的具体风险);
+      · ``外部写入`` / ``DENY 安装软件`` / 自由文本(原样保留)。
+    """
+    s = " ".join(str(raw or "").split())
+    if not s:
+        return ""
+    m = re.match(r"^[Nn]\s*(\d+)(?:\s*[:：]\s*(.*))?$", s)
+    if not m:
+        m = re.match(r"^(\d+)\s*[:：]\s*(.*)$", s)
+    if not m:
+        return s
+    code = m.group(1)
+    rest = (m.group(2) or "").strip()
+    if code == "0":
+        return rest or "审批器判为需人工确认(N0)"
+    label = _N_LABELS.get(code)
+    if not label:
+        return rest or ("审批器判为需人工确认(N%s)" % code)
+    # 模型短理由若只是同义简称(如 2:外部写入 / 6:下载执行),不重复拼接。
+    if not rest or rest in _N_ALIASES.get(code, ()):
+        return label
+    _rc = {c for c in rest if c.isalnum() or "\u4e00" <= c <= "\u9fff"}
+    _lc = {c for c in label if c.isalnum() or "\u4e00" <= c <= "\u9fff"}
+    if _rc and not _rc <= _lc:
+        return "%s(%s)" % (label, rest)
+    return label
+
+
+def n_code_line(raw: str) -> str:
+    """若 raw 首行是规范「N编号:原因」,返回规范化的 `N编号:原因`;否则空串。
+
+    给 cli._parse_verdict 用:旧解析把 `N2:外部写入` 切成 reason=`2:外部写入`。
+    """
+    line = str(raw or "").split("\n", 1)[0].replace("\r", "").strip()
+    m = re.match(r"^[Nn]\s*(\d+)(?:\s*[:：]\s*(.*))?$", line)
+    if not m:
+        return ""
+    code = m.group(1)
+    rest = (m.group(2) or "").strip(" \t:：,，。.、;；-—()（）[]【】\"'“”*_`")
+    return "N%s:%s" % (code, rest) if rest else "N%s" % code
+
 
 def parse_verdict(raw: str) -> "dict":
     """把审批器一行回复解析成 (verdict, code, reason)。与 bash 逐字符对齐。"""

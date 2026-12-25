@@ -503,7 +503,7 @@ def _interactive(name_hint=""):
     if desc:
         entry["description"] = desc
     from wchat_py.render import confirm_block
-    if confirm_block("要加环境变量吗", ask="是否添加"):
+    if confirm_block("为「%s」添加环境变量" % name, ask="是否添加"):
         _out("  一行一个 KEY = 值;值请写 ${VAR} 引用你的环境变量,**不要粘明文密钥**")
         inp = _ask("  (如 TOKEN=${GITHUB_TOKEN}):", "").strip()
         env = []
@@ -639,7 +639,7 @@ def _do_add(argv):
         return 0
     if not o["yes"] and sys.stdin.isatty():
         from wchat_py.render import confirm_block
-        if not confirm_block("写入这份清单", ask="是否写入", no_word="取消"):
+        if not confirm_block("写入 MCP 清单", mark=path, ask="是否写入", no_word="取消"):
             _out("已取消,什么都没写。")
             return 1
 

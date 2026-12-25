@@ -548,6 +548,18 @@ def _recover_cmd():
     return "MCPORTER_CONFIG=%s npx -y %s list --json" % (mb.config_path(), mb.PKG)
 
 # ------------------------------------------------------------------ 分发
+def _grant_prompt(server, tool, args_obj):
+    """首次使用 MCP server 的确认标题/命中摘要(纯函数,便于测试)。"""
+    _args_txt = json.dumps(args_obj, ensure_ascii=False, separators=(",", ":"))
+    if len(_args_txt) > 160:
+        _args_txt = _args_txt[:159] + "…"
+    return (
+        "首次使用 MCP server「%s」" % server,
+        "调用 %s.%s(%s);授权后本会话内该 server 的全部工具都不再询问"
+        % (server, tool, _args_txt),
+    )
+
+
 def _mcp_in_auto():
     return bool((os.environ.get("AUTO_MODE") or os.environ.get("WCHAT_AUTO_MODE") or "").strip())
 
@@ -731,11 +743,8 @@ def _dispatch(name, args_json):
                         "MCP_GRANT_MODE=off。" % server)
             try:
                 from wchat_py.render import confirm_block
-                _ok_grant = confirm_block(
-                    "首次使用 MCP server「%s」,授权本会话" % server,
-                    "MCP %s.%s args=%s (粒度=server,不是单条 args)"
-                    % (server, tool, json.dumps(args_obj, ensure_ascii=False)[:240]),
-                    ask="是否授权")
+                _g_title, _g_mark = _grant_prompt(server, tool, args_obj)
+                _ok_grant = confirm_block(_g_title, _g_mark, ask="是否授权")
             except Exception:
                 _ok_grant = False
             if not _ok_grant:

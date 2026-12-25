@@ -98,6 +98,15 @@ def _note_path_grants(cmd, mode="rw"):
             _grant_path(line, "rw")
 
 
+def _show_path(path):
+    """确认/拒绝提示里的路径:家目录缩成 `~`,其余原样(保留用户/模型写出来的形态)。"""
+    p = str(path or "")
+    home = os.path.expanduser("~").rstrip("/")
+    if home and home != "/" and (p == home or p.startswith(home + "/")):
+        return "~" + p[len(home):]
+    return p
+
+
 def _path_guard(path, mode, purpose=""):
     """工作目录外访问闸(对应 bash path_access):返回 None=放行, 字符串=拒绝原因。"""
     if not path:
@@ -129,6 +138,8 @@ def _path_guard(path, mode, purpose=""):
     auto_mode = current_mode()
     auto = auto_mode in ("read", "sandbox", "full")
     _act = "写" if mode == "rw" else "读"
+    _act_word = "写入" if mode == "rw" else "读取"
+    _show = _show_path(path)
 
     def _audit_decision(rule, decision):
         from wchat_py import audit as _au
@@ -140,7 +151,7 @@ def _path_guard(path, mode, purpose=""):
         # 拒绝只给"哪条规则 + 命中的路径",不回显处置建议(那是给模型的)。
         # 与硬墙拒绝、人工确认块同一个形状(render.reject_line)。
         from wchat_py.render import reject_line as _reject
-        _reject("⛔ 越界%s被硬墙拒绝(%s)" % (_act, rule), mark=path)
+        _reject("⛔ 越界%s被硬墙拒绝(%s)" % (_act, rule), mark=_show)
 
     if is_cred:
         if auto:
@@ -150,7 +161,7 @@ def _path_guard(path, mode, purpose=""):
         # 路径**必须留在提示里** —— 它不是 shell 命令,没有上一行横幅可参照,
         # 去掉路径人就不知道该放行什么。所以路径进"命中"。
         from wchat_py.render import confirm_block
-        if not confirm_block("高危路径(不可%s)" % _act, mark=path,
+        if not confirm_block("高危路径 · %s" % _act_word, mark=_show,
                              strict=True, ask="是否放行"):
             _audit_decision("P1", "human_deny")
             return "用户拒绝访问: %s" % path
@@ -171,9 +182,9 @@ def _path_guard(path, mode, purpose=""):
             if under(p, _base):
                 return None
     from wchat_py.render import confirm_block, reject_line
-    if not confirm_block("工作目录外%s" % _act, mark=path,
+    if not confirm_block("工作目录外 · %s" % _act_word, mark=_show,
                          strict=False, ask="是否放行"):
-        reject_line("⛔ 用户拒绝%s" % _act, mark=path)
+        reject_line("⛔ 用户拒绝%s" % _act, mark=_show)
         _audit_decision("OUT", "human_deny")
         return "用户拒绝访问工作目录外文件: %s" % path
     _audit_decision("OUT", "human_allow")

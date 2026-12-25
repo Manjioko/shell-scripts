@@ -77,8 +77,11 @@ def _confirm_available():
     return sys.stdin.isatty()
 
 
-def _ask_human(title, text, ask):
-    """把预览摊给用户并严格确认(必须逐字 yes)。返回是否批准;原因写入 `_REASON`。"""
+def _ask_human(title, text, ask, mark=""):
+    """把预览摊给用户并严格确认(必须逐字 yes)。返回是否批准;原因写入 `_REASON`。
+
+    `mark`: 弹窗/确认块里的命中摘要(TUI 弹窗会盖住 stdout 预览,不能只靠"见上")。
+    """
     sys.stdout.write(text.rstrip("\n") + "\n")
     sys.stdout.flush()
     _hook = None
@@ -91,7 +94,7 @@ def _ask_human(title, text, ask):
         _REASON[0] = "no_tty"
         return False
     from wchat_py.render import confirm_block
-    ok = confirm_block(title, strict=True, ask=ask)
+    ok = confirm_block(title, strict=True, ask=ask, mark=mark)
     _REASON[0] = "human_yes" if ok else "human_no"
     return ok
 
@@ -256,7 +259,12 @@ def _do_install(a):
                 % _quota())
 
     _REASON[0] = ""
-    ok = _ask_human("安装 MCP server(将写入清单)", preview.strip("\n"), ask="是否安装")
+    if len(pairs) == 1:
+        _mark = "server「%s」 · %s" % (pairs[0][0], " ".join(_entry_summary(pairs[0][1]).split())[:120])
+    else:
+        _mark = "server「%s」 · 共 %d 个" % ("、".join(names), len(pairs))
+    ok = _ask_human("安装 MCP server(将写入清单)", preview.strip("\n"),
+                    ask="是否安装", mark=_mark)
     if not ok:
         why = _REASON[0] or "human_no"
         _audit(why, action="install", names=names, kinds=kinds)
@@ -318,7 +326,8 @@ def _do_remove(a):
 
     preview = MC.preview_text(name, old, path, verb="从清单移除")
     _REASON[0] = ""
-    ok = _ask_human("移除 MCP server(将写回清单)", preview.strip("\n"), ask="是否删除")
+    ok = _ask_human("移除 MCP server(将写回清单)", preview.strip("\n"),
+                    ask="是否删除", mark="server「%s」" % name)
     if not ok:
         why = _REASON[0] or "human_no"
         _audit(why, action="remove", name=name)
