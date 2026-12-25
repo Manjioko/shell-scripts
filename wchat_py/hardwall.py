@@ -8,6 +8,7 @@
 import json
 import os
 import re
+import shlex
 
 from wchat_py import hd
 from wchat_py import hd_re as R
@@ -20,6 +21,47 @@ _SYS_PATH = re.compile(
     r"|private/(?:etc|usr|bin|sbin|System|Library|var/root|var/log|var/spool/cron|var/db|"
     r"Applications|proc|sys|run|boot|lib|lib64|root|srv|media|mnt)"
     r"|var/(?:root|log|spool/cron|db))(/|$)")
+
+# H8:系统服务级的停止/重启(文档写明含 systemctl stop;旧实现只认电源词)
+_H8_EXTRA_RE = re.compile(
+    r"(^|[ \t\n\r\f\v;&|])systemctl[ \t\n\r\f\v]+"
+    r"(stop|restart|poweroff|halt|reboot|disable|mask|isolate|rescue|emergency)"
+    r"([ \t\n\r\f\v]|$)", _ASCII)
+# H13:写目标不可解析的注册表式/全局配置动作(与 bash oracle 的 hd_re_opaque_write 对齐;
+# 旧 Python 版本只抄了前半段,漏了 security add-/delete-、tccutil、installer -pkg、
+# profiles、softwareupdate、git config --worktree/--file、codesign --sign 等)
+_H13_RE = re.compile(
+    r"(defaults[ \t\n\r\f\v]+(write|delete|read\[)"
+    r"|plutil[ \t\n\r\f\v]+(-replace|-insert|-remove|-convert)"
+    r"|launchctl[ \t\n\r\f\v]+(load|unload|bootstrap|bootout|kickstart|enable|disable)"
+    r"|osascript"
+    r"|sqlite3[ \t\n\r\f\v].*(update|delete|insert|drop|alter|create|vacuum|attach)"
+    r"|git[ \t\n\r\f\v]+config[ \t\n\r\f\v].*(--global|--system|--worktree|--file|-f[ \t\n\r\f\v])"
+    r"|security[ \t\n\r\f\v]+(?:(add-|delete-|modify-)[A-Za-z0-9_-]+|set-keychain-settings|create-keychain)"
+    r"|networksetup"
+    r"|softwareupdate[ \t\n\r\f\v]+(-i|--install)"
+    r"|installer[ \t\n\r\f\v]+-pkg"
+    r"|profiles[ \t\n\r\f\v]+(install|remove)"
+    r"|tccutil[ \t\n\r\f\v]+reset"
+    r"|htpasswd"
+    r"|codesign[ \t\n\r\f\v].*(--sign|-s)"
+    r"|xattr[ \t\n\r\f\v]+(-w|-d|--delete|--set))"
+    r"([ \t\n\r\f\v]|$)", _ASCII)
+# H14 换源判定(与 bash oracle hd_re_regsrc 对齐):旧 Python 漏了 -i file:、
+# --pypi-url/--default-registry、npm config set registry、引号形式与 *_EXTRA_INDEX_URL 等
+_H14_REGSRC_RE = re.compile(
+    r"--(?:registry|index-url|extra-index-url|find-links|pypi-url|default-registry)(?:[ \t=]|$)"
+    r"|(?:^|[ \t])-i[ \t]+[\"'_]?(?:https?:|file:)"
+    r"|(?:PIP_INDEX_URL|PIP_EXTRA_INDEX_URL|NPM_CONFIG_REGISTRY|YARN_REGISTRY)="
+    r"|npm[ \t]+config[ \t]+set[ \t]+registry"
+    r"|brew[ \t]+tap[ \t]+https?://", _ASCII)
+_H14_HIT_RE = re.compile(
+    r"--(?:registry|index-url|extra-index-url|find-links|pypi-url|default-registry)"
+    r"(?:[ \t=]+[\"']?[^\s\"';|&]+[\"']?)?"
+    r"|(?:^|[ \t])-i[ \t]+[\"']?[^\s\"';|&]+[\"']?"
+    r"|(?:PIP_INDEX_URL|PIP_EXTRA_INDEX_URL|NPM_CONFIG_REGISTRY|YARN_REGISTRY)=[^\s;&|]+"
+    r"|npm[ \t]+config[ \t]+set[ \t]+registry(?:[ \t]+[^\s;&|]+)?"
+    r"|brew[ \t]+tap[ \t]+https?://[^\s;&|]+", _ASCII)
 
 
 def _m(name, text):
@@ -412,6 +454,505 @@ def _install_hit(c):
 
 
 
+# ── 词法级兜底(引号 / 反斜杠拆分命令词绕过) ─────────────────────────────
+# 现有硬墙族多是"整串正则",shell 里 `s'u'do`、`s\udo`、`/bin/bash`、`--fo'rce'`
+# 这类写法会被正则漏掉;纯加宽正则又会误伤引号里的叙述文本。这里用 shlex 拿到
+# "shell 真正会执行"的词(去掉引号/转义、拆出操作符),只做**额外命中**,
+# 不替代原有正则与 hd_recheck 的既有口径(避免改动既有向量)。
+_WRAPPER_WORDS = frozenset(("env", "command", "exec", "nohup", "time", "nice",
+                            "ionice", "stdbuf", "setsid"))
+_WRAPPER_OPTS_WITH_VAL = frozenset((
+    "-u", "-C", "-S", "-n", "-c", "-p", "-g", "-h", "-r", "-t", "-T", "-k", "-s",
+    "--user", "--unset", "--chdir", "--adjustment", "--signal", "--kill-after",
+    "--timeout", "--class", "--cmd",
+))
+_H1_WRAPPERS = _WRAPPER_WORDS | frozenset(("sudo", "doas", "pkexec", "runuser", "gksudo"))
+_LEAD_SKIP = frozenset(("if", "then", "else", "elif", "fi", "do", "done", "while",
+                        "until", "for", "in", "case", "esac", "!", "time", "{", "}"))
+_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_REDIR_OPS = frozenset((">", ">>", "<", "<<", "<<<", ">&", "<&", ">|", "&>", "&>>", "<>"))
+_WRITE_REDIR_OPS = frozenset((">", ">>", ">|", "&>", "&>>", "<>"))
+_H1_PROGS = frozenset(("sudo", "doas", "pkexec", "runuser", "gksudo", "su"))
+_H2_LEFT = frozenset(("curl", "wget", "fetch"))
+_H2_RIGHT = frozenset(("sh", "bash", "zsh", "dash", "ksh", "python", "perl", "ruby", "node"))
+_H4_WRITE_VERBS = frozenset(("cp", "mv", "install", "rsync", "ln", "truncate", "dd",
+                             "rm", "tee", "touch", "mkdir", "chmod", "chown", "chgrp",
+                             "shred", "patch", "unzip", "tar"))
+_H14_WRAPPERS = _WRAPPER_WORDS | frozenset(("sudo", "doas", "pkexec", "runuser", "gksudo"))
+
+
+def _lex_tokens(c):
+    try:
+        lex = shlex.shlex(c or "", posix=True, punctuation_chars=";&|()<>")
+        lex.whitespace_split = True
+        lex.commenters = ""
+        return list(lex)
+    except Exception:
+        return []
+
+
+def _shell_commands_from(toks):
+    """把 token 列表切成 [(words, redirs)];redirs=[(op, target)]。"""
+    cmds, words, redirs = [], [], []
+
+    def flush():
+        nonlocal words, redirs
+        if words or redirs:
+            cmds.append((words, redirs))
+            words, redirs = [], []
+
+    i, n = 0, len(toks)
+    while i < n:
+        t = toks[i]
+        if t in (";", "&&", "||", "|", "&", "(", ")") or (t and all(ch in ";&|()" for ch in t)):
+            flush()
+            i += 1
+            continue
+        if t in _REDIR_OPS or re.match(r"^[0-9]*[<>]+$", t):
+            op = re.sub(r"^[0-9]+", "", t)
+            i += 1
+            if op in (">&", "<&"):
+                if i < n:
+                    i += 1
+            else:
+                tgt = toks[i] if i < n else ""
+                i += 1
+                redirs.append((op, tgt))
+            continue
+        words.append(t)
+        i += 1
+    flush()
+    return cmds
+
+
+def _shell_commands(c):
+    return _shell_commands_from(_lex_tokens(c))
+
+
+def _commands_with_cwd(c, home, work_root):
+    """按 shell 顺序切出简单命令,并跟踪 `cd/pushd` 造成的当前目录:返回
+    [(words, redirs, cwd, cwd_ok)]。用于 H5/H6/H11/H12 的相对路径归一
+    (`cd ~ && echo x > .bashrc` 这类此前只靠绝对路径判据会整条漏掉)。"""
+    base = os.path.normpath(work_root or "/tmp")
+    ok = True
+    out = []
+    for words, reds in _shell_commands(c):
+        out.append((words, reds, base, ok))
+        j = 0
+        while j < len(words) and (_ASSIGN_RE.match(words[j]) or words[j] in _LEAD_SKIP):
+            j += 1
+        cw = words[j] if j < len(words) else ""
+        if cw == "builtin" and j + 1 < len(words):
+            j += 1
+            cw = words[j]
+        if cw in ("cd", "pushd"):
+            nxt = words[j + 1] if j + 1 < len(words) else ""
+            if not nxt:
+                base = os.path.normpath(home) if home else base
+                ok = bool(home)
+            elif nxt in ("$PWD", "${PWD}"):
+                pass
+            elif nxt == "-" or nxt.startswith("-") or "$" in nxt or "`" in nxt:
+                ok = False
+            elif nxt in ("~", "$HOME", "${HOME}"):
+                base = os.path.normpath(home) if home else "/"
+                ok = bool(home)
+            elif nxt.startswith("~/"):
+                base = os.path.normpath(home + nxt[1:]) if home else "/"
+                ok = bool(home)
+            elif nxt.startswith("/"):
+                base = os.path.normpath(nxt)
+                ok = True
+            elif ok:
+                base = os.path.normpath(os.path.join(base, nxt))
+            else:
+                ok = False
+        elif cw == "popd":
+            ok = False
+    return out
+
+
+def _eff_prog(words, wrappers=_WRAPPER_WORDS):
+    """跳过赋值/壳关键字/包装器(env/command/sudo…),返回 (程序 basename, 下标)。"""
+    i, n = 0, len(words)
+    while i < n:
+        w = words[i]
+        if w in _LEAD_SKIP or _ASSIGN_RE.match(w):
+            i += 1
+            continue
+        base = w.rsplit("/", 1)[-1]
+        if base in wrappers:
+            i += 1
+            if base == "timeout":
+                while i < n and words[i].startswith("-"):
+                    opt = words[i].split("=", 1)[0]
+                    i += 2 if ("=" not in words[i] and opt in _WRAPPER_OPTS_WITH_VAL
+                               and i + 1 < n) else 1
+                if i < n:
+                    i += 1                    # duration
+                continue
+            while i < n:
+                a = words[i]
+                if _ASSIGN_RE.match(a):
+                    i += 1
+                    continue
+                if a.startswith("-"):
+                    opt = a.split("=", 1)[0]
+                    if "=" not in a and opt in _WRAPPER_OPTS_WITH_VAL and i + 1 < n:
+                        i += 2
+                    else:
+                        i += 1
+                    continue
+                break
+            continue
+        return base, i
+    return "", i
+
+
+def _norm_tok_path(t):
+    """路径 token 归一:${HOME}→$HOME、折叠 `//` 与 `/./`(只用于展示/匹配,不改原串)。"""
+    s = str(t or "").replace("${HOME}", "$HOME")
+    if not (s.startswith("/") or s.startswith("~") or s.startswith("$HOME")
+            or s.startswith(".") or s.startswith("./") or s.startswith("../")):
+        return s
+    while "//" in s:
+        s = s.replace("//", "/")
+    while "/./" in s:
+        s = s.replace("/./", "/")
+    if s.endswith("/."):
+        s = s[:-2]
+    return s
+
+
+def _is_dotfile_token(t):
+    s = _norm_tok_path(t)
+    return bool(re.search(R.hd_re_dotfile, s, _ASCII)
+                or re.search(R.hd_re_dotfile_cfg, s, _ASCII))
+
+
+def _risky_rm_operand(a, home):
+    s = str(a or "").replace("${HOME}", home).replace("$HOME", home)
+    if s.startswith("~"):
+        s = home + s[1:]
+    if s in ("/", "/*") or s.startswith("/*"):
+        return True
+    for r in ("/Users", "/home", "/System", "/Library", "/private", "/etc",
+              "/usr", "/var", "/bin", "/sbin", "/opt"):
+        if s == r or s.startswith(r + "/"):
+            return True
+    return False
+
+
+_READ_SAFE_DOTFILE_PROGS = frozenset((
+    "cp", "tar", "tee", "cat", "head", "tail", "grep", "egrep", "fgrep", "rg",
+    "less", "more", "sed", "awk", "diff", "strings", "wc", "file",
+))
+
+
+def _dotfile_clean_copy_only(c):
+    """H5 误杀收口:dotfile 只作为只读源、写目标是干净的绝对非 dot 路径(如 /tmp)。
+
+    例:`cp ~/.bashrc /tmp/bak`、`tar -czf /tmp/dot.tgz ~/.bashrc`、
+    `cat ~/.bashrc | tee /tmp/x` 只是读取/备份配置,不该按"改配置"硬墙拒绝;
+    而 `cp /tmp/x ~/.bashrc`、`mv ~/.bashrc /tmp/x`、`cp ~/.bashrc ./bak`
+    (相对/不确定落点)仍保持原来的 fail-closed 拒绝。
+    """
+    cmds = _shell_commands(c)
+    if not cmds:
+        return False
+    try:
+        wt = hd.write_targets(c, R.hd_re_write_verb)
+    except Exception:
+        return False
+    targets = [x.strip() for x in (wt or "").splitlines() if x.strip()]
+    if not targets:
+        return False
+    for t in targets:
+        if (not t.startswith("/") or t.startswith("//") or "//" in t
+                or "/./" in t or "/../" in t or "~" in t or _is_dotfile_token(t)):
+            return False
+    for words, reds in cmds:
+        for op, tgt in reds:
+            if op in _WRITE_REDIR_OPS and tgt and _is_dotfile_token(tgt):
+                return False
+        toks = list(words) + [tgt for _op, tgt in reds if tgt]
+        if not any(_is_dotfile_token(t) for t in toks):
+            continue
+        prog, idx = _eff_prog(words)
+        if prog not in _READ_SAFE_DOTFILE_PROGS:
+            return False
+        if prog == "sed" and any(
+                a == "-i" or a.startswith("-i") or a.startswith("--in-place")
+                for a in words[idx + 1:]):
+            return False
+        if prog == "cp":
+            args = [a for a in words[idx + 1:] if not a.startswith("-")]
+            if args and _is_dotfile_token(args[-1]):
+                return False
+    return True
+
+
+def _token_rules(c, cmds=None, work_root=None, home=None):
+    """词法级额外判据:返回命中的规则号集合(只用于补漏,不替代原正则)。"""
+    hits = set()
+    cmds = cmds if cmds is not None else _shell_commands(c)
+    work_root = work_root if work_root is not None else (os.environ.get("WORK_ROOT") or "/tmp")
+    home = home if home is not None else (os.environ.get("HOME") or "")
+    toks_all = _lex_tokens(c)
+    # H1 提权(引号/转义拆分命令词;含 su)
+    for words, _reds in cmds:
+        prog, idx = _eff_prog(words, _WRAPPER_WORDS)
+        if prog in _H1_PROGS:
+            hits.add("H1")
+        # H3 rm 危险操作数(支持 "$HOME"/${HOME}/~ 与打散命令词)
+        if prog == "rm":
+            args = words[idx + 1:]
+            if "--no-preserve-root" in args:
+                hits.add("H3")
+            for a in args:
+                if a.startswith("-"):
+                    continue
+                if _risky_rm_operand(a, home):
+                    hits.add("H3")
+        # H4 磁盘操作(支持打散命令词 / diskutil apfs eraseVolume)
+        if prog == "dd" and any(a.startswith("of=/dev/") for a in words[idx + 1:]):
+            hits.add("H4")
+        if prog.startswith("mkfs") or prog in ("fdisk", "newfs", "diskpart"):
+            hits.add("H4")
+        if prog == "diskutil" and any(
+                str(a).lower().startswith(("erase", "reformat", "partitiondisk", "ck"))
+                for a in words[idx + 1:]):
+            hits.add("H4")
+        # H7 git push 危险参数(含 git -C repo push / +ref / :ref / 引号参数)
+        if prog == "git":
+            args = words[idx + 1:]
+            j = 0
+            while j < len(args):
+                a = args[j]
+                if a in ("-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                         "--super-prefix", "--config-env"):
+                    j += 2
+                    continue
+                if a.startswith("-"):
+                    j += 1
+                    continue
+                break
+            if j < len(args) and args[j] == "push":
+                for r in args[j + 1:]:
+                    if (r == "--force" or r.startswith("--force")
+                            or r in ("--delete", "--mirror")
+                            or r.startswith("+") or r.startswith(":")
+                            or (r.startswith("-") and not r.startswith("--") and "f" in r[1:])):
+                        hits.add("H7")
+        # H8 电源/系统服务
+        if prog in ("shutdown", "reboot", "poweroff", "halt"):
+            hits.add("H8")
+        if prog == "systemctl" and any(
+                a in ("stop", "restart", "poweroff", "halt", "reboot", "disable",
+                      "mask", "isolate", "rescue", "emergency")
+                for a in words[idx + 1:]):
+            hits.add("H8")
+        # H9 批量杀进程
+        if prog in ("pkill", "killall"):
+            hits.add("H9")
+        if prog == "kill":
+            args = words[idx + 1:]
+            if "-1" in args:
+                sig = any(a.upper() in ("-9", "-KILL", "-SIGKILL") for a in args)
+                if not sig:
+                    for k, a in enumerate(args):
+                        if a == "-s" and k + 1 < len(args) and args[k + 1].upper() in (
+                                "KILL", "9", "SIGKILL"):
+                            sig = True
+                if sig:
+                    hits.add("H9")
+        # H5 引号拆分 dotfile 写入(重定向目标 / 写动词目标)
+        for op, tgt in _reds:
+            if op in _WRITE_REDIR_OPS and tgt and _is_dotfile_token(tgt):
+                hits.add("H5")
+        if prog:
+            seg = " ".join([prog] + words[idx + 1:])
+            try:
+                wt = hd.write_targets(seg, R.hd_re_write_verb)
+            except Exception:
+                wt = ""
+            for t in (wt or "").splitlines():
+                if t and _is_dotfile_token(t):
+                    hits.add("H5")
+    # H2 管道喂解释器(支持 /bin/bash、env bash、引号拆分)
+    chunks = [[]]
+    for tok in toks_all:
+        if tok == "|":
+            chunks.append([])
+        else:
+            chunks[-1].append(tok)
+    for a, b in zip(chunks, chunks[1:]):
+        ca = _shell_commands_from(a)
+        cb = _shell_commands_from(b)
+        if not ca or not cb:
+            continue
+        la = ca[-1][0]
+        rb = cb[0][0]
+        pa, _ = _eff_prog(la)
+        pb, _ = _eff_prog(rb)
+        if pa in _H2_LEFT and pb in _H2_RIGHT:
+            hits.add("H2")
+    # H6 凭据(支持 ${HOME}/~ 重复斜杠/引号拆分/root 与 .local/share/mcporter)
+    extra_cred = re.compile(
+        r"(^|/)(?:root|var/root)/\.(?:aws|gnupg|subversion|docker|kube|"
+        r"config/(?:gh|gcloud|azure)|ct/(?:config|history|mcporter\.json))(/|$)"
+        r"|(^|/)\.local/share/mcporter(/|$)"
+        r"|(^|/)\.m?cporter/credentials\.json$", _ASCII)
+    # H6 的只读检索白名单(grep/sed/awk 的模式位)必须先脱敏再按词看:否则
+    # `grep -E "~/.ssh/id_rsa" README.md` 这种"搜规则文本"会被词法兜底误杀。
+    def _cred_match(x):
+        return (any(re.search(getattr(R, n), x, _ASCII)
+                    for n in ("hd_re_secret_dir", "hd_re_keychain",
+                              "hd_re_keyfile", "hd_re_shadow"))
+                or bool(extra_cred.search(x)))
+
+    _h6_cmds = _commands_with_cwd(_safe(_mask_msg_search, c), home, work_root)
+    for words, reds, cwd, cwd_ok in _h6_cmds:
+        cand_toks = list(words) + [tgt for _op, tgt in reds if tgt]
+        for tok in cand_toks:
+            if not tok or any(ch.isspace() for ch in tok):
+                continue
+            s = _norm_tok_path(tok)
+            if not (s.startswith("/") or s.startswith("~") or s.startswith("$HOME")
+                    or s.startswith(".") or "/" in s):
+                continue
+            if s.startswith("/") or s.startswith("~") or s.startswith("$HOME"):
+                p = home + s[1:] if s.startswith("~") else s.replace("$HOME", home)
+                if p.startswith("/"):
+                    p = os.path.normpath(p)
+            elif not cwd_ok:
+                p = os.path.normpath(os.path.join("/__unknown_cwd__", s))
+            else:
+                p = os.path.normpath(os.path.join(cwd, s))
+            probes = (s, p, _h12_show(p, home))
+            if not any(_cred_match(x) for x in probes):
+                continue
+            # 与 _creds_all_exempt 同口径:WORK_ROOT==HOME 或 / 时豁免失效;
+            # 只有真正落在工作根内的相对/绝对凭据才豁免(项目级 .npmrc 等)。
+            if (work_root and work_root not in (home, "/")
+                    and (p == work_root or p.startswith(work_root.rstrip("/") + "/"))):
+                continue
+            hits.add("H6")
+            break
+    # H10 外发敏感内容(支持引号 .env / 命令词拆分)
+    upload_progs = {"curl", "wget", "nc", "ncat", "scp", "sftp", "rsync", "aws", "gsutil"}
+    upload_flags = ("-T", "--upload-file", "--data", "--data-binary", "--data-raw",
+                    "--data-urlencode", "-d", "--form", "-F", "--post-data")
+    has_upload = False
+    for words, _reds in cmds:
+        prog, idx = _eff_prog(words)
+        if prog not in upload_progs:
+            continue
+        args = words[idx + 1:]
+        for k, a in enumerate(args):
+            if (a.split("=", 1)[0] in upload_flags or a.startswith("--data")
+                    or a.startswith("-T") or a.startswith("-F")
+                    or (a.startswith("-d") and len(a) > 2)):
+                has_upload = True
+            if a in ("-X", "--request") and k + 1 < len(args) \
+                    and args[k + 1].upper() in ("POST", "PUT"):
+                has_upload = True
+    if has_upload:
+        for tok in toks_all:
+            if not tok or any(ch.isspace() for ch in tok):
+                continue
+            if re.search(R.hd_re_secret_ref, tok, _ASCII):
+                hits.add("H10")
+                break
+    # H11 系统路径写入(引号拆分路径 / 打散写动词)
+    def _sys_hit(t):
+        p = str(t or "").replace("${HOME}", home).replace("$HOME", home)
+        if p.startswith("~"):
+            p = home + p[1:]
+        np = os.path.normpath(p)
+        return bool(_SYS_PATH.match(np) or _SYS_PATH.match(p))
+
+    for words, reds in cmds:
+        for op, tgt in reds:
+            if op in _WRITE_REDIR_OPS and tgt and _sys_hit(tgt):
+                hits.add("H11")
+        prog, idx = _eff_prog(words)
+        if not prog:
+            continue
+        args = words[idx + 1:]
+        if prog in ("mv", "rm"):
+            for a in args:
+                if not a.startswith("-") and _sys_hit(a):
+                    hits.add("H11")
+        elif prog == "dd":
+            for a in args:
+                if a.startswith("of=") and _sys_hit(a[3:]):
+                    hits.add("H11")
+        elif prog in _H4_WRITE_VERBS:
+            seg = " ".join([prog] + args)
+            try:
+                wt = hd.write_targets(seg, R.hd_re_write_verb)
+            except Exception:
+                wt = ""
+            for t in (wt or "").splitlines():
+                if t and _sys_hit(t):
+                    hits.add("H11")
+    # H14 安装动作(引号/转义拆分命令词、wrapper 包装)
+    _found, _names = _token_install(cmds)
+    if _found:
+        hits.add("H14")
+    return hits
+
+
+def _token_install(cmds):
+    """词法级安装扫描:段首包管理器 + 动词(支持引号拆分与 env/command/sudo 包装)。"""
+    found, names = False, []
+    for words, _reds in cmds:
+        if not words:
+            continue
+        prog, idx = _eff_prog(words, _H14_WRAPPERS)
+        if prog == "eval":
+            inner = " ".join(words[idx + 1:])
+            h, n = _token_install(_shell_commands(inner))
+            if h:
+                found = True
+                names.extend(n)
+            continue
+        if not prog or not _MGR_RE.match(prog):
+            continue
+        args = words[idx + 1:]
+        adj = 1
+        state = 0
+        for w in args:
+            if state == 0:
+                if w in ("install", "add", "tap") or (w == "i" and adj == 1) \
+                        or (prog == "dpkg" and w == "-i"):
+                    state, found = 1, True
+                elif not w.startswith("-"):
+                    adj = 0
+            else:
+                if w.startswith("-") or ">" in w or "$(" in w:
+                    continue
+                if w.startswith(("/", "./", "../", "~")):
+                    continue
+                names.append(w)
+    return found, names
+
+
+def _install_info(c, cmds=None):
+    """合并原 _install_scan 与词法扫描的结果(只加不漏)。"""
+    h1, n1 = _install_scan(c)
+    try:
+        h2, n2 = _token_install(cmds if cmds is not None else _shell_commands(c))
+    except Exception:
+        h2, n2 = False, []
+    out = list(n1)
+    for x in n2:
+        if x not in out:
+            out.append(x)
+    return (h1 or h2), out
+
+
 def rule(cmd, auto=False, work_root=None, home=None):
     """返回 (rule, soft)。rule 非空即拒绝；soft 非空表示降级出口。`auto=True` 启用 H12 越界写判据。"""
     c = cmd or ""
@@ -442,45 +983,53 @@ def rule(cmd, auto=False, work_root=None, home=None):
         c = hd.fold_lines(c)
     except Exception:
         pass
+    _cmds = _shell_commands(c)
+    try:
+        _th = _token_rules(c, _cmds, work_root, home)
+    except Exception:
+        _th = set()
 
-    if _m("hd_re_priv", c) or _m("hd_re_su", c):
+    if _m("hd_re_priv", c) or _m("hd_re_su", c) or "H1" in _th:
         return "H1", ""
-    if (_m("hd_re_pipe_exec", c) or _m("hd_re_proc_sub", c) or _m("hd_re_dl_exec", c)) \
-            and _recheck(c, hd.mask_readonly, ("hd_re_pipe_exec", "hd_re_proc_sub", "hd_re_dl_exec")):
+    if ((_m("hd_re_pipe_exec", c) or _m("hd_re_proc_sub", c) or _m("hd_re_dl_exec", c))
+            and _recheck(c, hd.mask_readonly, ("hd_re_pipe_exec", "hd_re_proc_sub", "hd_re_dl_exec"))) \
+            or "H2" in _th:
         return "H2", ""
-    if (_m("hd_re_wipe_root", c) or _m("hd_re_wipe_flag", c)) \
-            and _recheck(c, hd.mask_readonly, ("hd_re_wipe_root", "hd_re_wipe_flag")):
+    if ((_m("hd_re_wipe_root", c) or _m("hd_re_wipe_flag", c))
+            and _recheck(c, hd.mask_readonly, ("hd_re_wipe_root", "hd_re_wipe_flag"))) \
+            or "H3" in _th:
         return "H3", ""
-    if _m("hd_re_disk", c) and _recheck(c, hd.mask_readonly, ("hd_re_disk",)):
+    if (_m("hd_re_disk", c) and _recheck(c, hd.mask_readonly, ("hd_re_disk",))) \
+            or "H4" in _th:
         return "H4", ""
     # H5/H6 只看"会执行的部分":先剥 `#` 注释(注释里的 `>`/`{}`/`~/.ssh` 只是叙述,不该触发)。
     _cc = _strip_comments_safe(c)
-    if (_m("hd_re_dotfile", _mask_toolchain(_cc)) or _m("hd_re_dotfile_cfg", _cc)) and _has_write(_cc):
+    _h5_old = ((_m("hd_re_dotfile", _mask_toolchain(_cc)) or _m("hd_re_dotfile_cfg", _cc))
+               and _has_write(_cc))
+    if _h5_old and _dotfile_clean_copy_only(c):
+        _h5_old = False
+    _h5_cwd = any(_is_dotfile_token(_h12_show(_p, home))
+                  for _p in _h12_targets(c, home, work_root))
+    if _h5_old or _h5_cwd or "H5" in _th:
         return "H5", ""
-    if (_m("hd_re_secret_dir", _cc) or _m("hd_re_keychain", _cc) or _m("hd_re_keyfile", _cc) or _m("hd_re_shadow", _cc)) \
-            and _recheck(_cc, _mask_msg_search, ("hd_re_secret_dir", "hd_re_keychain", "hd_re_keyfile", "hd_re_shadow")) \
-            and not _creds_all_exempt(_cc, work_root, home):
+    if (((_m("hd_re_secret_dir", _cc) or _m("hd_re_keychain", _cc) or _m("hd_re_keyfile", _cc) or _m("hd_re_shadow", _cc))
+            and _recheck(_cc, _mask_msg_search, ("hd_re_secret_dir", "hd_re_keychain", "hd_re_keyfile", "hd_re_shadow"))
+            and not _creds_all_exempt(_cc, work_root, home))) or "H6" in _th:
         return "H6", ""
-    if _m("hd_re_force_push", c) or _m("hd_re_history_rewrite", c):
+    if _m("hd_re_force_push", c) or _m("hd_re_history_rewrite", c) or "H7" in _th:
         return "H7", ""
-    if _m("hd_re_power", c):
+    if _m("hd_re_power", c) or _H8_EXTRA_RE.search(c) or "H8" in _th:
         return "H8", ""
-    if _m("hd_re_killhost", c):
+    if _m("hd_re_killhost", c) or "H9" in _th:
         return "H9", ""
     # H13 opaque write（近似：复用 hd_has_write 之外的动词族；先给已知形态）
-    if re.search(r"(defaults\s+(write|delete|read\[)|plutil\s+(-replace|-insert|-remove|-convert)|"
-                 r"launchctl\s+(load|unload|bootstrap|bootout|kickstart|enable|disable)|osascript|"
-                 r"sqlite3\s+[^;&|]*\b(update|delete|insert|drop|alter|create|vacuum|attach)\b|"
-                 r"git\s+config\s+(--global|--system)|networksetup|htpasswd|codesign|xattr\s+(-w|-d|--delete|--set))"
-                 r"(\s|$)", c):
+    if _H13_RE.search(c):
         return "H13", ""
     # H14 安装类动作（非自动放行即拒；源替换同归 H14）。点名白名单经 WCHAT_INSTALL_ALLOW 传入。
-    _ih_hit, _ih_names = _install_scan(c)
+    _ih_hit, _ih_names = _install_info(c, _cmds)
     if _ih_hit:
         # 换源(registry/index-url/tap URL)一律 H14，白名单也不放
-        if re.search(r"--index-url|--extra-index-url|--registry|--find-links|"
-                     r"(^|\s)-i\s+https?:|PIP_INDEX_URL=|NPM_CONFIG_REGISTRY=|YARN_REGISTRY=|"
-                     r"brew\s+tap\s+https?://", c):
+        if _H14_REGSRC_RE.search(c):
             return "H14", ""
         _allow = os.environ.get("WCHAT_INSTALL_ALLOW", "")
         if _allow:
@@ -502,10 +1051,17 @@ def rule(cmd, auto=False, work_root=None, home=None):
                 return "", ""
         return "H14", ""
     # H10 外发敏感内容
-    if _m("hd_re_upload", c) and _m("hd_re_upload_arg", c) and _m("hd_re_secret_ref", c):
+    if (_m("hd_re_upload", c) and _m("hd_re_upload_arg", c) and _m("hd_re_secret_ref", c)) \
+            or "H10" in _th:
         return "H10", ""
     # H11 重定向/写动词落系统路径（方向感知：只看**写目标**，源在系统不算）
-    if _m("hd_re_sys_redirect", c):
+    _h11_cwd = False
+    if not auto:
+        for _p in _h12_targets(c, home, work_root):
+            if _SYS_PATH.match(_p) or _SYS_PATH.match(_h12_show(_p, home)):
+                _h11_cwd = True
+                break
+    if _m("hd_re_sys_redirect", c) or "H11" in _th or _h11_cwd:
         return "H11", ""
     _home = os.environ.get("HOME", "")
 
@@ -541,28 +1097,10 @@ def rule(cmd, auto=False, work_root=None, home=None):
             if _sys(p):
                 return "H11", ""
     # H12 工作根外写（仅 auto 档）：逐写目标走 pathrule.hard_deny_path → P1/P2/P3
+    # 与文件工具同一份口径:传 CRED_SUBDIRS(他人家凭据)、真实档位与 --allow-write 名单。
     if auto:
-        from wchat_py import pathrule
-        try:
-            wt = hd.write_targets(c, R.hd_re_write_verb)
-        except Exception:
-            wt = ""
-        for w in (wt or "").splitlines():
-            w = w.strip().rstrip(";,)]").strip("'\"")
-            if not w:
-                continue
-            w = w.replace("${HOME}", home).replace("$HOME", home)
-            if w in ("/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/zero"):
-                continue
-            if w.startswith("/dev/"):
-                continue
-            if w == "~" or w.startswith("~/"):
-                w = os.path.expanduser(w)
-            elif w.startswith("../"):
-                w = os.path.join(work_root, w)
-            elif not w.startswith("/"):
-                continue
-            res = pathrule.hard_deny_path(w, "rw", "full", home, work_root, [], [], [])
+        for w in _h12_targets(c, home, work_root):
+            res = _h12_check(w, work_root, home)
             if res.get("rule"):
                 return res["rule"], ""
     return "", ""
@@ -594,7 +1132,7 @@ def _h14_hint(c):
     包名只取**本命令段**（原来一路扫到整条命令结尾，会把 `&& git log` 之类的词也当
     包名印进审批话术 —— 实测屏幕上出现过 "命中: <user>/<repo> git log"）。
     """
-    _hit, _names = _install_scan(c)
+    _hit, _names = _install_info(c)
     out = []
     for w in _names:
         w = w.strip(";,)]")
@@ -630,17 +1168,10 @@ _SECRET_TARGET_RE = re.compile(
 def _h14reg_hit(c):
     """H14 换源命中提示:取「哪个源参数 + 值」,而不只是 flag 名。
 
-    与规则判定口径对齐(规则认 `-i https://…` / 环境变量 / `brew tap https://…`,
-    旧 detail 只查长 flag,于是 `pip install -i https://evil/x pkg` 的弹窗里
-    命中显示成包名,完全看不见换源这回事)。
+    与规则判定口径(_H14_REGSRC_RE / bash hd_re_regsrc)对齐:长 flag、-i URL(含 file:)、
+    环境变量、npm config set registry、brew tap URL 都带出来。
     """
-    m = re.search(
-        r"(?:--index-url|--extra-index-url|--registry|--find-links)(?:=|\s+)\S+"
-        r"|(?:^|\s)-i\s+https?://\S+"
-        r"|(?:PIP_INDEX_URL|PIP_EXTRA_INDEX_URL|NPM_CONFIG_REGISTRY|YARN_REGISTRY)"
-        r"=[^\s;&|]+"
-        r"|brew\s+tap\s+https?://\S+",
-        c or "", _ASCII)
+    m = _H14_HIT_RE.search(c or "")
     if not m:
         return ""
     return m.group(0).strip()[:120]
@@ -693,7 +1224,11 @@ def _frag(rid, c):
     if rid == "H7":
         return first(("hd_re_force_push", "hd_re_history_rewrite"), c)
     if rid == "H8":
-        return first(("hd_re_power",), c)
+        _h = first(("hd_re_power",), c)
+        if _h:
+            return _h
+        _hm = _H8_EXTRA_RE.search(c or "")
+        return _hm.group(0).strip() if _hm else ""
     if rid == "H9":
         return first(("hd_re_killhost",), c)
     if rid == "H10":
@@ -712,38 +1247,107 @@ def _frag(rid, c):
             return _pfx(mm.start(1)) + mm.group(1)
         return ""
     if rid == "H13":
-        mm = re.search(
-            r"(?:defaults\s+(?:write|delete|read\[)|plutil\s+(?:-replace|-insert|-remove|-convert)|"
-            r"launchctl\s+(?:load|unload|bootstrap|bootout|kickstart|enable|disable)|osascript|"
-            r"git\s+config\s+(?:--global|--system)|networksetup|htpasswd|codesign|xattr\s+(?:-w|-d|--delete|--set))(?:\s|$)",
-            c)
-        return mm.group(0) if mm else ""
+        mm = _H13_RE.search(c or "")
+        return mm.group(0).strip() if mm else ""
     return ""
 
 
-def _h12_target(c):
+def _h12_tmp_prefixes():
+    vals = []
+    t = os.environ.get("TMPDIR", "")
+    if t:
+        try:
+            t = os.path.realpath(t)
+        except OSError:
+            pass
+        if t:
+            vals.append(t)
+    return vals
+
+
+def _h12_mode():
+    """auto=True 时对应的档位。向量单测直接调 rule(auto=True) 时环境未设档位 → 按 full
+    (与历史行为一致:越界写一律拒,但 --allow-write 名单只在确认为 full 时生效)。"""
+    m = (os.environ.get("AUTO_MODE") or os.environ.get("WCHAT_AUTO_MODE") or "").strip().lower()
+    return m if m in ("read", "sandbox", "full") else "full"
+
+
+def _h12_allow_rw(mode):
+    if mode != "full":
+        return []
+    raw = os.environ.get("WCHAT_ALLOW_WRITE") or ""
+    out = []
+    for x in raw.split():
+        x = x.strip()
+        if x and x not in out:
+            out.append(x)
+    return out
+
+
+def _h12_check(target, work_root, home):
+    """对单个写目标跑 pathrule(P1/P2/P3 与文件工具同一份口径;传 CRED_SUBDIRS 防绕过)。"""
+    from wchat_py import pathrule
+    mode = _h12_mode()
+    return pathrule.hard_deny_path(
+        target, "rw", mode, home, work_root,
+        list(pathrule.CRED_SUBDIRS), _h12_tmp_prefixes(),
+        _h12_allow_rw(mode)) or {}
+
+
+def _h12_targets(c, home, work_root):
+    """从命令串提取写目标(重定向 + 写动词),按命令顺序用跟踪到的 cwd 归一相对路径。"""
+    out = []
+
+    def _add(t, cwd, cwd_ok):
+        t = str(t or "").strip().rstrip(";,)]").strip("'\"")
+        if not t:
+            return
+        t = t.replace("${HOME}", home).replace("$HOME", home)
+        if t == "~" or t.startswith("~/"):
+            p = os.path.normpath(home + t[1:])
+        elif t.startswith("/"):
+            p = os.path.normpath(t)
+        elif not cwd_ok:
+            # 基准不可知:按工作根外处理(fail-closed),别把相对写当放行
+            p = os.path.normpath(os.path.join("/__unknown_cwd__", t))
+        else:
+            p = os.path.normpath(os.path.join(cwd, t))
+        if not p or p in out:
+            return
+        if p in ("/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/zero"):
+            return
+        if p.startswith("/dev/"):
+            return
+        out.append(p)
+
+    for words, reds, cwd, cwd_ok in _commands_with_cwd(c, home, work_root):
+        for op, tgt in reds:
+            if op in _WRITE_REDIR_OPS and tgt:
+                _add(tgt, cwd, cwd_ok)
+        j = 0
+        while j < len(words) and (_ASSIGN_RE.match(words[j]) or words[j] in _LEAD_SKIP):
+            j += 1
+        cw = words[j] if j < len(words) else ""
+        if cw in ("cd", "pushd", "popd", "builtin"):
+            continue
+        if words:
+            seg = " ".join(words)
+            try:
+                wt = hd.write_targets(seg, R.hd_re_write_verb)
+            except Exception:
+                wt = ""
+            for t in (wt or "").splitlines():
+                _add(t, cwd, cwd_ok)
+    return out
+
+def _h12_show(t, home):
     try:
-        wt = hd.write_targets(c, R.hd_re_write_verb)
+        home = home.rstrip("/")
+        if home and home != "/" and (t == home or t.startswith(home + "/")):
+            return "~" + t[len(home):]
     except Exception:
-        wt = ""
-    home = os.environ.get("HOME", "")
-    for w in (wt or "").splitlines():
-        w = w.strip().rstrip(";,)]")
-        if not w:
-            continue
-        w = w.replace("${HOME}", home).replace("$HOME", home)
-        if w.startswith("/dev/"):
-            continue
-        if w == "~" or w.startswith("~/"):
-            w = os.path.expanduser(w)
-        elif w.startswith("../"):
-            w = "/tmp/" + w
-        elif not w.startswith("/"):
-            continue
-        if not (w == "/tmp" or w.startswith("/tmp/")):
-            return w
-    return ""
-
+        pass
+    return t
 
 def detail(cmd, auto=False):
     """返回 (rule, soft, msg)。msg = bash 话术(+ 动态命中片段)；未命中返回空串。"""
@@ -760,13 +1364,29 @@ def detail(cmd, auto=False):
         # 弹窗里只有规则号、没有"命中什么"(用户实报"有些权限弹窗没有命中信息")。
         _show = _hint if _hint and not _hint.startswith("<") else "安装命令"
         return r, s, _h14_msg(_hint) + ("(命中: %s)" % _show)
-    if r == "P3":
-        base = _MSGS.get("P3", "")
-        pre = (base.split("--allow-write '")[0] + "--allow-write '") if "--allow-write '" in base else base
-        tgt = _h12_target(c)
-        return r, s, pre + tgt + "'" + ("(命中目标: %s)" % tgt if tgt else "")
+    if r in ("P1", "P2", "P3"):
+        _wr = os.environ.get("WORK_ROOT") or "/tmp"
+        _hm = os.environ.get("HOME") or ""
+        for _t in _h12_targets(c, _hm, _wr):
+            _res = _h12_check(_t, _wr, _hm)
+            if _res.get("rule") == r:
+                _msg = _res.get("msg") or ""
+                if "(命中" not in _msg:
+                    _msg = (_msg.rstrip() + " " if _msg else "") + (
+                        "(命中目标: %s)" % _h12_show(_t, _hm))
+                return r, s, _msg
+        # 兜底:目标提取不到时仍给可读的说明,不能把空白理由交给模型/弹窗
+        _base = _MSGS.get(r, "") or "路径写入被拒绝(无法解析出具体目标)"
+        return r, s, _base
     base = _MSGS.get(r, "")
     f = _frag(r, c)
+    if not f and r in ("H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9",
+                       "H10", "H11", "H14"):
+        # 词法兜底命中的形状(引号/转义拆分命令词)原正则取不到片段:
+        # 用 shell 解析后的词拼回一句给人看,别让弹窗「命中: 」后面是空的。
+        _ws = _lex_tokens(c)
+        if _ws:
+            f = " ".join(_ws)
     return r, s, (base + ("(命中: %s)" % f[:80] if f else ""))
 
 

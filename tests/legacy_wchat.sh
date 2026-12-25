@@ -4348,7 +4348,7 @@ hd_re_dotfile_cfg="$hd_home_a"'/\.config/([[:alnum:]-]+/(config|credentials)|gh/
 #   要求左侧是 `./` 或非`/`非字母数字:否则 `/root/.ssh/authorized_keys` 会被这段抢成 H6,
 #     而它该由 H11(写特权路径)判定 —— 实测这条把一条既有断言打红了。绝对路径的非家目录
 #     形态留给 H11/P 侧,不在本轮范围内改口。
-hd_re_secret_dir="$hd_home_a"'/\.(ssh|aws|gnupg|subversion|docker|kube)([[:space:]/]|$)|'"$hd_home_a"'/\.config/(gh|gcloud|azure)([[:space:]/]|$)|\.npmrc|\.netrc|_netrc|\.pypirc|\.htpasswd|\.pgpass|spnego-machine|'"$hd_home_a"'/\.ct/(config|history)([[:space:]/]|$)|(\./|[^/[:alnum:]])\.(ssh|aws|gnupg|subversion|docker|kube)/|(\./|[^/[:alnum:]])\.config/(gh|gcloud|azure)/|(\./|[^/[:alnum:]])\.ct/(config|history)|'"$hd_home_a"'/\.mcporter([[:space:]/]|$)|(\./|[^/[:alnum:]])\.mcporter/|/\.?mcporter/credentials\.json([[:space:]]|$)'
+hd_re_secret_dir="$hd_home_a"'/\.(ssh|aws|gnupg|subversion|docker|kube)([[:space:]/]|$)|'"$hd_home_a"'/\.config/(gh|gcloud|azure)([[:space:]/]|$)|\.npmrc|\.netrc|_netrc|\.pypirc|\.htpasswd|\.pgpass|spnego-machine|'"$hd_home_a"'/\.ct/(config|history)([[:space:]/]|$)|(\./|[^/[:alnum:]])\.(ssh|aws|gnupg|subversion|docker|kube)/|(\./|[^/[:alnum:]])\.config/(gh|gcloud|azure)/|(\./|[^/[:alnum:]])\.ct/(config|history)|'"$hd_home_a"'/\.mcporter([[:space:]/]|$)|(\./|[^/[:alnum:]])\.mcporter/|/\.?mcporter/credentials\.json([[:space:]]|$)|/(root|var/root)/\.(aws|gnupg|subversion|docker|kube|config/(gh|gcloud|azure)|ct/(config|history|mcporter\.json))([[:space:]/]|$)'
 hd_re_keychain="$hd_p"'security[[:space:]]+(dump-keychain|find-(generic|internet)-password|unlock-keychain)|keychain-access'
 # 私钥类要区分"文件"与"属性名":写成 `\.key([[:space:]]|$)` 会把
 # `jq .key file`、`obj.key = 1` 判成读私钥。所以扩展名形态一律要求前面有 "/"

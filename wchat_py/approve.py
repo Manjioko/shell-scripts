@@ -57,8 +57,8 @@ def _grant_path(p, mode):
     if root and (p == root or p.startswith(root + "/")):
         return
     try:
-        _res = _pr.hard_deny_path(p, "rw" if mode == "rw" else "r", "full",
-                                  home, root, [], [], [])
+        _res = _pr.hard_deny_path(p, "rw" if mode == "rw" else "r", "",
+                                  home, root, list(_pr.CRED_SUBDIRS), [], [])
         if (_res or {}).get("rule"):
             return
     except Exception:
@@ -107,36 +107,66 @@ def _show_path(path):
     return p
 
 
+def _tmp_prefixes():
+    """给 pathrule 的临时前缀:含真实 TMPDIR 与字面量(跨平台)。"""
+    vals = []
+    try:
+        import tempfile as _tf
+        cands = [os.environ.get("TMPDIR", ""), _tf.gettempdir()]
+    except Exception:
+        cands = [os.environ.get("TMPDIR", "")]
+    for t in list(cands) + ["/tmp", "/private/tmp", "/var/tmp", "/dev/shm"]:
+        if not t:
+            continue
+        try:
+            rp = os.path.realpath(t)
+        except OSError:
+            rp = t
+        if rp and rp not in vals:
+            vals.append(rp)
+    return vals
+
+
 def _path_guard(path, mode, purpose=""):
-    """工作目录外访问闸(对应 bash path_access):返回 None=放行, 字符串=拒绝原因。"""
+    """工作目录外访问闸(对应 bash path_access):返回 None=放行, 字符串=拒绝原因。
+
+    裁决统一走 `pathrule.hard_deny_path`(与 shell H12 / 文件工具同一份 P1–P3 口径):
+      · P1 凭据(含 .gnupg/.config/gh/.git-credentials/.pypirc/他人家/系统凭据)永不放开;
+      · P2 系统路径/主目录隐藏配置写入非 auto 须逐字 yes(auto 直接拒);
+      · WORK_ROOT==HOME 时不再把 `~` 下全部文件当"工作目录内"直接放行。
+    """
     if not path:
         return None
     purpose = str(purpose or "").strip()
     p = os.path.realpath(os.path.expanduser(path))
     root = os.path.realpath(os.environ.get("WORK_ROOT") or os.getcwd())
     home = os.path.realpath(os.environ.get("HOME") or "")
-    try:
-        import tempfile as _tf
-        tmp = os.path.realpath(_tf.gettempdir())
-    except Exception:
-        tmp = "/tmp"
-    _tmps = {tmp, "/tmp", "/private/tmp"}
-    _envtmp = os.environ.get("TMPDIR", "")
-    if _envtmp:
-        _tmps.add(os.path.realpath(_envtmp))
+    from wchat_py.auto_enable import current_mode
+    auto_mode = current_mode()
+    auto = auto_mode in ("read", "sandbox", "full")
+    from wchat_py import pathrule as _pr
+    from wchat_py.render import confirm_block, reject_line
 
     def under(x, r):
         r = r.rstrip("/")
         return bool(r) and (x == r or x.startswith(r + "/"))
 
-    if under(p, root) or any(under(p, t) for t in _tmps if t):
-        return None
-    _creds = (".ct/config", ".ct/history", ".ct/mcporter.json", ".ssh", ".aws", ".kube", ".docker",
-              ".netrc", ".npmrc", ".mcporter")
-    is_cred = home and any(under(p, os.path.join(home, x)) for x in _creds)
-    from wchat_py.auto_enable import current_mode
-    auto_mode = current_mode()
-    auto = auto_mode in ("read", "sandbox", "full")
+    _tmp_list = _tmp_prefixes()
+    _tmps = set(_tmp_list) | {"/tmp", "/private/tmp", "/var/tmp"}
+    _cls = {}
+    try:
+        _cls = _pr.hard_deny_path(
+            p, "rw" if mode == "rw" else "r", auto_mode, home, root,
+            list(_pr.CRED_SUBDIRS), _tmp_list, list(_ALLOW_RW)) or {}
+    except Exception:
+        # 判据不可用 → fail-closed:凭据路径仍按 P1,其余交人工确认
+        try:
+            _cls = _pr.hard_deny_path(
+                p, "rw" if mode == "rw" else "r", "", home, root,
+                list(_pr.CRED_SUBDIRS), _tmp_list, []) or {}
+        except Exception:
+            _cls = {"rule": "P1", "msg": "路径裁决组件不可用"}
+    _rule = str(_cls.get("rule") or "")
     _act = "写" if mode == "rw" else "读"
     _act_word = "写入" if mode == "rw" else "读取"
     _show = _show_path(path)
@@ -150,22 +180,30 @@ def _path_guard(path, mode, purpose=""):
         _audit_decision(rule, "auto_deny")
         # 拒绝只给"哪条规则 + 命中的路径",不回显处置建议(那是给模型的)。
         # 与硬墙拒绝、人工确认块同一个形状(render.reject_line)。
-        from wchat_py.render import reject_line as _reject
-        _reject("⛔ 越界%s被硬墙拒绝(%s)" % (_act, rule), mark=_show)
+        reject_line("⛔ 越界%s被硬墙拒绝(%s)" % (_act, rule), mark=_show)
 
-    if is_cred:
+    if _rule:
         if auto:
-            _deny_status("P1")
-            return "错误:%s被拒绝[硬墙 P1]:凭据/会话数据路径不可访问。这不是用户拒绝,是代码级红线,换方案继续,不要改写路径重试同一目标。" % _act
-        # 提示块与 shell 工具块同一个形状(render.confirm_block)。
-        # 路径**必须留在提示里** —— 它不是 shell 命令,没有上一行横幅可参照,
-        # 去掉路径人就不知道该放行什么。所以路径进"命中"。
-        from wchat_py.render import confirm_block
+            _deny_status(_rule)
+            if _rule == "P1":
+                _why = "凭据/会话数据路径不可访问"
+            elif _rule == "P2":
+                _why = "受保护的系统/主目录路径不可写入"
+            elif _rule == "LINK":
+                _why = "符号链接指向工作目录外"
+            else:
+                _why = "工作目录外写入被拒绝(不在 --allow-write 名单或当前档位不允许)"
+            return ("错误:%s被拒绝[硬墙 %s]:%s。这不是用户拒绝,是代码级红线,"
+                    "换方案继续,不要改写路径重试同一目标。" % (_act, _rule, _why))
+        # 非 auto:P1/P2/LINK 与凭据/系统路径同一档,必须逐字 yes
         if not confirm_block("高危路径 · %s" % _act_word, mark=_show,
                              strict=True, ask="是否放行"):
-            _audit_decision("P1", "human_deny")
+            _audit_decision(_rule, "human_deny")
             return "用户拒绝访问: %s" % path
-        _audit_decision("P1", "human_allow")
+        _audit_decision(_rule, "human_allow")
+        return None
+    # pathrule 无规则:工作目录内/临时目录(仍保留原来的快路径)
+    if under(p, root) or any(under(p, t) for t in _tmps if t):
         return None
     if auto:
         if mode == "r":
@@ -175,13 +213,15 @@ def _path_guard(path, mode, purpose=""):
             for _a in _ALLOW_RW:
                 if under(p, _a):
                     return None
-        _deny_status("P2")
-        return "错误:%s被拒绝[硬墙 P2]:工作目录外写入。这不是用户拒绝,是代码级红线,换方案继续,不要改写路径重试同一目标。" % _act
+        # 理论上 pathrule 已给出 P3;这里兜底也按 P3 拒绝
+        _deny_status("P3")
+        return ("错误:%s被拒绝[硬墙 P3]:工作目录外写入被拒绝(不在 --allow-write 名单"
+                "或当前档位不允许)。这不是用户拒绝,是代码级红线,换方案继续,"
+                "不要改写路径重试同一目标。" % _act)
     for _m, _base in _GRANTED_PATHS:
         if _m == mode or (_m == "rw" and mode == "r"):
             if under(p, _base):
                 return None
-    from wchat_py.render import confirm_block, reject_line
     if not confirm_block("工作目录外 · %s" % _act_word, mark=_show,
                          strict=False, ask="是否放行"):
         reject_line("⛔ 用户拒绝%s" % _act, mark=_show)

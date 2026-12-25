@@ -123,7 +123,7 @@ try:
        any(r.get("decision") == "auto_allow" and r.get("path") == _tf for r in _rows),
        _rows[-2:])
     _rw = APP._path_guard(_tf, "rw")
-    ck("read 档越界写仍硬墙拒绝(P2)", isinstance(_rw, str) and "硬墙 P2" in _rw, repr(_rw))
+    ck("read 档越界写仍硬墙拒绝(P3)", isinstance(_rw, str) and "硬墙 P3" in _rw, repr(_rw))
 finally:
     for k, v in _old_env.items():
         if v is None:

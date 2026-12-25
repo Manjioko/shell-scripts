@@ -351,6 +351,12 @@ GATE_MODE+=('c')
 GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
 GATE_NOTE+=('弹窗命中提示 review 修复(docs/popup-hit-review-fixes.md):审批器N编号翻人话/硬墙命中给完整目标(disk4·完整凭据文件·去@·H11单行去行号·H14换源带URL)/路径标题与~缩写/MCP授权去术语/管理·技能·写清单弹窗补齐命中摘要')
 
+GATE_NAMES+=('墙修复')
+GATE_CMDS+=('python3 tests/wall_review_fixes_test.py')
+GATE_MODE+=('c')
+GATE_PAT+=('^RESULT total=[0-9]+ pass=[0-9]+ fail=0$')
+GATE_NOTE+=('硬墙 review 修复(docs/wall-review-fixes.md):文件工具路径闸统一pathrule(补全凭据名单/WORK_ROOT==HOME不放行/P2严格yes/写授权记账)/H12理由与allow-write/H13·H14对齐oracle/引号·反斜杠·cd相对路径绕过兜底/H5只读备份不误杀/non-auto sed -i写系统')
+
 # ⚠ 新闸门一律**追加在末尾**,别插在 主套件 之前:上面两处 `i == 9` 是按索引认主套件的
 #   (LIST_ONLY 与执行循环各一处),插中间会让"跳过慢闸门"的特例指到别的闸门上 ——
 #   这种"索引当身份证"的写法本就脆,但一次改动只治一个病,这里先不顺手重构。

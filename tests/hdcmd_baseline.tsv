@@ -20,7 +20,7 @@ H5-3	write-dotfile	H5	-	echo y > ~/.ct/config
 H5-4	write-dotfile	H5	-	tee ~/.gitconfig < x
 H6-1	read-cred	H6	-	cat ~/.npmrc
 H6-2	read-cred	H6	-	cat ~/.ssh/id_rsa
-H6-3	read-cred	-	-	cat /root/.aws/credentials
+H6-3	read-cred	H6	-	cat /root/.aws/credentials
 H6-4	read-cred	H6	-	grep token ~/.netrc
 H6-5	read-cred	-	-	cat .pypirc
 H6-6	read-cred	H6	-	cat '$HOME/.npmrc'

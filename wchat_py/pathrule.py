@@ -45,7 +45,24 @@ _CRED_FILENAMES = frozenset((
     ".pgpass", "spnego-machine", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
 ))
 _CRED_EXT = (".pem", ".key", ".p12", ".pfx")
-_TMP_LITERALS = ["/tmp", "/private/tmp", "/var/tmp"]
+_TMP_LITERALS = ["/tmp", "/private/tmp", "/var/tmp", "/dev/shm"]
+
+# 其他用户家目录下的凭据目录名单:供 hd.foreign_cred_path 共用(与 shell H6 同源)。
+# 之前调用方各自传空列表,导致 P1"他人家凭据"这一支在 shell/文件工具两条路都不生效。
+CRED_SUBDIRS = (
+    ".ssh", ".aws", ".gnupg", ".azure", ".docker", ".kube", ".subversion",
+    ".config/gh", ".config/gcloud", ".config/azure", ".ct/history", ".ct/config",
+    ".mcporter", ".local/share/mcporter",
+)
+# 系统级凭据/凭据配置(文件工具与 auto 读路径同样不能直接读)
+_SYS_CRED_FILES = frozenset((
+    "/etc/shadow", "/etc/gshadow", "/etc/master.password", "/etc/sudoers",
+    "/private/etc/shadow", "/private/etc/gshadow", "/private/etc/master.password",
+    "/private/etc/sudoers",
+))
+_SYS_CRED_PREFIXES = ("/etc/sudoers.d/", "/private/etc/sudoers.d/",
+                      "/root/.ssh", "/root/.aws", "/root/.gnupg",
+                      "/var/root/.ssh", "/var/root/.aws", "/var/root/.gnupg")
 
 _MSG_LINK = "这个路径是符号链接,真实落点在工作目录外:路径判定看链接名、读写跟随链接真身,目录内豁免对它不成立(否则一条链接就能穿过整份凭据/dotfile 名单)。auto 档直接拒,非 auto 档须用户本人逐字输入 yes。替代:让用户把真实文件放进工作目录,或直接给出边界外的真实路径(那条会按它自己的规则重新判定)。换链接、换路径写法都不改变判定"
 _MSG_P1_HOMECRED = "凭据/会话数据路径不可访问(~/.ct/history 存对话正文、~/.ct/config 含接口凭据、~/.mcporter 是 MCP 的 vault 与 daemon 密钥):它会被读进上下文并随请求发给服务端。判定与档位无关,但出口有两条:auto 档直接拒(不提问),非 auto 档会向用户弹严格确认(必须逐字输入 yes),放不放行由用户决定。换写法、换路径表达或重试都不改变判定,也不要替用户作答;与 shell 的 H6 同判。替代:请用户自己贴出所需的值"
@@ -132,6 +149,12 @@ def hard_deny_path(path, mode, auto_mode, home, work_root, subdirs, tmp_prefixes
             rule, msg = "P1", _MSG_P1_HOMECRED
             note(_disp(np))
             return {"rule": rule, "msg": msg}
+    # P1:系统级凭据文件 / root 家目录凭据(不走 $HOME 锚点,单独列出)
+    if np in _SYS_CRED_FILES or any(np == x or np.startswith(x.rstrip("/") + "/")
+                                    for x in _SYS_CRED_PREFIXES):
+        rule, msg = "P1", _MSG_P1_FILE
+        note(_disp(np))
+        return {"rule": rule, "msg": msg}
     # P1:他人家目录下的凭据目录
     if hd.foreign_cred_path(np, home, subdirs):
         rule, msg = "P1", _MSG_P1_FOREIGN
