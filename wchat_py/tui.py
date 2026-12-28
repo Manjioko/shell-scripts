@@ -2462,8 +2462,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #input:focus { background: transparent; }
         /* 所有弹窗右上角的关闭按钮 ✕ —— 点击等价 Esc(关闭/取消)。
            比旧的小 × 大一号:粗体 ✕ + 5×2 点击区;dialog 顶部不留空行、右侧只留
-           1 格 padding,头行加高到 2 行(标题仍靠下对齐,多项内容位置不变),
-           于是 ✕ 上移 1 行、右移 1 格,更贴近右上内角但不压边框。
+           一格 padding,头行加高到两行(标题仍靠下对齐,多项内容位置不变),
+           于是 ✕ 上移一行、右移一格,更贴近右上内角但不压边框。
            默认 #a8a8a8 比次要文字亮一档,hover 变紫(与可点元素一致)。 */
         .dlghead { height: 2; width: 100%; align-vertical: bottom; }
         .dlghead > Label { width: 1fr; height: 1; margin-top: 1; }
