@@ -1159,7 +1159,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             with Container(classes="dialog"):
                 with Horizontal(classes="dlghead"):
                     yield Label(Text(self._title, style="bold"), classes="title")
-                    yield CloseX("×", classes="closex")
+                    yield CloseX("✕", classes="closex")
                 if self._mark:
                     yield Label(Text("命中: " + self._mark), classes="mark")
                 with Horizontal(classes="row"):
@@ -1197,7 +1197,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             with Container(classes="dialog"):
                 with Horizontal(classes="dlghead"):
                     yield Label(Text(self._question[:120]))
-                    yield CloseX("×", classes="closex")
+                    yield CloseX("✕", classes="closex")
                 yield Input(id="imput", placeholder="回车确认 · Esc 取消")
 
         def on_mount(self):
@@ -1280,7 +1280,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             with Container(classes="dialog history"):
                 with Horizontal(classes="dlghead"):
                     yield Label(Text(self._question[:120]))
-                    yield CloseX("×", classes="closex")
+                    yield CloseX("✕", classes="closex")
                 yield _HistList(self, id="hist_list")
                 yield Label(Text("", style="dim"), id="hist_page")
                 yield _PageInput(self, id="imput", placeholder="输入编号 · 回车确认 · Esc 取消")
@@ -1410,7 +1410,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             with Container(classes="dialog"):
                 with Horizontal(classes="dlghead"):
                     yield Label(Text("📁 工作目录"), classes="title")
-                    yield CloseX("×", classes="closex")
+                    yield CloseX("✕", classes="closex")
                 yield Label(Text(self._compact, style="italic"), classes="path")
                 with Horizontal(classes="btns"):
                     yield Button("在文件管理器打开 (o)", id="filemgr")
@@ -1720,7 +1720,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             with Container(classes="dialog"):
                 with Horizontal(classes="dlghead"):
                     yield Label(Text(self._title), classes="title")
-                    yield CloseX("×", classes="closex")
+                    yield CloseX("✕", classes="closex")
                 yield OptionList(*rows, id="picklist")
                 # 两条路都写清楚:鼠标点即选;键盘 ↑↓ 移动紫字后回车。避免"悬停在某行却
                 # 回车切了另一行"的困惑(紫字才代表回车选中的那项)。
@@ -2405,7 +2405,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            outline 模拟投影会渲染成偏离边框的断开矩形(看着像坏了),故不用阴影、只靠加深遮罩。 */
         WorkdirMenuModal { align: center middle; background: $background 70%; }
         WorkdirMenuModal .dialog { width: 66; height: auto; max-height: 18; border: round #6a6a6a;
-                                   background: $surface; padding: 1 2; }
+                                   background: $surface; padding: 0 1 1 2; }
         WorkdirMenuModal .title { width: 1fr; text-style: bold; color: $text; }
         WorkdirMenuModal .path { width: 1fr; color: #6a6a6a; text-style: italic; margin-top: 1; }
         WorkdirMenuModal .btns { height: auto; margin-top: 1; }
@@ -2460,12 +2460,15 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #input { width: 1fr; height: auto; max-height: 12; background: transparent;
                  border: none; padding: 0; }
         #input:focus { background: transparent; }
-        /* 所有弹窗右上角的 × —— 点击等价 Esc(关闭/取消)。
-           灰色与全站次要文字同档,hover 变紫(与 #fpclose、可点元素一致)。
-           用 .dlghead 包一行"标题 + ×":标题占满剩余宽度,× 固定 3 格靠右。 */
-        .dlghead { height: auto; width: 100%; }
-        .dlghead > Label { width: 1fr; }
-        .closex { width: 3; height: 1; color: #6a6a6a; text-align: right; pointer: pointer; }
+        /* 所有弹窗右上角的关闭按钮 ✕ —— 点击等价 Esc(关闭/取消)。
+           比旧的小 × 大一号:粗体 ✕ + 5×2 点击区;dialog 顶部不留空行、右侧只留
+           1 格 padding,头行加高到 2 行(标题仍靠下对齐,多项内容位置不变),
+           于是 ✕ 上移 1 行、右移 1 格,更贴近右上内角但不压边框。
+           默认 #a8a8a8 比次要文字亮一档,hover 变紫(与可点元素一致)。 */
+        .dlghead { height: 2; width: 100%; align-vertical: bottom; }
+        .dlghead > Label { width: 1fr; height: 1; margin-top: 1; }
+        .closex { width: 5; height: 2; color: #a8a8a8; content-align: right top;
+                  text-style: bold; pointer: pointer; }
         .closex:hover { color: #bd93f9; }
         /* 底部状态行(贴窗口最底,恒常驻 —— 极简模式也不隐藏):
            左「厂商: xxx ▾」可点换厂商;右「model: xxx ▾ · default · token: 12/750000 (0%)」。
@@ -2484,7 +2487,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            观感与 `/` 菜单、WorkdirMenuModal 统一:round #6a6a6a 灰边框、遮罩 70%。 */
         PickModal { align: center middle; background: $background 70%; }
         PickModal .dialog { width: 62; height: auto; max-height: 20; border: round #6a6a6a;
-                            background: $surface; padding: 1 2; }
+                            background: $surface; padding: 0 1 1 2; }
         PickModal .title { width: 1fr; text-style: bold; color: $text; }
         PickModal .hint { width: 1fr; color: #6a6a6a; text-style: italic; margin-top: 1; }
         PickModal #picklist { height: auto; max-height: 14; background: transparent; border: none;
@@ -2514,7 +2517,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            让命中(可能是长路径)能换行显示完整;命中用灰、提问正常亮度。
            边框与其它弹窗统一(round #6a6a6a)。 */
         ConfirmModal .dialog { width: 76; height: auto; max-height: 16; border: round #6a6a6a;
-                               background: $surface; padding: 1 2; }
+                               background: $surface; padding: 0 1 1 2; }
         ConfirmModal .title { width: 1fr; text-style: bold; color: $text; }
         ConfirmModal .mark { width: 1fr; color: #6a6a6a; margin-top: 1; }
         ConfirmModal .row { height: auto; margin-top: 1; }
@@ -2523,10 +2526,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         ConfirmModal .btns Button { min-width: 14; margin: 0 0 0 1; }
         InputModal { align: center middle; background: $background 70%; }
         InputModal .dialog { width: 64; height: auto; max-height: 14; border: round #6a6a6a;
-                             background: $surface; padding: 1 2; }
+                             background: $surface; padding: 0 1 1 2; }
         HistoryPickModal { align: center middle; background: $background 70%; }
         HistoryPickModal .dialog { width: 74; height: auto; max-height: 24; border: round #6a6a6a;
-                                   background: $surface; padding: 1 2; }
+                                   background: $surface; padding: 0 1 1 2; }
         HistoryPickModal #hist_list { height: auto; max-height: 12; }
         HistoryPickModal #hist_page { height: auto; margin-top: 1; }
         """

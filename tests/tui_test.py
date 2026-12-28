@@ -2850,6 +2850,14 @@ async def _closex_check():
         ck("%s × 靠右(x 在弹窗右半区)" % label,
            x.region.x > dlg.region.x + dlg.region.width // 2,
            "x.x=%d dlg=%r" % (x.region.x, dlg.region))
+        ck("%s 关闭符是更大号 ✕(bold)+5×2 点击区" % label,
+           str(getattr(x, "content", "")).strip() == "✕"
+           and x.region.width >= 5 and x.region.height >= 2,
+           repr((str(getattr(x, "content", "")), x.region)))
+        ck("%s × 更贴近右上内角(上移 1 行、右移后距边框 1 格 padding)" % label,
+           x.region.y - dlg.region.y <= 1
+           and dlg.region.right - x.region.right <= 2,
+           "x=%r dlg=%r" % (x.region, dlg.region))
 
     app = tui.make_app(lambda *a: None, banner="")
     async with app.run_test(size=(100, 34)) as pilot:
