@@ -535,7 +535,10 @@ async def _history_no_fold_check():
 try:
     _ht, _hn = asyncio.run(_history_no_fold_check())
     ck("历史加载不新增折叠块(保持现状)", _hn == 0, repr(_hn))
-    ck("历史内容仍照旧平铺", "历史思考" in _ht and "历史工具结果" in _ht, repr(_ht[-160:]))
+    ck("历史回看只保留对话正文(思考/工具调用/工具结果不展示)",
+       "❯ 问" in _ht and "答" in _ht
+       and all(x not in _ht for x in ("历史思考", "历史工具结果", "read_file", "tool →")),
+       repr(_ht[-160:]))
 except Exception as _e:
     import traceback
     traceback.print_exc()

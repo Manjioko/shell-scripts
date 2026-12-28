@@ -2444,8 +2444,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #slashlist > .option-list--option-hover { background: transparent; }
         #slash_title { height: auto; color: $text; text-style: bold; padding: 0; }
         #slash_hint { height: auto; color: #6a6a6a; text-style: italic; padding: 0; }
-        #inputrow { height: auto; max-height: 14; border: round #6a6a6a;
-                    background: transparent; padding: 0 1; align-vertical: top; }
+        /* 输入框是主操作区:比其余信息框稍亮一档(默认 #8a8a8a,聚焦 #a8a8a8),
+           内边距从 1 提到 2 格,让 📎 / ❯ / 正文之间不贴边;不加大块底色。 */
+        #inputrow { height: auto; max-height: 14; border: round #8a8a8a;
+                    background: transparent; padding: 0 2; align-vertical: top; }
+        #inputrow:focus-within { border: round #a8a8a8; }
         /* 常驻提示符 ❯:独立 widget,输入/清空都在,placeholder 消失它也不走(像 claude code)。
            宽度 2 给字符后留一格;height:auto 让多行输入时它停在第一行顶部。 */
         #prompt { width: 2; height: auto; color: #6a6a6a; padding: 0; }
@@ -2651,7 +2654,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             with Horizontal(id="inputrow"):
                 yield PlusButton("📎", id="plusbtn")
                 yield Static("❯", id="prompt")
-                yield ChatInput(id="input", placeholder="请输入问题,回车发送")
+                yield ChatInput(id="input", placeholder="请输入问题，回车发送")
             # 底部状态行(贴窗口最底):左「厂商」可点换厂商,右「model」可点换 flash/pro/思考,
             # 末尾是上下文用量。恒常驻 —— 极简模式(-simplest)与窄屏都不隐藏(用户明确要求)。
             with Horizontal(id="footbar"):
@@ -4158,7 +4161,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if not text or getattr(self, "_busy", False):
                 return
             self._bg_auto_notify_count = 0
-            self._mount(Text("❯ " + text, style="reverse"), force_scroll=True)
+            self._mount(self._user_echo_text(text), force_scroll=True)
             self._busy = True
             self._simplest_begin()
             self._run_turn(text)
@@ -4212,6 +4215,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             ev.wait()
             return box.get("r")
 
+        def _user_echo_text(self, text):
+            """用户输入回显:紫色 ❯ 前缀 + 正常正文;不再整段 reverse(长消息/系统通知会变成大白块)。"""
+            t = Text()
+            t.append("❯ ", style="bold #bd93f9")
+            t.append(str(text or ""))
+            return t
+
         def _render_loaded_history(self, msgs, header=""):
             """history hook(worker 线程):把加载的历史交给主线程**原生逐条渲染**。"""
             try:
@@ -4220,9 +4230,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
         def _mount_history(self, msgs, header=""):
-            """主线程:清空内容区后,把历史**逐条**挂成消息 widget(复用回显/思考/Markdown/工具横幅
-            的样式),只渲染最近 HIST_MAX 条(更早的折叠成一行提示)。这样避免把几百条历史整份
-            render_markdown 成一个巨型 Static(真终端会卡死/空白)。"""
+            """主线程:清空内容区后,把历史**逐条**挂成消息 widget(只保留对话内容)。
+
+            历史回看不展示工具调用/工具结果/思考/空 assistant 占位;后台自动通知
+            压成一行灰字系统提示。过滤先于 HIST_MAX 截断,避免工具消息把真正问答挤掉。
+            """
             try:
                 for c in list(self._content().children):
                     c.remove()
@@ -4239,47 +4251,21 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     if _hl.strip():
                         self._mount(Text(_hl, style="dim"))
             from wchat_py import repl as _repl
-            body = [m for m in msgs[1:] if isinstance(m, dict)]   # 跳过 system
-            folded = max(0, len(body) - self.HIST_MAX)
+            items = _repl.history_visible_items(msgs)
+            folded = max(0, len(items) - self.HIST_MAX)
             if folded:
                 self._mount(Text("…（更早的 %d 条消息已折叠，可用 -msgs 查看全部）" % folded,
                                  style="dim"))
-            tc_names = {}
-            for m in body:
-                for tc in (m.get("tool_calls") or []) if isinstance(m, dict) else []:
-                    tc_names[tc.get("id") or ""] = (tc.get("function") or {}).get("name") or "?"
-            for m in body[-self.HIST_MAX:]:
-                role = m.get("role", "")
-                content = _repl._msg_content_text(m.get("content"))
-                reasoning = m.get("reasoning_content") or ""
-                if reasoning.strip():
-                    self._mount(self._render_reason(reasoning), classes=self._reason_classes())
-                if role == "tool":
-                    name = tc_names.get(m.get("tool_call_id") or "")
-                    self._mount(Text(("tool → %s" % name) if name else "tool", style="dim"))
-                    disp = content.replace("\\n", "\n").lstrip("\ufeff")
-                    lines = [ln for ln in disp.splitlines() if ln.strip()]
-                    if lines:
-                        shown = "\n".join(_repl._clip_line(ln) for ln in lines[:5])
-                        if len(lines) > 5:
-                            shown += "\n…(其余 %d 行已省略)" % (len(lines) - 5)
-                        self._mount(Text(shown, style="dim"), sep=False)
-                elif role == "user":
-                    self._mount(Text("❯ " + content, style="reverse"))
-                else:   # assistant / 其它
-                    if content.strip():
-                        try:
-                            self._mount_markdown(content)
-                        except Exception:
-                            self._mount(Text(content))
-                    else:
-                        self._mount(Text("（本轮无文本内容）", style="dim"))
-                    if m.get("tool_calls"):
-                        tcl = ["🔧 %s: %s" % ((tc.get("function") or {}).get("name") or "?",
-                               ((tc.get("function") or {}).get("arguments") or "")
-                               .replace("\n", " ").replace("\r", " "))
-                               for tc in m["tool_calls"]]
-                        self._mount(Text("\n".join(_repl._clip_line(x) for x in tcl[:6]), style="dim"))
+            for kind, _role, content, _m in items[-self.HIST_MAX:]:
+                if kind == "bg_notify":
+                    self._mount(Text(_repl.bg_notify_summary(content), style="dim"))
+                elif kind == "user":
+                    self._mount(self._user_echo_text(content))
+                else:   # assistant
+                    try:
+                        self._mount_markdown(content)
+                    except Exception:
+                        self._mount(Text(content))
             self._scroll_end()
             self._set_welcome(not self._has_blocks)   # 历史为空 → 回到欢迎;有内容则收着
 
@@ -4967,7 +4953,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 self._busy = True
                 self._run_meta(action, arg)
                 return
-            self._mount(Text("❯ " + text, style="reverse"), force_scroll=True)
+            self._mount(self._user_echo_text(text), force_scroll=True)
             if self._busy:
                 # M4:边流式输出边输入 —— 上一轮还在跑时提交不丢弃,进队列;worker 会在下一个
                 # 小轮边界把它(们)作为"补充信息"并入本轮;纯问答则本轮结束后自动作为下一轮发。

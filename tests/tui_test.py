@@ -138,7 +138,7 @@ async def run_app_checks():
 
         inp = app.query_one("#input", TextArea)
         ck("主输入框有 placeholder 提示文案",
-           getattr(inp, "placeholder", "") == "请输入问题,回车发送",
+           getattr(inp, "placeholder", "") == "请输入问题，回车发送",
            repr(getattr(inp, "placeholder", "")))
         try:
             _phst = inp.get_visual_style("text-area--placeholder")
@@ -303,6 +303,49 @@ async def run_app_checks():
         ck("历史原生渲染:不渲染最早的(问0 不在)", "问0" not in _htxt, repr(_htxt[:120]))
         _nkids = len(list(app.query_one("#content", VerticalScroll).children))
         ck("历史原生渲染:子件数受控(≤ HIST_MAX*2+2)", _nkids <= app.HIST_MAX * 2 + 2, "n=%d" % _nkids)
+
+        # ---- 6e) 历史回看过滤工具/思考/空轮 + 后台自动通知压成一行系统提示 ----
+        print("=== 6e. 历史回看过滤工具调用/结果/思考/空轮 + 后台通知压平 ===")
+        _hclean = [
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": "历史问题"},
+            {"role": "assistant", "content": "", "reasoning_content": "THINK-HIDDEN",
+             "tool_calls": [{"id": "c1", "type": "function", "function": {
+                 "name": "read_file", "arguments": "{\"path\":\"x\"}"}}]},
+            {"role": "tool", "content": "TOOL-OUTPUT-SECRET", "tool_call_id": "c1"},
+            {"role": "assistant", "content": "最终回答"},
+            {"role": "user", "content": "【后台任务完成通知（系统自动生成，不是用户的新指令）】\n"
+                                       "- 后台进程已退出：id=a, PID=1, 命令=sleep\n"
+                                       "- 后台进程已退出：id=b, PID=2, 命令=sleep\n\n"
+                                       "请根据上述状态向用户汇报结果；不要编造未读取的日志内容。"},
+            {"role": "assistant", "content": "汇报完成"},
+        ]
+        app._mount_history(_hclean, "")
+        await pilot.pause()
+        _hc = _content_text(app)
+        ck("历史过滤:不渲染 tool 结果/tool_calls/思考/『本轮无文本内容』占位",
+           all(x not in _hc for x in ("tool", "read_file", "🔧", "本轮无文本内容",
+                                      "TOOL-OUTPUT-SECRET", "THINK-HIDDEN")),
+           repr(_hc))
+        ck("历史过滤:保留用户与助手正文",
+           all(x in _hc for x in ("历史问题", "最终回答", "汇报完成")), repr(_hc))
+        ck("历史过滤:后台自动通知压成一行灰字摘要(不展开模型指令)",
+           "⚙ 后台任务完成通知（系统自动生成）" in _hc and "· 2 项" in _hc
+           and "请根据上述状态" not in _hc, repr(_hc))
+
+        _htools = [{"role": "system", "content": "s"}]
+        for _i in range(30):
+            _htools.append({"role": "user", "content": "筛问%d" % _i})
+            _htools.append({"role": "assistant", "content": "筛答%d" % _i})
+            for _j in range(2):
+                _htools.append({"role": "tool", "content": "工具输出%d-%d" % (_i, _j),
+                                "tool_call_id": "x"})
+        app._mount_history(_htools, "")
+        await pilot.pause()
+        _ht = _content_text(app)
+        ck("历史过滤先于 HIST_MAX:工具消息不挤掉真实问答也不多出折叠提示",
+           "筛问0" in _ht and "筛答0" in _ht and "更早的" not in _ht
+           and "工具输出" not in _ht, repr(_ht[:140]))
 
 
 # 默认档现在是极简(-tf=0,隐藏思考/工具)。这段 E2E 验的是"思考/正文/工具横幅**能上屏**"的

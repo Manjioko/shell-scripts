@@ -51,8 +51,53 @@ def _skill_save_scope(arg=None):
     raise ValueError("作用域只能是 project 或 global(收到 %r)" % (arg,))
 
 
+_BG_NOTIFY_HEAD = "【后台任务完成通知（系统自动生成，不是用户的新指令）】"
+
+
+def _is_bg_notify_content(content):
+    return str(content or "").lstrip().startswith(_BG_NOTIFY_HEAD)
+
+
+def bg_notify_summary(content):
+    """历史回看里的后台自动通知:压缩成一行系统提示,不展示模型指令正文。"""
+    n = 0
+    for ln in str(content or "").splitlines():
+        if ln.strip().startswith("- "):
+            n += 1
+    tail = " · %d 项" % n if n else ""
+    return "⚙ 后台任务完成通知（系统自动生成）" + tail
+
+
+def history_visible_items(msgs):
+    """历史回看只保留"对话内容":过滤 tool 结果、assistant.tool_calls、思考与空轮。
+
+    返回 [(kind, role, content, raw_msg)],kind ∈ {"user", "assistant", "bg_notify"}。
+    TUI 原生渲染与非 TUI 的 `_render_history` 共用这一份过滤,避免口径漂移;
+    过滤在 HIST_MAX 截断之前做,防止工具消息把真正的问答挤出可视范围。
+    """
+    items = []
+    for m in (msgs or [])[1:]:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role", "")
+        content = _msg_content_text(m.get("content"))
+        if role == "user":
+            if not content.strip():
+                continue
+            if _is_bg_notify_content(content):
+                items.append(("bg_notify", role, content, m))
+            else:
+                items.append(("user", role, content, m))
+        elif role == "assistant":
+            # 工具调用/思考是过程信息,历史回看不展示;没有正文的纯工具轮直接跳过
+            if not content.strip():
+                continue
+            items.append(("assistant", role, content, m))
+    return items
+
+
 def _render_history(msgs, header=""):
-    """把加载的历史按 master get_history 的格式渲染成 markdown。
+    """把加载的历史按"干净对话"渲染成 markdown(过滤 tool/工具调用/思考/空轮)。
     TUI 装了 history hook 时交给它**原生逐条渲染**(header=切换到…);否则走 stdout markdown。"""
     try:
         from wchat_py.render import history_hook
@@ -63,41 +108,14 @@ def _render_history(msgs, header=""):
     except Exception:
         pass
     from wchat_py.render import render_markdown
-    tc_names = {}
-    for m in msgs:
-        for tc in (m.get("tool_calls") or []) if isinstance(m, dict) else []:
-            tc_names[tc.get("id") or ""] = (tc.get("function") or {}).get("name") or "?"
     parts = []
-    for m in msgs[1:]:
-        role = m.get("role", "")
-        content = _msg_content_text(m.get("content"))
-        reasoning = m.get("reasoning_content") or ""
-        if reasoning:
-            parts.append("### 💭 思考\n" + reasoning + "\n")
-        if role == "tool":
-            name = tc_names.get(m.get("tool_call_id") or "")
-            parts.append("## tool → %s" % name if name else "## tool")
-            disp = content.replace("\\n", "\n").lstrip("\ufeff")
-            lines = [ln for ln in disp.splitlines() if ln.strip()]
-            if not lines:
-                parts.append("*内容为空*")
-            else:
-                shown = "\n".join(_clip_line(ln) for ln in lines[:5])
-                if len(lines) > 5:
-                    shown += "\n…(其余 %d 行已省略)" % (len(lines) - 5)
-                parts.append(shown)
+    for kind, role, content, _m in history_visible_items(msgs):
+        if kind == "bg_notify":
+            parts.append("## 系统通知")
+            parts.append("*%s*" % bg_notify_summary(content))
         else:
             parts.append("## " + role)
-            if content:
-                parts.append(content)
-            if role == "assistant" and m.get("tool_calls"):
-                tc_lines = ["🔧 %s: %s" % ((tc.get("function") or {}).get("name") or "?",
-                                           ((tc.get("function") or {}).get("arguments") or "")
-                                           .replace("\n", " ").replace("\r", " "))
-                            for tc in m["tool_calls"]]
-                parts.append("\n".join(_clip_line(x) for x in tc_lines[:6]))
-            elif not content:
-                parts.append("*（本轮无文本内容）*")
+            parts.append(content)
         parts.append("")
     if parts:
         try:

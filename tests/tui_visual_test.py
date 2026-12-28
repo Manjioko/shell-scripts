@@ -142,6 +142,16 @@ async def run_checks():
            "ibox=%r prompt=%r input=%r" % (ibox.region, prompt.region, inp.region))
         ck("输入框 TextArea 在 ❯ 右侧(#prompt 与 #input 同一行)",
            prompt.region.y == inp.region.y, "prompt.y=%d input.y=%d" % (prompt.region.y, inp.region.y))
+        ck("输入框内边距 2 格(不再贴边)",
+           ibox.styles.padding.left == 2 and ibox.styles.padding.right == 2,
+           repr(ibox.styles.padding))
+        inp.focus(); await pilot.pause()
+        _b_focus = str(ibox.styles.border_top)
+        cont.focus(); await pilot.pause()
+        _b_blur = str(ibox.styles.border_top)
+        inp.focus(); await pilot.pause()
+        ck("输入框聚焦边框比未聚焦亮一档(#a8a8a8 vs #8a8a8a)",
+           "168" in _b_focus and "138" in _b_blur, repr((_b_focus, _b_blur)))
 
         # ---- 2) 底部状态行贴底、输入框紧贴其上方、整宽、在内容区之下 ----
         print("=== 2. 底部状态行贴底 + 输入框紧贴其上方(底部工具条不被顶走的回归锁) ===")
@@ -166,6 +176,17 @@ async def run_checks():
         txt = _content_text(app)
         kids = _content_children(app)
         ck("内容区出现回显 ❯ hello", "❯ hello" in txt, repr(txt[-120:]))
+        _echo = None
+        for _c in kids:
+            _cc = getattr(_c, "content", "")
+            if getattr(_cc, "plain", str(_cc)).strip() == "❯ hello":
+                _echo = _cc
+                break
+        _echo_styles = ([str(getattr(_echo, "style", ""))]
+                        + [str(sp.style) for sp in getattr(_echo, "spans", [])]) if _echo is not None else []
+        ck("用户回显不整段反白(no reverse),改用紫色 ❯ 前缀",
+           _echo is not None and not any("reverse" in x.lower() for x in _echo_styles)
+           and any("bd93f9" in x.lower() for x in _echo_styles), repr(_echo_styles))
         ck("流式答案定稿进内容区", "回答:hello" in txt, repr(txt[-160:]))
         ck("思考段进内容区(带 ▸ 折叠标记)", "▸" in txt, repr(txt[-160:]))
         ck("工具横幅进内容区", "已完成" in txt, repr(txt[-160:]))
