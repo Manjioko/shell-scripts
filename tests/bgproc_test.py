@@ -53,7 +53,7 @@ if not _has_textual():
     sys.exit(77)
 
 from wchat_py import bgproc, tui  # noqa: E402
-from textual.widgets import TextArea  # noqa: E402
+from textual.widgets import Static, TextArea  # noqa: E402
 from textual.containers import VerticalScroll  # noqa: E402
 
 P = F = 0
@@ -220,9 +220,15 @@ async def _tui_check():
     # 先确认无进程:栏存在但隐藏(0 高)
     app = tui.make_app(lambda *a: None)
     res = {}
+    def _txt(w):
+        c = getattr(w, "content", "")
+        return getattr(c, "plain", str(c))
+
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
         bar = app.query_one("#bgbar")
+        head = bar.query_one("#bghead", Static)
+        body = bar.query_one("#bgbody", Static)
         res["hidden_h"] = bar.region.height
         res["hidden_disp"] = str(bar.styles.display)
         ident4, p4, _l4 = spawn("sleep 44", label="npm run dev -- --port 3000")
@@ -235,23 +241,30 @@ async def _tui_check():
                 break
         await pilot.pause()
         res["shown"] = bar.has_class("shown")
-        txt = bar.content.plain if hasattr(bar.content, "plain") else str(bar.content)
-        res["txt_collapsed"] = txt
+        res["txt_collapsed"] = _txt(head)
         res["h_collapsed"] = bar.region.height
         res["rows_collapsed"] = list(getattr(bar, "_rows", []))
+        res["body_collapsed_disp"] = str(body.styles.display)
+        res["body_collapsed_h"] = body.region.height
         # 默认折叠:点一下头行才展开
-        await pilot.click(bar, offset=(0, 0))
+        await pilot.click(head, offset=(0, 0))
+        await pilot.pause()
         await pilot.pause()
         res["h_expanded"] = bar.region.height
-        res["txt_expanded"] = bar.content.plain if hasattr(bar.content, "plain") else str(bar.content)
+        res["txt_expanded"] = _txt(head)
+        res["body_txt_expanded"] = _txt(body)
+        res["head_region"] = head.region
+        res["body_region"] = body.region
+        res["body_border"] = str(body.styles.border_top[0])
+        res["body_disp"] = str(body.styles.display)
         res["rows_expanded"] = list(getattr(bar, "_rows", []))
         # 点第一行明细的空白(命令开头,非 ×)不应停止
-        await pilot.click(bar, offset=(0, 1))
+        await pilot.click(body, offset=(3, 1))
         await pilot.pause()
         res["after_blank"] = [x["id"] for x in bgproc.snapshot()]
-        # 点第一行进程的 × (展开后 y=1) 应立即停止该进程(仅第一个)
+        # 点第一行进程的 × (body 内第 1 行内容 = offset y=1) 应立即停止该进程(仅第一个)
         x0 = res["rows_expanded"][0][1] if res["rows_expanded"] else 0
-        await pilot.click(bar, offset=(x0, 1))
+        await pilot.click(body, offset=(x0, 1))
         await pilot.pause()
         for _ in range(80):
             await pilot.pause()
@@ -261,7 +274,8 @@ async def _tui_check():
                 break
         await pilot.pause()
         res["after_x"] = [x["id"] for x in bgproc.snapshot()]
-        res["txt_after_x"] = bar.content.plain if hasattr(bar.content, "plain") else str(bar.content)
+        res["txt_after_x"] = _txt(head)
+        res["body_txt_after_x"] = _txt(body)
         res["h_after_x"] = bar.region.height
         res["p4_alive"] = pid_alive(p4.pid)
         res["p5_alive"] = pid_alive(p5.pid)
@@ -286,7 +300,7 @@ async def _tui_check():
             if bar.has_class("shown"):
                 break
         await pilot.pause()
-        res["txt_third"] = bar.content.plain if hasattr(bar.content, "plain") else str(bar.content)
+        res["txt_third"] = _txt(head)
         res["h_third"] = bar.region.height
         bgproc.request_stop(ident7)
         for _ in range(80):
@@ -297,29 +311,36 @@ async def _tui_check():
                 break
     return res
 
-
 try:
     _r = asyncio.run(_tui_check())
     ck("无进程时 #bgbar 隐藏且高 0", _r["hidden_h"] == 0, _r["hidden_h"])
-    ck("有进程时默认折叠成一行计数(不展示命令/×)",
+    ck("有进程时默认折叠成一行计数(无框、不展示命令/×)",
        _r["shown"] is True and _r["h_collapsed"] == 1
-       and "2 个 Shell" in _r["txt_collapsed"]
+       and "▸ 2 个 Shell" in _r["txt_collapsed"]
        and "npm run dev" not in _r["txt_collapsed"]
        and "×" not in _r["txt_collapsed"]
-       and _r["rows_collapsed"] == [],
-       (_r["h_collapsed"], _r["txt_collapsed"]))
-    ck("点击头行才展开:头 + 每进程一行(命令/PID/状态/×)",
-       _r["h_expanded"] == 3 and "▾ 2 个 Shell" in _r["txt_expanded"]
-       and "npm run dev -- --port 3000" in _r["txt_expanded"]
-       and "python3 -m http.server 8080" in _r["txt_expanded"]
-       and "PID" in _r["txt_expanded"] and "运行中" in _r["txt_expanded"]
-       and "×" in _r["txt_expanded"],
-       (_r["h_expanded"], _r["txt_expanded"]))
+       and _r["rows_collapsed"] == []
+       and _r["body_collapsed_h"] == 0 and _r["body_collapsed_disp"] == "none",
+       (_r["h_collapsed"], _r["txt_collapsed"], _r["body_collapsed_disp"]))
+    ck("点击头行才展开:头行在框外 + 明细框内每进程一行(命令/PID/×)",
+       _r["h_expanded"] == 5 and "▾ 2 个 Shell" in _r["txt_expanded"]
+       and "npm run dev -- --port 3000" in _r["body_txt_expanded"]
+       and "python3 -m http.server 8080" in _r["body_txt_expanded"]
+       and "PID" in _r["body_txt_expanded"] and "×" in _r["body_txt_expanded"]
+       and "运行中" not in _r["body_txt_expanded"]
+       and _r["body_border"] == "round" and _r["body_disp"] == "block",
+       (_r["h_expanded"], _r["txt_expanded"], _r["body_txt_expanded"], _r["body_border"]))
+    ck("头行在框外(头底 <= 框顶),框宽 ≤96",
+       _r["head_region"].bottom <= _r["body_region"].y
+       and _r["body_region"].width <= 96,
+       (_r["head_region"], _r["body_region"]))
     ck("展开后点普通明细空白不误停", len(_r["after_blank"]) == 2, _r["after_blank"])
     ck("点第一行进程 × 只停第一个,余下仍保持展开",
        len(_r["after_x"]) == 1 and _r["after_x"][0].endswith("-2")
-       and _r["h_after_x"] == 2 and "1 个 Shell" in _r["txt_after_x"],
-       (_r["after_x"], _r["h_after_x"], _r["txt_after_x"]))
+       and _r["h_after_x"] == 4
+       and "1 个 Shell" in _r["txt_after_x"]
+       and "python3 -m http.server" in _r["body_txt_after_x"],
+       (_r["after_x"], _r["h_after_x"], _r["txt_after_x"], _r["body_txt_after_x"]))
     ck("被点停止的进程真死了,另一个还活着",
        _r["p4_alive"] is False and _r["p5_alive"] is True,
        (_r["p4_alive"], _r["p5_alive"]))
@@ -327,12 +348,74 @@ try:
        _r["hidden_again"] is True and _r["expanded_reset"] is True,
        (_r["hidden_again"], _r.get("expanded_reset")))
     ck("再次出现后台进程仍默认折叠(不自动展开)",
-       _r["h_third"] == 1 and "third-service" not in _r["txt_third"],
+       _r["h_third"] == 1 and "third-service" not in _r["txt_third"]
+       and "▸ 1 个 Shell" in _r["txt_third"],
        (_r["h_third"], _r["txt_third"]))
 except Exception as _e:
     import traceback
     traceback.print_exc()
     ck("TUI #bgbar 检查无异常", False, repr(_e))
+
+async def _tui_cap_check():
+    """展开态限高/限宽:>6 个任务只显示前 6 + 还有 N 个;宽屏框 max-width 96 不铺满。"""
+    procs = [{"id": "cap-%d" % i, "pid": 9000 + i,
+              "status": "stopping" if i == 1 else "running",
+              "command": "sleep %d; echo task-%d" % (i, i)} for i in range(1, 9)]
+    orig = bgproc.snapshot
+    bgproc.snapshot = lambda: list(procs)
+    try:
+        app = tui.make_app(lambda *a: None)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+            app._bg_refresh(force=True)
+            await pilot.pause()
+            bar = app.query_one("#bgbar")
+            head = bar.query_one("#bghead", Static)
+            body = bar.query_one("#bgbody", Static)
+            await pilot.click(head, offset=(0, 0))
+            await pilot.pause()
+            await pilot.pause()
+            c = getattr(body, "content", "")
+            txt = getattr(c, "plain", str(c))
+            out = {
+                "h": bar.region.height,
+                "w": body.region.width,
+                "right": body.region.right,
+                "screen_w": app.screen.size.width,
+                "txt": txt,
+                "rows": len(getattr(bar, "_rows", [])),
+            }
+            await pilot.click(head, offset=(0, 0))
+            await pilot.pause()
+            await pilot.pause()
+            out["h_collapsed_again"] = bar.region.height
+            out["body_disp_again"] = str(body.styles.display)
+            out["head_again"] = getattr(getattr(head, "content", ""), "plain",
+                                       str(getattr(head, "content", "")))
+            return out
+    finally:
+        bgproc.snapshot = orig
+
+
+try:
+    _cap = asyncio.run(_tui_cap_check())
+    ck("展开态超过 6 个任务:只显示前 6 行 +『还有 2 个』提示",
+       "sleep 1; echo task-1" in _cap["txt"] and "sleep 6; echo task-6" in _cap["txt"]
+       and "sleep 7; echo task-7" not in _cap["txt"]
+       and "还有 2 个" in _cap["txt"] and _cap["txt"].count("×") == 6
+       and _cap["rows"] == 7,
+       (_cap["h"], _cap["rows"], _cap["txt"]))
+    ck("停止中的任务显示『停止中』状态", "停止中" in _cap["txt"], _cap["txt"])
+    ck("宽屏 120 列后台框仍限宽 ≤96(不铺满窗口)",
+       _cap["w"] <= 96 and _cap["right"] <= _cap["screen_w"], (_cap["w"], _cap["right"]))
+    ck("再点头行可收起:回到 1 行、框隐藏、箭头朝右",
+       _cap["h_collapsed_again"] == 1 and _cap["body_disp_again"] == "none"
+       and "▸ 8 个 Shell" in _cap["head_again"],
+       (_cap["h_collapsed_again"], _cap["body_disp_again"], _cap["head_again"]))
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("TUI #bgbar 限高限宽检查无异常", False, repr(_e))
 
 print("=== 6. run_tui 退出 finally 收掉全部后台进程(A1) ===")
 bgproc.reset_for_tests()

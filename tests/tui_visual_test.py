@@ -704,9 +704,9 @@ def run_modal_style_checks():
 
 
 async def run_plus_button_checks():
-    """输入框最左「+」工具栏按钮 + 多选文件(与 Ctrl-F 同套):
+    """输入框最左「📎」附件按钮 + 多选文件(与 Ctrl-F 同套):
     ①#plusbtn 存在且在输入行最左(❯ 与输入框左侧);
-    ②点击 + → 弹多选 → 选中的多个文件各插一行占位;
+    ②点击 📎 → 弹多选 → 选中的多个文件各插一行占位;
     ③同批次重复路径只插一次(去重);已在输入框里的路径不重复插;
     ④插完回焦输入框;
     ⑤Ctrl-F(ctrl+f)走同一多选逻辑,也能一次插多个。"""
@@ -731,7 +731,7 @@ async def run_plus_button_checks():
         app = _t.make_app(lambda *a: None, banner="")
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            print("=== 16. 输入框左侧「+」工具栏按钮 + 多选(与 Ctrl-F 同套) ===")
+            print("=== 16. 输入框左侧「📎」附件按钮 + 多选(与 Ctrl-F 同套) ===")
             inp = app.query_one("#input", TextArea)
             ibox = app.query_one("#inputrow").region
             prompt = app.query_one("#prompt")
@@ -739,7 +739,8 @@ async def run_plus_button_checks():
 
             # ① 存在且最左
             ck("有 #plusbtn 按钮(1 个)", len(app.query("#plusbtn")) == 1)
-            ck("#plusbtn 符号为加号(+ / ＋)", str(getattr(plus, "content", "")).strip() in ("+", "＋"),
+            ck("#plusbtn 符号为回形针 📎(附件语义一眼可辨)",
+               str(getattr(plus, "content", "")).strip() == "📎",
                repr(str(getattr(plus, "content", ""))))
             ck("#plusbtn 是输入行内容区最左(≥输入行左沿、且 < ❯)",
                ibox.x <= plus.region.x < prompt.region.x,
@@ -748,15 +749,17 @@ async def run_plus_button_checks():
                "plus.x=%d prompt.x=%d" % (plus.region.x, prompt.region.x))
             ck("#plusbtn 在输入框左侧", plus.region.x < inp.region.x,
                "plus.x=%d input.x=%d" % (plus.region.x, inp.region.x))
+            ck("#plusbtn 保留固定 3 格点击热区(emoji 宽度差异由热区兜底)",
+               plus.region.width == 3, repr(plus.region))
 
-            # ②③④ 点击 + → 多选插多个 + 去重 + 回焦
+            # ②③④ 点击 📎 → 多选插多个 + 去重 + 回焦
             inp.text = ""
             await pilot.click("#plusbtn")
             for _ in range(20):
                 await pilot.pause(); await asyncio.sleep(0.01)
             _t1 = inp.text
-            ck("点击 + 插入图片占位", _ph_img in _t1, repr(_t1))
-            ck("点击 + 插入文本占位", _ph_txt in _t1, repr(_t1))
+            ck("点击 📎 插入图片占位", _ph_img in _t1, repr(_t1))
+            ck("点击 📎 插入文本占位", _ph_txt in _t1, repr(_t1))
             ck("重复路径去重(图片路径只出现一次)", _t1.count(_img) == 1, repr(_t1))
             ck("插完回焦输入框", inp.has_focus, "focused=%r" % (getattr(app.focused, "id", None),))
 
@@ -788,7 +791,7 @@ async def run_plus_button_checks():
 
 
 async def run_git_branch_checks():
-    """工作目录栏 git 分支:显示 `git(<分支>)` 且红色;checkout 后轮询动态更新;非仓库不显示。"""
+    """工作目录栏 git 分支:显示 `git:<分支>` 整行同一档灰(不抢注意力);checkout 后轮询动态更新;非仓库不显示。"""
     import subprocess as _sp
     import tempfile as _tf
     import shutil as _sh
@@ -814,21 +817,13 @@ async def run_git_branch_checks():
             bar = app.query_one("#workdirbar")
             _txt = getattr(bar, "content", "")
             _plain = getattr(_txt, "plain", str(_txt))
-            ck("工作目录栏显示 git(<分支>)", "git(feature/abc/efg)" in _plain, repr(_plain))
+            ck("工作目录栏显示 git:<分支>",
+               "git:feature/abc/efg" in _plain and "git(" not in _plain, repr(_plain))
             _spans = list(getattr(_txt, "spans", []) or [])
             _red = ["%s|%s" % (_plain[sp.start:sp.end], sp.style) for sp in _spans
                     if "red" in str(sp.style).lower()]
-            _br_i = _plain.find("git(feature/abc/efg)")
-            _br_txt = _plain[_br_i:_br_i + len("git(feature/abc/efg)")] if _br_i >= 0 else ""
-            # 分支名本身应是红色 span;git( 与 ) 不应落在红色 span 内
-            _red_is_branch = any(r.split("|", 1)[0] == "feature/abc/efg" for r in _red)
-            _prefix_gray = not any(
-                (_plain[sp.start:sp.end] in ("git(", "git(feature/abc/efg)", ")"))
-                and "red" in str(sp.style).lower()
-                for sp in _spans if sp.start >= _br_i >= 0 and sp.end <= _br_i + 20)
-            ck("仅括号内分支名红色,git( 与 ) 仍为默认灰",
-               _br_txt == "git(feature/abc/efg)" and _red_is_branch and _prefix_gray,
-               repr((_br_txt, _red, [(sp.start, sp.end, str(sp.style)) for sp in _spans])))
+            ck("分支名不再用红色抢视觉焦点(整行统一灰,hover 才变紫)",
+               not _red, repr(_red or _plain))
             ck("分支显示后工作目录栏仍 1 行高", bar.region.height == 1, repr(bar.region))
             # 外部切换分支 → 轮询动态刷新
             _g("checkout", "-q", "-b", "feature/next/branch")
@@ -839,10 +834,10 @@ async def run_git_branch_checks():
                 await pilot.pause()
                 got = getattr(bar, "content", None)
                 got = getattr(got, "plain", str(got))
-                if "git(feature/next/branch)" in got:
+                if "git:feature/next/branch" in got:
                     break
             ck("git checkout 后工作目录栏分支动态变为新分支",
-               "git(feature/next/branch)" in got and "feature/abc/efg" not in got, repr(got))
+               "git:feature/next/branch" in got and "feature/abc/efg" not in got, repr(got))
             # detached HEAD 用短 commit
             _g("checkout", "-q", "--detach", "HEAD")
             sha = _sp.run(["git", "-C", tmp, "rev-parse", "--short", "HEAD"],
@@ -854,11 +849,11 @@ async def run_git_branch_checks():
                 await pilot.pause()
                 got2 = getattr(bar, "content", None)
                 got2 = getattr(got2, "plain", str(got2))
-                if ("git(%s)" % sha) in got2:
+                if ("git:%s" % sha) in got2:
                     break
-            ck("detached HEAD 显示 git(<短commit>)", bool(sha) and ("git(%s)" % sha) in got2,
+            ck("detached HEAD 显示 git:<短commit>", bool(sha) and ("git:%s" % sha) in got2,
                repr(got2))
-            # 非 git 目录不显示 git(...)
+            # 非 git 目录不显示 git:
             tmp2 = os.path.realpath(_tf.mkdtemp(prefix="wchat_nogit_"))
             try:
                 os.environ["WORK_ROOT"] = tmp2
@@ -866,7 +861,7 @@ async def run_git_branch_checks():
                 await pilot.pause()
                 _plain2 = getattr(bar, "content", "")
                 _plain2 = getattr(_plain2, "plain", str(_plain2))
-                ck("非 git 仓库不显示 git(...)", "git(" not in _plain2, repr(_plain2))
+                ck("非 git 仓库不显示 git:", "git:" not in _plain2, repr(_plain2))
             finally:
                 _sh.rmtree(tmp2, ignore_errors=True)
     finally:

@@ -1428,22 +1428,115 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def action_cancel(self):
             self.dismiss(None)
 
-    class BackgroundBar(Static):
-        """本会话后台进程栏(默认隐藏):默认折叠成「N 个 Shell」,点击才展开明细。
+    class _BgHead(Static):
+        """后台栏头行(框外):点它展开/收起。"""
+        def __init__(self, owner, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._owner = owner
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            self._owner._toggle_expanded()
+
+    class _BgBody(Static):
+        """后台栏展开明细(圆角框内):行尾 × 停止对应进程。"""
+        def __init__(self, owner, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._owner = owner
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                sx = int(getattr(event, "screen_x", getattr(event, "x", -1)))
+                sy = int(getattr(event, "screen_y", getattr(event, "y", -1)))
+                x = sx - int(self.region.x)
+                y = sy - int(self.region.y)
+            except Exception:
+                return
+            self._owner._click_body(y, x)
+
+    class BackgroundBar(Vertical):
+        """本会话后台进程栏(默认隐藏):收起一行无框,展开才给明细套圆角框。
 
         只认 `bgproc.snapshot()` 里的本会话登记项;无进程时整条 display:none
-        不占布局高度。折叠态只有一行 `▸ N 个 Shell`(点整行展开);展开后显示
-        `▾ N 个 Shell` + 每进程一行命令/PID/状态/×:
-          · 点头行:展开/收起;
-          · 点进程行行尾 ×:立即停止该进程组(SIGTERM,超时补 SIGKILL)。
-        无进程时自动重置为折叠态;命令按可用宽度截断一行,点击列坐标用显示宽度算。
+        不占布局高度。布局:
+          · 收起:`▸ N 个 Shell` 单行(无框);
+          · 展开:`▾ N 个 Shell` 头行留在框外,下面 `#bgbody` 为圆角框
+            (宽上限 96 列,与内容 stream box 同一视觉语法),每进程一行命令/PID/×;
+            超过 `MAX_ROWS` 行时只显示前几行 + "还有 N 个",不把输入框顶出屏幕。
+          · 点头行:展开/收起;点进程行行尾 ×:立即停止该进程组;
+            点框内普通空白不误收起/不误停。无进程时自动重置为折叠态。
         """
 
+        MAX_COLS = 96
+        MAX_ROWS = 6
+
         def __init__(self, content="", *args, **kwargs):
-            super().__init__(content, *args, **kwargs)
-            self._rows = []          # 展开态进程行: [(proc_id, x_of_close_button), ...]
+            super().__init__(*args, **kwargs)
+            self._rows = []          # 展开态进程行:[(proc_id, x_of_close_button) | (None, None)]
             self._expanded = False
             self._n_procs = 0
+            self._head_text = ""
+            self._body_text = ""
+
+        def compose(self):
+            yield _BgHead(self, "", id="bghead")
+            yield _BgBody(self, "", id="bgbody")
+
+        def _inner_width(self, width):
+            """框内可用列数:外框宽 min(屏宽-2, 96),扣左右边框2+内边距2。"""
+            W = max(20, int(width or 80))
+            box_w = max(20, min(W - 2, self.MAX_COLS))
+            return max(10, box_w - 4)
+
+        def _head_widget(self):
+            try:
+                return self.query_one("#bghead", Static)
+            except Exception:
+                return None
+
+        def _body_widget(self):
+            try:
+                return self.query_one("#bgbody", Static)
+            except Exception:
+                return None
+
+        def _toggle_expanded(self):
+            if self._n_procs <= 0:
+                return
+            self._expanded = not self._expanded
+            try:
+                self.app._bg_refresh(force=True)
+            except Exception:
+                pass
+
+        def _click_body(self, y, x):
+            if not self._expanded or self._n_procs <= 0:
+                return
+            row = int(y) - 1                    # 顶部边框占一行
+            if not (0 <= row < len(self._rows)):
+                return
+            ent = self._rows[row]
+            if not ent or ent[0] is None:
+                return
+            proc_id, xclose = ent
+            if not (xclose <= x <= xclose + 1):
+                return
+            try:
+                from wchat_py import bgproc as _bgproc
+                _bgproc.request_stop(proc_id)
+            except Exception:
+                pass
+            try:
+                self.app._bg_refresh(force=True)
+            except Exception:
+                pass
 
         def set_rows(self, procs, width=80):
             try:
@@ -1453,78 +1546,69 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 _dw = lambda t: len(str(t or ""))
             procs = list(procs or [])
             self._n_procs = len(procs)
+            head = self._head_widget()
+            body = self._body_widget()
             if not procs:
                 self._expanded = False
                 self._rows = []
+                self._head_text = ""
+                self._body_text = ""
+                for w in (head, body):
+                    try:
+                        if w is not None:
+                            w.update("")
+                    except Exception:
+                        pass
                 try:
-                    self.update("")
+                    self.set_class(False, "expanded")
                 except Exception:
                     pass
                 return
-            W = max(20, int(width or 80))
-            out = Text()
             arrow = "▾" if self._expanded else "▸"
-            out.append("  " + arrow, style="#bd93f9")
-            out.append(" %d 个 Shell" % len(procs), style="#6a6a6a")
+            hout = Text()
+            hout.append(arrow, style="#bd93f9")
+            hout.append(" %d 个 Shell" % len(procs), style="#6a6a6a")
+            self._head_text = hout.plain
+            if head is not None:
+                try:
+                    head.update(hout)
+                except Exception:
+                    pass
             meta = []
+            bout = Text()
+            inner_w = self._inner_width(width)
             if self._expanded:
-                for p in procs:
-                    out.append("\n")
-                    status = "停止中" if p.get("status") == "stopping" else "运行中"
-                    prefix = "  >_ "
-                    suffix = "  · PID %d · %s  " % (int(p.get("pid") or 0), status)
-                    avail = max(6, W - _dw(prefix) - _dw(suffix) - 1)
+                shown = procs[:self.MAX_ROWS]
+                for k, p in enumerate(shown):
+                    if k:
+                        bout.append("\n")
+                    stopping = p.get("status") == "stopping"
+                    suffix = "  · PID %d%s  " % (
+                        int(p.get("pid") or 0),
+                        " · 停止中" if stopping else "")
+                    prefix = ">_ "
+                    avail = max(6, inner_w - _dw(prefix) - _dw(suffix) - 1)
                     cmd = _ell(p.get("command") or "", avail)
-                    before_x = prefix + cmd + suffix
-                    xclose = _dw(before_x)
-                    out.append(before_x, style="#6a6a6a")
-                    out.append("×", style="#bd93f9")
+                    before = prefix + cmd + suffix
+                    # body widget 坐标:左边框1 + 左内边距1 = 2
+                    xclose = 2 + _dw(before)
+                    bout.append(before, style="#6a6a6a")
+                    bout.append("×", style="#bd93f9")
                     meta.append((p.get("id"), xclose))
+                if len(procs) > self.MAX_ROWS:
+                    bout.append("\n")
+                    bout.append("  … 还有 %d 个" % (len(procs) - self.MAX_ROWS),
+                                style="#6a6a6a")
+                    meta.append((None, None))
             self._rows = meta
-            try:
-                self.update(out)
-            except Exception:
-                pass
-
-        def on_click(self, event):
-            try:
-                y = int(getattr(event, "y", -1))
-                x = int(getattr(event, "x", -1))
-            except Exception:
-                return
-            if self._n_procs <= 0:
-                return
-            if y == 0:
-                # 头行:展开/收起(用户主动点击才展示明细)。
+            self._body_text = bout.plain
+            if body is not None:
                 try:
-                    event.stop()
+                    body.update(bout)
                 except Exception:
                     pass
-                self._expanded = not self._expanded
-                try:
-                    self.app._bg_refresh(force=True)
-                except Exception:
-                    pass
-                return
-            if not self._expanded:
-                return
-            row = y - 1
-            if not (0 <= row < len(self._rows)):
-                return
-            proc_id, xclose = self._rows[row]
-            if not (xclose <= x <= xclose + 1):
-                return
             try:
-                event.stop()
-            except Exception:
-                pass
-            try:
-                from wchat_py import bgproc as _bgproc
-                _bgproc.request_stop(proc_id)
-            except Exception:
-                pass
-            try:
-                self.app._bg_refresh(force=True)
+                self.set_class(self._expanded, "expanded")
             except Exception:
                 pass
 
@@ -2295,11 +2379,19 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #content .activity.expanded > .activity-detail { display: block; }
         #content .activity .activity-body { height: auto; width: 1fr; padding: 0; }
         #status { height: 0; padding: 0; margin: 0; }
-        /* 本会话后台进程栏:默认隐藏不占高度;有 run_in_background 进程时逐行显示,
-           行尾 × 可点立即停止。每行已在 set_rows 中按宽度截断,禁止自动折行。 */
-        #bgbar { height: auto; padding: 0; color: #6a6a6a; pointer: pointer;
-                 display: none; text-wrap: nowrap; text-overflow: ellipsis; }
+        /* 本会话后台进程栏:默认隐藏不占高度;收起态只有头行(无框);
+           展开态头行留在框外,明细 #bgbody 套圆角灰框(max-width 96,与 stream box 同语法)。
+           每行在 set_rows 中按框内宽度截断,禁止自动折行。 */
+        #bgbar { height: auto; padding: 0 1; background: transparent;
+                 display: none; }
         #bgbar.shown { display: block; }
+        #bgbar > #bghead { height: 1; width: 100%; padding: 0; color: #6a6a6a;
+                          pointer: pointer; text-wrap: nowrap; text-overflow: ellipsis; }
+        #bgbar > #bgbody { display: none; height: auto; width: 100%; max-width: 96;
+                           padding: 0 1; border: round #6a6a6a;
+                           background: transparent; color: #6a6a6a;
+                           text-wrap: nowrap; text-overflow: ellipsis; }
+        #bgbar.expanded > #bgbody { display: block; }
         /* 与输入框 placeholder 同一灰 + 斜体(#6a6a6a italic),深色终端上也看得清。
            旧值是 #666666:auto 标记又被 \033[2m(dim) 压暗成 ~#494949,几乎看不见。 */
         #status.on { height: auto; max-height: 6; padding: 0 1; color: #6a6a6a; text-style: italic; }
@@ -2357,8 +2449,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         /* 常驻提示符 ❯:独立 widget,输入/清空都在,placeholder 消失它也不走(像 claude code)。
            宽度 2 给字符后留一格;height:auto 让多行输入时它停在第一行顶部。 */
         #prompt { width: 2; height: auto; color: #6a6a6a; padding: 0; }
-        /* 输入框最左侧「＋」工具栏按钮(可点 → 多选文件)。做大做亮:全角＋ + 加粗 + 白色,
-           让人一眼看出是可点的加号(灰/小会让人以为不可点);hover 变紫。 */
+        /* 输入框最左侧「📎」附件按钮(可点 → 多选文件/图片):回形针语义一眼可知,
+           保留了原来的 3 格热区;hover 变紫(emoji 色彩受终端字体影响,热区固定兜底)。 */
         #plusbtn { width: 3; height: auto; color: #ffffff; text-style: bold; padding: 0;
                    content-align: center middle; }
         #plusbtn:hover { color: #bd93f9; text-style: bold; }
@@ -2557,7 +2649,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 yield OptionList(id="slashlist")
                 yield Label("", id="slash_hint")
             with Horizontal(id="inputrow"):
-                yield PlusButton("＋", id="plusbtn")
+                yield PlusButton("📎", id="plusbtn")
                 yield Static("❯", id="prompt")
                 yield ChatInput(id="input", placeholder="请输入问题,回车发送")
             # 底部状态行(贴窗口最底):左「厂商」可点换厂商,右「model」可点换 flash/pro/思考,
@@ -4616,19 +4708,19 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
         # ---- 输入框上方的工作目录栏:渲染 / 刷新 / 点击菜单 ----
         def _workdir_bar_text(self):
-            """工作目录栏文本:`📁 <路径>  git(<分支>)  ▾`;折叠态用 `~` 缩家目录。
-            分支段 `git(`/`)` 与路径同色(整栏统一灰),仅括号内分支名红色高亮;
-            非 git 仓库不显示;尾部 `▾` 提示可点开菜单。"""
+            """工作目录栏文本:`📁 <路径>  ·  git:<分支>  ▾`;折叠态用 `~` 缩家目录。
+            整栏统一灰色(分支不再用红色抢注意力),hover 变紫提示可点;
+            非 git 仓库只显示路径;尾部 `▾` 提示可点开菜单。"""
             full = getattr(self, "_workdir_full", "") or os.path.realpath(
                 os.environ.get("WORK_ROOT") or os.getcwd())
             disp = full if getattr(self, "_workdir_expanded", False) else _pretty_path(full)
             t = Text("📁 " + disp)
             br = getattr(self, "_git_branch", "") or ""
             if br:
-                # `git(` 与 `)` 保持整栏灰底,括号内的分支名单独红色,便于一眼定位。
-                t.append("  git(")
-                t.append(br, style="red")
-                t.append(")")
+                # 降噪:不再用红色/括号把分支做成视觉焦点;整行同一档灰,
+                # 点击/hover 仍由整栏统一反馈(完整路径/分支见点击菜单)。
+                t.append("  ·  git:")
+                t.append(br)
             t.append("  ▾")
             return t
 
