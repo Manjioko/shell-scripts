@@ -432,7 +432,9 @@ async def run_hint_style_checks():
     app0 = tui.make_app(lambda *a: None, banner="")
     _ht = app0._hint_text("\x1b[2m│\x1b[0m ✅ 测试提示")
     ck("提示行去掉行首 │", "│" not in _ht.plain, repr(_ht.plain))
-    ck("提示行文本保留(✅ 测试提示)", "✅ 测试提示" in _ht.plain.replace("\xa0", " "), repr(_ht.plain))
+    ck("提示行彩色 ✅ 单色化为 ✓(降噪,不再用彩色 emoji)",
+       "✓ 测试提示" in _ht.plain.replace("\xa0", " ") and "✅" not in _ht.plain,
+       repr(_ht.plain))
     _st = str(_ht.style)
     ck("提示行基础样式=dim+italic(dim=思考内容灰)", "dim" in _st and "italic" in _st, repr(_ht.style))
     _hm = app0._hint_text("\x1b[2m│\x1b[0m 第一行\n\x1b[2m│\x1b[0m 第二行")
@@ -464,7 +466,8 @@ async def run_hint_style_checks():
                 break
         await pilot.pause()
         txt = _content_text(app)
-        ck("提示进内容区(✅ 已开启思考模式)", "已开启思考模式" in txt, repr(txt[-120:]))
+        ck("提示进内容区(✓ 已开启思考模式,单色无 ✅)", "已开启思考模式" in txt
+           and "✓" in txt and "✅" not in txt, repr(txt[-120:]))
         ck("内容区不再出现提示竖线 │", "│" not in txt, repr(txt))
 
         _svg = app.export_screenshot()
@@ -1025,19 +1028,19 @@ async def run_footer_fit_checks():
                repr(_txt(app, "foot_think")))
             ck("120 列独立显示 effort:default ▾",
                _txt(app, "foot_effort") == "effort:default ▾", repr(_txt(app, "foot_effort")))
-            ck("120 列完整 token 文案",
-               _txt(app, "foot_token") == "token: 375000/750000 (50%)",
+            ck("120 列完整 token 文案(紧凑 k 单位)",
+               _txt(app, "foot_token") == "token: 375k/750k (50%)",
                repr(_txt(app, "foot_token")))
             _layout_ok(app, 120, "120 列")
 
-            # 100 列:先只缩 token,厂商/model/effort 完整标签仍保留
+            # 100 列:紧凑 token 仍能放下 `token:` 前缀;厂商/model/effort 完整标签保留
             await pilot.resize_terminal(100, 30)
             await _settle()
-            ck("100 列只缩 token,保留 effort:default ▾ 完整标签",
+            ck("100 列紧凑 token 全标签可放下,保留 effort:default ▾ 完整标签",
                _txt(app, "foot_effort") == "effort:default ▾"
                and _txt(app, "foot_model") == "model: deepseek-v4.1-flash ▾"
                and _txt(app, "foot_vendor").startswith("厂商: ")
-               and _txt(app, "foot_token") == "375k/750k (50%)", repr((
+               and _txt(app, "foot_token") == "token: 375k/750k (50%)", repr((
                    _txt(app, "foot_vendor"), _txt(app, "foot_model"),
                    _txt(app, "foot_effort"), _txt(app, "foot_token"))))
             _layout_ok(app, 100, "100 列")
@@ -1230,6 +1233,13 @@ async def run_visual_hierarchy_checks():
             _fm = app.query_one("#foot_model").content
             _fsp = [(_fm.plain[sp.start:sp.end], str(sp.style))
                     for sp in (getattr(_fm, "spans", []) or [])]
+            ck("深色内容块边框统一压到 #4a4a4a(活动明细与后台框同一层级)",
+               "#content .activity > .activity-detail" in app.CSS
+               and "border: round #4a4a4a;" in app.CSS
+               and "#bgbar > #bgbody" in app.CSS)
+            ck("目录聚焦滚动条改柔和紫 #7c5fbf(不再亮紫大柱抢眼)",
+               "#dirbar.active #dirtree { scrollbar-color: #7c5fbf;" in app.CSS,
+               repr([l for l in app.CSS.splitlines() if "dirbar.active #dirtree" in l][:1]))
             ck("底部标签压暗(#6a6a6a)、值提亮(#a8a8a8,继承控件色)",
                any(t.startswith("model:") and ("#6a6a6a" in st.lower() or "106,106,106" in st)
                    for t, st in _fsp)
@@ -1267,12 +1277,14 @@ async def run_preview_flow_checks():
             await pilot.pause()
             cs = [w for w in body.children if type(w).__name__ == "_CodeStatic"]
             _plain_md = cs[0].render().plain if cs else ""
-            ck("Markdown 长行在预览内软折行(不再硬截断)",
+            _md_hdr = getattr(app.query_one("#fptitle").content, "plain",
+                              str(app.query_one("#fptitle").content))
+            ck("Markdown 长行在预览内软折行(不再硬截断/无需横滚提示)",
                bool(cs) and cs[0].region.height > 3
                and cs[0].region.width <= body.region.width
-               and body.max_scroll_x == 0,
-               "cs=%r body=%r scroll_x=%r" % (
-                   cs[0].region if cs else None, body.region, body.max_scroll_x))
+               and body.max_scroll_x == 0 and "↔ 横滚" not in _md_hdr,
+               "cs=%r body=%r scroll_x=%r hdr=%r" % (
+                   cs[0].region if cs else None, body.region, body.max_scroll_x, _md_hdr))
             ck("折行续行保留 5 格行号槽缩进(与正文对齐)",
                "\n     " in _plain_md, repr(_plain_md[:160]))
 
@@ -1284,12 +1296,18 @@ async def run_preview_flow_checks():
             ck("代码保持 1 逻辑行=1 物理行(不软折行)",
                bool(cs2) and len(_plain_py.splitlines()) == 2,
                repr(_plain_py[:120]))
-            ck("代码超宽行可横向滚动查看(不再是死截断)",
+            _py_hdr = getattr(app.query_one("#fptitle").content, "plain",
+                              str(app.query_one("#fptitle").content))
+            ck("代码超宽行可横向滚动查看 + 页签头标注「↔ 横滚」",
                body.max_scroll_x > 0 and bool(cs2)
-               and cs2[0].region.width > body.region.width,
-               "scroll_x=%r cs_w=%r body_w=%r" % (
+               and cs2[0].region.width > body.region.width
+               and "↔ 横滚" in _py_hdr,
+               "scroll_x=%r cs_w=%r body_w=%r hdr=%r" % (
                    body.max_scroll_x, cs2[0].region.width if cs2 else None,
-                   body.region.width))
+                   body.region.width, _py_hdr))
+            ck("预览横向滚动条颜色更明显(#4a4a4a,不再是近黑 #3a)",
+               "74, 74, 74" in str(body.styles.scrollbar_color),
+               repr(body.styles.scrollbar_color))
     finally:
         try:
             _sh.rmtree(tmp, ignore_errors=True)
@@ -1376,8 +1394,9 @@ async def run_theme_checks():
             await pilot.click("#inputrow", offset=(3, 0))
             await pilot.pause()
             sc = app.screen
-            ck("亮色弹窗:边框中灰 #8a94a6 / 分隔线浅灰 #d1d5db / 路径深色",
+            ck("亮色弹窗:边框 #8a94a6 / 浅色面 #f8fafc / 分隔线 #d1d5db / 路径深色",
                "138, 148, 166" in str(sc.query_one(".dialog").styles.border_top)
+               and "248, 250, 252" in str(sc.query_one(".dialog").styles.background)
                and "209, 213, 219" in str(sc.query_one(".dlgdivider").styles.color)
                and "31, 41, 55" in str(sc.query_one(".path").styles.color),
                repr((sc.query_one(".dialog").styles.border_top,

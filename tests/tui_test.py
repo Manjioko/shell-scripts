@@ -2610,16 +2610,19 @@ async def _foot_check():
                repr(_txt("foot_effort")))
             # 初始没有真实 usage → 显示字节粗算(与 /u 同口径),**不是 0**
             _est0 = len(sess.messages_json.encode("utf-8")) * 2 // 5
-            ck("28 token 初始显示字节估算(不是 0)",
-               _txt("foot_token").strip() == "token: %d/750000 (%d%%)" % (
-                   _est0, _est0 * 100 // 750000), repr(_txt("foot_token")))
+            def _tn(n):
+                return ("%dk" % (n // 1000)) if n >= 1000 else str(n)
+            ck("28 token 初始显示字节估算(紧凑 k 单位,不是 0)",
+               _txt("foot_token").strip() == "token: %s/%s (%d%%)" % (
+                   _tn(_est0), _tn(750000), _est0 * 100 // 750000),
+               repr(_txt("foot_token")))
 
             # --- token 随环境变化(纯内存读,不必等一轮) ---
             os.environ["WCHAT_LAST_PROMPT_TOKENS"] = "375000"
             app._foot_refresh()
             await pilot.pause()
             ck("28 token 随 usage 刷新并带百分比",
-               _txt("foot_token").strip() == "token: 375000/750000 (50%)", repr(_txt("foot_token")))
+               _txt("foot_token").strip() == "token: 375k/750k (50%)", repr(_txt("foot_token")))
 
             # --- 回归:环境变量被清空时**不许闪 0**(_call_llm 每轮开头就清它) ---
             sess.last_prompt_tokens = 300000      # 上一轮的真值
@@ -2627,7 +2630,7 @@ async def _foot_check():
             app._foot_refresh()
             await pilot.pause()
             ck("28 usage 被清空时不闪 0,退回上次真值",
-               _txt("foot_token").strip() == "token: 300000/750000 (40%)", repr(_txt("foot_token")))
+               _txt("foot_token").strip() == "token: 300k/750k (40%)", repr(_txt("foot_token")))
 
             # --- 回归:/l 载入历史后没有 usage,但**不能是 0**(要显示字节粗算) ---
             sess.last_prompt_tokens = 0
@@ -2636,7 +2639,8 @@ async def _foot_check():
             await pilot.pause()
             _expect = len(sess.messages_json.encode("utf-8")) * 2 // 5
             ck("28 载入历史后显示字节估算(不是 0)",
-               _txt("foot_token").strip() == "token: %d/750000 (%d%%)" % (_expect, _expect * 100 // 750000),
+               _txt("foot_token").strip() == "token: %s/%s (%d%%)" % (
+                   _tn(_expect), _tn(750000), _expect * 100 // 750000),
                repr(_txt("foot_token")))
 
             # --- 点 model:弹菜单,两项(flash/pro);思考/强度已独立到右下角 ---
@@ -3052,6 +3056,11 @@ async def _history_delete_check():
                and len(m.query(".dlgdivider")) >= 1 and "Enter 加载" in _hf
                and "Esc 取消" in _hf,
                repr((_ht, _hf)))
+            _desc = m.query_one(".dlgdesc")
+            _lit = m.query_one("#hist_list", Static)
+            ck("30 历史弹窗:说明与列表间留出 1 行间距(不贴在一起)",
+               _lit.region.y - _desc.region.bottom >= 1,
+               "desc=%r list=%r" % (_desc.region, _lit.region))
             _content = getattr(hl, "content", None)
             _txt = getattr(_content, "plain", str(_content))
             _spans = list(getattr(_content, "spans", []) or [])

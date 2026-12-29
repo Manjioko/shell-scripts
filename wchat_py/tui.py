@@ -304,16 +304,18 @@ _LIGHT_CSS_MAP = {
     "#4a4a4a": "#9ca3af", "#444444": "#9ca3af",
     "#3a3a3a": "#cbd5e1", "#383838": "#cbd5e1", "#303030": "#d1d5db",
     "#666666": "#6b7280",
+    "#7c5fbf": "#8b5cf6", "#9273d6": "#7c3aed", "#a78bfa": "#6d28d9",
 }
 
 _LIGHT_CSS_EXTRA = """
         /* 浅色主题修正:边框与按钮状态需要独立亮度,不能直接跟随灰阶映射 */
         WorkdirMenuModal .dialog, PickModal .dialog, ConfirmModal .dialog,
-        InputModal .dialog, HistoryPickModal .dialog { border: round #8a94a6; }
+        InputModal .dialog, HistoryPickModal .dialog { border: round #8a94a6;
+            background: #f8fafc; }
         #slashpanel, #content .activity > .activity-detail, #bgbar > #bgbody {
             border: round #b8c0cc; }
         InputModal #imput, HistoryPickModal #imput { border: round #b8c0cc; }
-        InputModal #imput:focus, HistoryPickModal #imput:focus { border: round #6d28d9; }
+        InputModal #imput:focus, HistoryPickModal #imput:focus { border: round #7c5cc4; }
         #inputrow { border: round #b8c0cc; border-title-color: #4b5563; }
         #inputrow:focus-within { border: round #6d28d9; }
         ConfirmModal .btns Button,
@@ -2793,14 +2795,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         /* 目录树本体:文件次级灰、目录略亮;引导线极淡;选中行不反白(紫色侧标+紫字,
            具体文字在 DirTree.render_label 里按节点着色,这里把组件默认白底/反白全部关掉)。 */
         #dirtree { height: 1fr; padding: 0 1; background: transparent;
-                   scrollbar-size-vertical: 1; scrollbar-color: #3a3a3a;
-                   scrollbar-color-hover: #555555;
-                   scrollbar-color-active: #666666;
+                   scrollbar-size-vertical: 1; scrollbar-color: #4a4a4a;
+                   scrollbar-color-hover: #666666;
+                   scrollbar-color-active: #808080;
                    scrollbar-background: transparent;
                    scrollbar-background-hover: transparent;
                    scrollbar-background-active: transparent; }
-        #dirbar.active #dirtree { scrollbar-color: #bd93f9;
-                   scrollbar-color-hover: #d0b0ff; scrollbar-color-active: #e6c8ff; }
+        #dirbar.active #dirtree { scrollbar-color: #7c5fbf;
+                   scrollbar-color-hover: #9273d6; scrollbar-color-active: #a78bfa; }
         DirTree > .tree--guides { color: #303030; }
         DirTree > .tree--guides-hover { color: #4a4a4a; }
         DirTree > .tree--guides-selected { color: #3a3a3a; }
@@ -2846,9 +2848,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            滚动条与另外两栏同色,聚焦预览时 thumb 变紫作为活动 pane 提示。 */
         #fpbody { height: 1fr; padding: 0 1; overflow-x: auto; overflow-y: auto;
                   scrollbar-size-vertical: 1; scrollbar-size-horizontal: 1;
-                  scrollbar-color: #3a3a3a;
-                  scrollbar-color-hover: #555555;
-                  scrollbar-color-active: #666666;
+                  scrollbar-color: #4a4a4a;
+                  scrollbar-color-hover: #666666;
+                  scrollbar-color-active: #808080;
                   scrollbar-background: transparent;
                   scrollbar-background-hover: transparent;
                   scrollbar-background-active: transparent; }
@@ -2870,9 +2872,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #contentbox.empty #welcome { display: block; }
         #content { height: 1fr; padding: 0 2; margin: 0; border: none;
                    scrollbar-size-vertical: 1;
-                   scrollbar-color: #3a3a3a;
-                   scrollbar-color-hover: #555555;
-                   scrollbar-color-active: #666666;
+                   scrollbar-color: #4a4a4a;
+                   scrollbar-color-hover: #666666;
+                   scrollbar-color-active: #808080;
                    scrollbar-background: transparent;
                    scrollbar-background-hover: transparent;
                    scrollbar-background-active: transparent; }
@@ -2898,7 +2900,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #content .activity > .activity-head { height: 1; width: 1fr; padding: 0; pointer: pointer; }
         #content .activity > .activity-detail { display: none; height: auto; max-height: 16;
                             overflow-y: auto; overflow-x: hidden; padding: 0 1;
-                            border: round #6a6a6a; background: transparent;
+                            border: round #4a4a4a; background: transparent;
                             scrollbar-size-vertical: 1; scrollbar-color: #bd93f9;
                             scrollbar-color-hover: #d0b0ff; scrollbar-color-active: #e6c8ff;
                             scrollbar-background: transparent;
@@ -2916,7 +2918,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #bgbar > #bghead { height: 1; width: 100%; padding: 0; color: #6a6a6a;
                           pointer: pointer; text-wrap: nowrap; text-overflow: ellipsis; }
         #bgbar > #bgbody { display: none; height: auto; width: 100%; max-width: 96;
-                           padding: 0 1; border: round #6a6a6a;
+                           padding: 0 1; border: round #4a4a4a;
                            background: transparent; color: #6a6a6a;
                            text-wrap: nowrap; text-overflow: ellipsis; }
         #bgbar.expanded > #bgbody { display: block; }
@@ -2956,7 +2958,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #slashlist { height: auto; max-height: 12; background: transparent; border: none;
                      padding: 0;
                      scrollbar-size-vertical: 1; scrollbar-color: #444444;
-                     scrollbar-color-hover: #555555; scrollbar-color-active: #666666;
+                     scrollbar-color-hover: #666666; scrollbar-color-active: #808080;
                      scrollbar-background: transparent;
                      scrollbar-background-hover: transparent;
                      scrollbar-background-active: transparent; }
@@ -3008,7 +3010,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         PickModal #picklist { height: auto; max-height: 14; background: transparent; border: none;
                               padding: 0; margin-top: 1;
                               scrollbar-size-vertical: 1; scrollbar-color: #444444;
-                              scrollbar-color-hover: #555555; scrollbar-color-active: #666666;
+                              scrollbar-color-hover: #666666; scrollbar-color-active: #808080;
                               scrollbar-background: transparent;
                               scrollbar-background-hover: transparent;
                               scrollbar-background-active: transparent; }
@@ -3059,7 +3061,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         InputModal #imput > .input--placeholder { color: #6a6a6a; text-style: italic; }
         HistoryPickModal { align: center middle; background: $background 80%; }
         HistoryPickModal .dialog { width: 78; height: auto; max-height: 24; border: round #9a9a9a;
-                                   background: $surface; padding: 1 2; }
+                                   background: $surface; padding: 1 2 0 2; }
+        HistoryPickModal .dlgdesc { margin-bottom: 1; }
         HistoryPickModal .title { width: 1fr; text-style: bold; color: $text; }
         HistoryPickModal #hist_list { height: auto; max-height: 12; }
         HistoryPickModal #hist_page { height: auto; width: 100%; margin-top: 0; color: #a8a8a8;
@@ -4007,15 +4010,27 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 lines = lines[:MAX_LINES]
                 code = "".join(lines)
                 lexer = os.path.splitext(str(path))[1].lstrip(".") or "text"
+                _prose = lexer.lower() in ("md", "markdown", "txt", "rst", "text", "adoc")
                 _note = _fallback_note
                 if truncated:
                     _note = ("仅显示前 %d 行" % MAX_LINES) if not _note \
                         else (_note + " · 仅显示前 %d 行" % MAX_LINES)
+                # 代码不软折行时,若存在超宽行则在页签头标注「↔ 横滚」,
+                # 让用户知道右边界不是丢内容,而是可以横向滚动查看。
+                try:
+                    if not _prose:
+                        from wchat_py.render import display_width as _dw
+                        _avail = int(body.content_size.width or body.size.width or 0)
+                        if _avail > 0:
+                            _lim = max(10, _avail - 5)
+                            if any(_dw(ln.rstrip("\n")) > _lim for ln in lines):
+                                _note = (_note + " · ↔ 横滚") if _note else "↔ 横滚"
+                except Exception:
+                    pass
                 self._set_preview_header(path=path, kind="text", line_count=len(lines),
                                          status=st, note=_note)
                 # 用可选中复制的 _CodeStatic(按统一低饱和色板渲成 Text,带 offset)。
                 # Markdown/txt 等说明文本按宽度软折行;代码保持 1 行 1 行号 + 横向滚动。
-                _prose = lexer.lower() in ("md", "markdown", "txt", "rst", "text", "adoc")
                 body.mount(_CodeStatic(code, lexer,
                                        width=(body.content_size.width or body.size.width or 0) or None,
                                        wrap=_prose))
@@ -4605,7 +4620,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             try:
                 from wchat_py.simplest import DONE
                 w.mark_done()
-                w.set_header(Text(DONE, style="dim italic"))
+                w.set_header(Text(DONE, style="italic " + _pal["faint"]))
             except Exception:
                 pass
 
@@ -4986,7 +5001,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             "思考内容灰 + 斜体"(dim italic,与 placeholder/状态行同档次要文本样式)。
             保留行内其它 ANSI(如 ✅/⚠ 的颜色)——只把**基础**色与字形统一,不动语义强调。"""
             lines = [_HINT_BAR_RE.sub("", ln, count=1) for ln in t.split("\n")]
-            txt = Text.from_ansi("\n".join(lines))
+            joined = "\n".join(lines)
+            # 单色化状态 emoji:彩色 ✅/❌/⚠️ 在黑色/白色终端都过于抢眼,改成文本符号
+            # (✓/✗/⚠),继承下面的 dim italic 灰色,不中断正文阅读节奏。
+            for _a, _b in (("✅", "✓"), ("✔️", "✓"), ("✔", "✓"), ("☑️", "✓"),
+                           ("❌", "✗"), ("⛔", "✗"), ("⚠️", "⚠")):
+                joined = joined.replace(_a, _b)
+            txt = Text.from_ansi(joined)
             txt.style = "dim italic"
             return txt
 
@@ -5253,8 +5274,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 _model_short = "%s ▾" % _model
                 _effort_full = "effort:%s ▾" % effort
                 _effort_short = "eff:%s ▾" % effort
-                _tok_full = "token: %d/%d (%d%%)" % (used, lim, pct)
-                _tok_short = "%dk/%dk (%d%%)" % (used // 1000, lim // 1000, pct)
+                def _tok_n(n):
+                    try:
+                        n = int(n)
+                    except Exception:
+                        n = 0
+                    if n >= 1000000:
+                        return "%dM" % (n // 1000000)
+                    if n >= 1000:
+                        return "%dk" % (n // 1000)
+                    return str(n)
+                _tok_full = "token: %s/%s (%d%%)" % (_tok_n(used), _tok_n(lim), pct)
+                _tok_short = "%s/%s (%d%%)" % (_tok_n(used), _tok_n(lim), pct)
                 # 固定占位:footbar 左 padding 1 + 3 个 .footsep 各宽 3(=9);
                 # token 由 dock:right 贴右,无需 spacer(少占 1 列,60 列也放得下 ▾)
                 _fixed = 10
