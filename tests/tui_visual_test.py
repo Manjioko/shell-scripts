@@ -344,19 +344,35 @@ async def run_welcome_checks():
            wr.y == 0 and wr.height > 0, repr(wr))
 
         wtxt = str(getattr(wel, "content", ""))
-        for line in ("欢迎使用 WCHAT", "输入 /", "命令菜单"):
+        for line in ("欢迎使用 WCHAT", "直接输入问题，回车发送",
+                     "输入 /", "命令菜单", "Ctrl+F", "Ctrl+G"):
             ck("空态:提示含 %r" % line, line in wtxt, repr(wtxt))
+        ck("空态:欢迎文案标点统一中文逗号(无旧半角逗号)",
+           "问题,按回车" not in wtxt and "，" in wtxt, repr(wtxt))
 
-        # 配色/斜体:与思考文本/placeholder 同一档灰 #6a6a6a + 斜体(读 computed style,稳定)
+        # 层级:标题亮色加粗(#d0d0d0),正文次级灰 #8a8a8a 且不斜体(中文斜体易发虚)
         _col = wel.styles.color
-        ck("空态:welcome 颜色=#6a6a6a(与思考文本同档灰)",
-           _col is not None and "106, 106, 106" in str(_col), repr(_col))
+        ck("空态:welcome 正文底色=#8a8a8a",
+           _col is not None and "138, 138, 138" in str(_col), repr(_col))
         try:
             _ts = wel.styles.text_style
-            ck("空态:welcome 斜体", "italic" in str(_ts).lower() or bool(getattr(_ts, "italic", False)),
+            ck("空态:welcome 正文非斜体(中文保持清晰)",
+               "italic" not in str(_ts).lower() and not bool(getattr(_ts, "italic", False)),
                repr(_ts))
         except Exception as _e:
-            ck("空态:welcome 斜体", False, repr(_e))
+            ck("空态:welcome 正文非斜体(中文保持清晰)", False, repr(_e))
+        _svg0 = app.export_screenshot()
+        _cls0 = {}
+        for _m in _re.finditer(r"\.(terminal-\d+-r\d+)\s*\{([^}]*)\}", _svg0):
+            _cls0[_m.group(1)] = _m.group(2).replace("\n", " ")
+        _rule0 = ""
+        _mm0 = _re.search(
+            r'<text class="(terminal-\d+-r\d+)"[^>]*>(?:(?!</text>).)*?欢迎使用',
+            _svg0, _re.S)
+        if _mm0:
+            _rule0 = _cls0.get(_mm0.group(1), "")
+        ck("空态:欢迎标题亮色加粗(#d0d0d0 bold)",
+           "d0d0d0" in _rule0.lower() and "bold" in _rule0.lower(), repr(_rule0))
 
         # 逐行水平居中:较短行 x 更大(每行各自居中,而非整块左对齐)
         _svg = app.export_screenshot()
@@ -506,9 +522,10 @@ async def run_workdir_checks():
             _title = str(getattr(inp, "border_title", "") or "").replace("\xa0", " ")
 
             ck("工作目录标题用 border_title 嵌在输入框上边框(不再有额外子行)",
-               "📁" in _txt and "📁" in _title and len(app.query("#workdirbar")) == 0,
+               bool(_txt) and bool(_title) and len(app.query("#workdirbar")) == 0,
                repr((_txt, _title)))
-            ck("工作目录标题文本含 📁 图标", "📁" in _title, repr(_title))
+            ck("工作目录标题用纯路径(去掉彩色 📁 emoji,📎 为输入区唯一功能图标)",
+               "📁" not in _title and _wd.split(os.sep)[-1] in _title, repr(_title))
             # home 下 → 折叠成 ~ 开头(不显示完整 /Users/...)
             ck("home 下的路径折叠成 ~ 开头", _title.find("~") != -1
                and "/Users/" not in _title and _wd.split(os.sep)[-1] in _title, repr(_title))
@@ -1063,10 +1080,13 @@ async def run_visual_hierarchy_checks():
             line = app.query_one("#inputline")
             _bt5 = str(getattr(box, "border_title", "") or "")
             ck("输入区方案A:工作目录标题嵌在上边框(border_title)+ 1 行呼吸区,再是输入行",
-               "📁" in _bt5 and box.region.height == 4
+               bool(_bt5) and "📁" not in _bt5 and box.region.height == 4
                and line.parent is box and line.region.y == box.region.y + 2
                and box.styles.padding.top == 1,
                "title=%r line=%r box=%r pad=%r" % (_bt5, line.region, box.region, box.styles.padding))
+            ck("输入提示符 ❯ 用品牌紫 #bd93f9(placeholder 保持弱灰)",
+               "189" in str(app.query_one("#prompt").styles.color),
+               repr(app.query_one("#prompt").styles.color))
 
             await pilot.click("#dirrail")
             await pilot.pause()
@@ -1092,6 +1112,12 @@ async def run_visual_hierarchy_checks():
                    repr((lab.plain, _ls[:100])))
             ck("目录选中态 CSS 关闭 Component 默认背景块",
                "DirTree > .tree--cursor { background: transparent" in app.CSS)
+            ck("目录树隐藏重复根节点(根名只留在页签头一次)",
+               tree.show_root is False, repr(tree.show_root))
+            s1w = app.query_one("#split1")
+            ck("分隔线是细字符 │(透明底,不再是整格实心色块)",
+               str(s1w.content) == "│" and s1w.styles.background.a == 0,
+               repr((str(s1w.content), s1w.styles.background)))
 
             app.on_directory_tree_file_selected(type("E", (), {"path": py})())
             await pilot.pause()
@@ -1109,13 +1135,13 @@ async def run_visual_hierarchy_checks():
                repr((str(fc.content), fc.region)))
             cs = [w for w in app.query_one("#fpbody").children
                   if type(w).__name__ == "_CodeStatic"]
-            ck("预览正文直接从代码开始(路径已移入 header,不重复)",
-               bool(cs) and getattr(cs[0].render(), "plain", "").startswith("    1 "),
+            ck("预览正文直接从代码开始(路径已移入 header,不重复),行号槽收窄为 4 位",
+               bool(cs) and getattr(cs[0].render(), "plain", "").startswith("   1 "),
                repr(getattr(cs[0].render(), "plain", "")[:40] if cs else ""))
             r = cs[0].render() if cs else None
             styles = [str(sp.style) for sp in (getattr(r, "spans", []) or [])]
-            ck("预览低饱和高亮:行号暗灰 #4a4a4a + 关键字紫 + 字符串绿",
-               any("74,74,74" in x for x in styles)
+            ck("预览低饱和高亮:行号暗灰 #5a5a5a + 关键字紫 + 字符串绿",
+               any("90,90,90" in x for x in styles)
                and any("189,147,249" in x for x in styles)
                and any("152,195,121" in x for x in styles), repr(styles[:10]))
             app.query_one("#fpbody").focus()
@@ -1131,6 +1157,22 @@ async def run_visual_hierarchy_checks():
             ck("点预览 ✕ 关闭预览",
                str(app.query_one("#filepreview").styles.display) == "none",
                repr(app.query_one("#filepreview").styles.display))
+
+            # .txt 走 TextLexer 时也做轻量注释着色(# 开头行暗灰斜体,不再是整篇同灰)
+            txt = _Path(tmp) / "note.txt"
+            txt.write_text("# comment\nfoo>=1\n", encoding="utf-8")
+            app.on_directory_tree_file_selected(type("E", (), {"path": txt})())
+            await pilot.pause()
+            await pilot.pause()
+            _tcs = [w for w in app.query_one("#fpbody").children
+                    if type(w).__name__ == "_CodeStatic"]
+            _tr = _tcs[0].render() if _tcs else None
+            _ts = [str(sp.style) for sp in (getattr(_tr, "spans", []) or [])]
+            ck("纯文本 .txt 注释行(#)也有暗灰斜体,配置项保持正文灰",
+               any("92,99,112" in x and "italic" in x for x in _ts)
+               and any("184,184,184" in x for x in _ts), repr(_ts[:8]))
+            await pilot.click("#fpclose")
+            await pilot.pause()
 
             app._mount(_Text("x" * 300))
             await pilot.pause()
@@ -1152,6 +1194,14 @@ async def run_visual_hierarchy_checks():
             xs = [app.query_one("#" + i).region.x for i in ids]
             ck("底部顺序:厂商 · model · think · effort …… token",
                xs == sorted(xs) and len(set(xs)) == len(xs), repr(xs))
+            _fm = app.query_one("#foot_model").content
+            _fsp = [(_fm.plain[sp.start:sp.end], str(sp.style))
+                    for sp in (getattr(_fm, "spans", []) or [])]
+            ck("底部标签压暗(#6a6a6a)、值提亮(#a8a8a8,继承控件色)",
+               any(t.startswith("model:") and ("#6a6a6a" in st.lower() or "106,106,106" in st)
+                   for t, st in _fsp)
+               and "168, 168, 168" in str(app.query_one("#foot_model").styles.color),
+               repr((_fsp, app.query_one("#foot_model").styles.color)))
     finally:
         try:
             _sh.rmtree(tmp, ignore_errors=True)

@@ -1953,10 +1953,16 @@ async def _three_pane_check():
             _sb[_wid] = (str(_w.styles.scrollbar_color_hover), str(_w.styles.scrollbar_color_active))
         ck("25 三处滚动条 hover/active 色一致",
            _sb["#dirtree"] == _sb["#fpbody"] == _sb["#content"], repr(_sb))
-        # 首次打开预览默认占屏 50%(省得每次手动拖宽)
+        # 首次打开预览默认≈屏宽40%,并给内容区留至少40列(避免预览挤压对话区)
         _sw25 = app.screen.size.width
-        ck("25 预览首次打开默认≈屏宽50%", abs(fp.size.width - int(_sw25 * 0.5)) <= 3,
-           "%d vs %d" % (fp.size.width, int(_sw25 * 0.5)))
+        _target25 = max(20, int(_sw25 * 0.40))
+        _cap25 = max(20, _sw25 - bar.size.width - 2 - 40)
+        _exp25 = min(_target25, _cap25)
+        ck("25 预览首次打开默认≈屏宽40%(内容区至少40列)",
+           abs(fp.size.width - _exp25) <= 3
+           and app.query_one("#contentbox").size.width >= 40,
+           "%d vs %d content=%d" % (fp.size.width, _exp25,
+                                    app.query_one("#contentbox").size.width))
 
         # 拖 split1 改目录宽
         w0 = bar.size.width

@@ -419,7 +419,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
     # 预览语法高亮共用一套「低饱和」色板:与整体 UI 的紫/蓝/灰同源,不抢主内容正文。
     # 注意:这些是给 Rich Text 用的固定真彩色,不依赖终端 ansi 映射(黑白终端也稳)。
-    _CODE_GUTTER_COLOR = "#4a4a4a"
+    _CODE_GUTTER_COLOR = "#5a5a5a"
     _CODE_TEXT_COLOR = "#b8b8b8"
 
     def _code_token_style(ttype):
@@ -481,27 +481,41 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                                          stripnl=False, ensurenl=False)
             except Exception:
                 _lex = get_lexer_by_name("text", stripnl=False, ensurenl=False)
-            line_parts = [[]]
-            for _ttype, val in _lex.get_tokens(src):
-                if not val:
-                    continue
-                _st = _code_token_style(_ttype)
-                parts = val.split("\n")
-                for i, part in enumerate(parts):
-                    if i:
+            if type(_lex).__name__ == "TextLexer":
+                # 纯文本(.txt / requirements 等)没有 token 语法色:给 # 开头的注释行
+                # 一个轻量注释样式,截图里注释/配置项不再是同一种灰。
+                line_parts = []
+                for raw in src.split("\n"):
+                    if raw.lstrip().startswith("#"):
+                        line_parts.append([(raw, "italic #5c6370")])
+                    elif raw:
+                        line_parts.append([(raw, "")])
+                    else:
                         line_parts.append([])
-                    if part:
-                        line_parts[-1].append((part, _st))
-            # 末尾换行不额外造一个空行号(与编辑器/旧 Syntax 观感一致)
-            if len(line_parts) > 1 and not line_parts[-1] and src.endswith("\n"):
-                line_parts.pop()
+                if len(line_parts) > 1 and not line_parts[-1] and src.endswith("\n"):
+                    line_parts.pop()
+            else:
+                line_parts = [[]]
+                for _ttype, val in _lex.get_tokens(src):
+                    if not val:
+                        continue
+                    _st = _code_token_style(_ttype)
+                    parts = val.split("\n")
+                    for i, part in enumerate(parts):
+                        if i:
+                            line_parts.append([])
+                        if part:
+                            line_parts[-1].append((part, _st))
+                # 末尾换行不额外造一个空行号(与编辑器/旧 Syntax 观感一致)
+                if len(line_parts) > 1 and not line_parts[-1] and src.endswith("\n"):
+                    line_parts.pop()
         except Exception:
             line_parts = [[(ln, "")] for ln in src.split("\n")]
         out = _RText()
         for i, parts in enumerate(line_parts):
             if i:
                 out.append("\n")
-            out.append("%5d " % (i + 1), style=_CODE_GUTTER_COLOR)
+            out.append("%4d " % (i + 1), style=_CODE_GUTTER_COLOR)
             for text_part, st in parts:
                 if st:
                     out.append(text_part, style=st)
@@ -1846,10 +1860,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
     #  · 文件预览:未选文件时 display:none 不占宽;选中后出现;× 或 Esc 关闭。
     #  · 相邻两栏之间恒有且仅有一条线(栏本身不画 border)。
     class SplitLine(Static):
-        """1 格宽竖向分隔线;拖动改变左边一栏的宽度。"""
+        """1 格宽竖向分隔线(细字符 │,不是整格实心色块);拖动改变左边一栏的宽度。"""
 
         def __init__(self, left_id, *, min_w=8, max_w=80, right_min=0, max_frac=None, **kw):
-            super().__init__("", **kw)
+            super().__init__("│", **kw)
             self.left_id = left_id
             self.min_w = min_w
             self.max_w = max_w
@@ -2193,8 +2207,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             return out
 
         def _gutter(num):
-            """行号槽:固定 5 位右对齐 + 空格。num 为 None 显示空白。"""
-            return ("%5s " % (str(num) if num is not None else "")), _CODE_GUTTER_COLOR
+            """行号槽:固定 4 位右对齐 + 空格(预览上限 6000 行,4 位足够)。"""
+            return ("%4s " % (str(num) if num is not None else "")), _CODE_GUTTER_COLOR
 
         blocks = []          # 分块:[(Text, is_change)] —— 连续同类行归一块,便于渲染成独立 widget 精确定位
         cur = None           # 当前块 Text
@@ -2293,6 +2307,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
         def __init__(self, path, *, git_map=None, **kw):
             super().__init__(path, **kw)
+            # 根目录名已显示在目录页签头第二行(#dirtitle);树里不再重复显示根节点,
+            # 避免「shell-scripts」上下出现两次,也少一层缩进和左侧多余引导线。
+            self.show_root = False
             self.git_map = git_map or {}
             self._rebuild_dir_map()
 
@@ -2368,7 +2385,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #dirbar.collapsed #dirtree { display: none; }
         /* 目录页签头与预览页签头统一:2 行高、左内边距 1;默认弱灰,鼠标 hover 提亮,
            目录树获得焦点时变紫(活动 pane 提示)。 */
-        #dirtitle { height: 2; width: 1fr; padding: 0 1; color: #8a8a8a; pointer: pointer; }
+        #dirtitle { height: 2; width: 1fr; padding: 0 1; color: #9a9a9a; pointer: pointer; }
         #dirtitle:hover { color: #d0d0d0; }
         #dirbar.active #dirtitle { color: #bd93f9; }
         /* 收起态窄条:overlay 悬浮(不占布局空间),常驻最左 1 格、极淡的 ▸;
@@ -2385,8 +2402,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                          border-left: solid #bd93f9; text-style: bold; }
         /* 分隔线:1 格宽已是终端最小单位(无法更细),靠调暗贴近背景避免"粗"的观感;
            hover 提亮(兼作不支持 Kitty 指针协议时的降级提示)。 */
-        .split { width: 1; height: 1fr; background: #333333; pointer: ew-resize; }
-        .split:hover { background: #8a8a8a; }
+        .split { width: 1; height: 1fr; background: transparent; color: #383838;
+                 content-align: center middle; pointer: ew-resize; }
+        .split:hover { color: #8a8a8a; }
         .split.hidden { display: none; }
         /* 目录树本体:文件次级灰、目录略亮;引导线极淡;选中行不反白(紫色侧标+紫字,
            具体文字在 DirTree.render_label 里按节点着色,这里把组件默认白底/反白全部关掉)。 */
@@ -2399,16 +2417,16 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                    scrollbar-background-active: transparent; }
         #dirbar.active #dirtree { scrollbar-color: #bd93f9;
                    scrollbar-color-hover: #d0b0ff; scrollbar-color-active: #e6c8ff; }
-        DirTree > .tree--guides { color: #3a3a3a; }
-        DirTree > .tree--guides-hover { color: #555555; }
-        DirTree > .tree--guides-selected { color: #4a4a4a; }
+        DirTree > .tree--guides { color: #303030; }
+        DirTree > .tree--guides-hover { color: #4a4a4a; }
+        DirTree > .tree--guides-selected { color: #3a3a3a; }
         DirTree > .tree--highlight-line { background: transparent; }
         DirTree > .tree--highlight { color: #61afef; background: transparent; }
         DirTree > .tree--cursor { background: transparent; color: #bd93f9;
                                   text-style: bold; }
         DirTree:focus > .tree--cursor { background: transparent; color: #bd93f9;
                                         text-style: bold; }
-        DirTree > .directory-tree--file { color: #8f8f8f; }
+        DirTree > .directory-tree--file { color: #9a9a9a; }
         DirTree > .directory-tree--folder { color: #c8c8c8; text-style: bold; }
         DirTree > .directory-tree--extension { text-style: none; }
         /* 文件预览栏:未选文件时 display:none 不占宽。
@@ -2418,10 +2436,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         /* 预览页签头:两行高(文件名 / 目录·类型·行数),左侧内边距 1;
            关闭 ✕ 放大为粗体 5×2 点击区,默认亮灰、hover 变紫,与弹窗关闭语义统一。 */
         #fphead { height: 2; width: 100%; padding: 0 1; }
-        #fptitle { width: 1fr; height: 2; color: #b0b0b0;
+        #fptitle { width: 1fr; height: 2; color: #c0c0c0;
                    text-wrap: nowrap; text-overflow: ellipsis; }
         #filepreview.active #fptitle { color: #e6e6e6; }
-        #fpclose { width: 5; height: 2; color: #a8a8a8; content-align: right middle;
+        #fpclose { width: 5; height: 2; color: #b8b8b8; content-align: right top;
                    text-style: bold; pointer: pointer; }
         #fpclose:hover { color: #bd93f9; }
         /* 预览区搜索条(默认隐藏,Ctrl+S 呼出)。VSCode 式一行:🔍 输入框 计数 ↑ ↓ ×。 */
@@ -2457,10 +2475,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            免得一进来大片空白、也让新用户第一眼知道怎么用。
            独立成一个 #welcome widget 挂在 #contentbox 里(**不进 #content 消息列表**),避免污染
            对话正文与"内容区无纯空白子件"那类判据;有逻辑块时它隐藏、让 #content 独占整块。
-           配色与思考文本同一档灰(#6a6a6a)+ 斜体,深色终端也读得清。 */
+           标题用亮色粗体、正文用次级灰(#8a8a8a)非斜体:中文斜体在部分终端会发虚;
+           具体分色由 _welcome_text() 的 Rich Text span 控制,这里只给正文底色。 */
         #welcome { display: none; height: 1fr; width: 1fr;
                    content-align: center middle; text-align: center;
-                   color: #6a6a6a; text-style: italic; padding: 0 2; }
+                   color: #8a8a8a; padding: 0 2; }
         /* 空态:藏起 #content、亮出 #welcome(由 _set_welcome 切 #contentbox 的 .empty 类) */
         #contentbox.empty #content { display: none; }
         #contentbox.empty #welcome { display: block; }
@@ -2577,8 +2596,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     border-title-color: #8a8a8a; border-title-align: left; }
         #inputrow:focus-within { border: round #a8a8a8; }
         /* 常驻提示符 ❯:独立 widget,输入/清空都在,placeholder 消失它也不走(像 claude code)。
-           宽度 2 给字符后留一格;height:auto 让多行输入时它停在第一行顶部。 */
-        #prompt { width: 2; height: auto; color: #6a6a6a; padding: 0; }
+           宽度 2 给字符后留一格;用品牌紫与用户消息前缀/选中态呼应,placeholder 保持弱灰。 */
+        #prompt { width: 2; height: auto; color: #bd93f9; padding: 0; }
         /* 输入框最左侧「📎」附件按钮(可点 → 多选文件/图片):回形针语义一眼可知,
            保留了原来的 3 格热区;hover 变紫(emoji 色彩受终端字体影响,热区固定兜底)。 */
         #plusbtn { width: 3; height: auto; color: #ffffff; text-style: bold; padding: 0;
@@ -2599,17 +2618,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         .closex:hover { color: #bd93f9; }
         /* 底部状态行(贴窗口最底,恒常驻 —— 极简模式也不隐藏):
            左一组「厂商 · model · think · effort」可点(中间统一 · 分隔),右侧留白后是 token。
-           配色与 placeholder/工作目录栏同一档灰(#6a6a6a),可点项 hover 变紫(与全站一致);
-           分隔符压到 #444,只做弱分隔,不再是一大片空白中的两段漂浮文字。 */
-        #footbar { height: 1; padding: 0 0 0 1; background: transparent; color: #6a6a6a; }
-        .footsep { width: 3; color: #444444; content-align: center middle; }
-        #foot_vendor { width: auto; color: #6a6a6a; pointer: pointer; }
+           标签压暗为 #6a6a6a、值提亮为 #a8a8a8(由 _foot_styled 的 span 分层),
+           可点项 hover 时值变紫(标签保持弱灰);token 用次级灰 #8a8a8a。
+           分隔符压到 #4a4a4a,只做弱分隔,不再是一大片空白中的两段漂浮文字。 */
+        #footbar { height: 1; padding: 0 0 0 1; background: transparent; color: #a8a8a8; }
+        .footsep { width: 3; color: #4a4a4a; content-align: center middle; }
+        #foot_vendor { width: auto; color: #a8a8a8; pointer: pointer; }
         #foot_vendor:hover { color: #bd93f9; }
-        #foot_model { width: auto; color: #6a6a6a; pointer: pointer; }
+        #foot_model { width: auto; color: #a8a8a8; pointer: pointer; }
         #foot_model:hover { color: #bd93f9; }
-        #foot_think, #foot_effort { width: auto; color: #6a6a6a; padding: 0; pointer: pointer; }
+        #foot_think, #foot_effort { width: auto; color: #a8a8a8; padding: 0; pointer: pointer; }
         #foot_think:hover, #foot_effort:hover { color: #bd93f9; }
-        #foot_token { width: auto; color: #6a6a6a; text-align: right; dock: right; padding: 0; }
+        #foot_token { width: auto; color: #8a8a8a; text-align: right; dock: right; padding: 0; }
         /* 通用单选弹窗(换厂商 / 换模型共用):标题 + 列表 + 快捷键提示。
            观感与 `/` 菜单、WorkdirMenuModal 统一:round #6a6a6a 灰边框、遮罩 70%。 */
         PickModal { align: center middle; background: $background 70%; }
@@ -2814,12 +2834,23 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 # 预览可见 = 有文件 且 目录未收起(目录收起时预览一并收)
                 fp_visible = self._has_filepreview and not collapsed
                 fp.set_class(fp_visible, "shown")
-                # 首次打开预览且用户还没手动调过宽度 → 默认占屏 50%,省得每次都要拖。
+                # 首次打开预览且用户还没手动调过宽度 → 默认约屏宽 40%(并给主内容区
+                # 留至少 40 列),避免预览占一半把对话区挤成窄条。用户拖过之后不再自动改。
                 if fp_visible and not getattr(self, "_fp_user_resized", False):
                     try:
                         if getattr(self, "_fp_width_applied", False) is False:
-                            _half = max(20, int(self.screen.size.width * 0.5))
-                            fp.styles.width = _half
+                            _W = self.screen.size.width
+                            _dir_w = 0
+                            if not collapsed:
+                                try:
+                                    _dir_w = self.query_one("#dirbar").size.width
+                                except Exception:
+                                    _dir_w = 0
+                                if not _dir_w:
+                                    _dir_w = self._dir_default_width()
+                            _target = max(20, int(_W * 0.40))
+                            _cap = max(20, _W - _dir_w - 2 - 40)
+                            fp.styles.width = min(_target, _cap)
                             self._fp_width_applied = True
                     except Exception:
                         pass
@@ -3212,29 +3243,29 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 h.append("\n")
                 parts = []   # (text, style)
                 if dirn and dirn != ".":
-                    parts.append((dirn, "#6a6a6a"))
+                    parts.append((dirn, "#808080"))
                 if kind == "image":
-                    parts.append(("图片", "#8a8a8a"))
+                    parts.append(("图片", "#9a9a9a"))
                 elif kind == "video":
-                    parts.append(("视频", "#8a8a8a"))
+                    parts.append(("视频", "#9a9a9a"))
                 else:
-                    parts.append((self._preview_lang_label(path), "#8a8a8a"))
+                    parts.append((self._preview_lang_label(path), "#9a9a9a"))
                     if meta.get("line_count") is not None:
-                        parts.append(("%d 行" % int(meta["line_count"]), "#6a6a6a"))
+                        parts.append(("%d 行" % int(meta["line_count"]), "#808080"))
                 dt = meta.get("diff_total")
                 if dt is not None:
-                    parts.append(("diff vs HEAD", "#8a8a8a"))
+                    parts.append(("diff vs HEAD", "#9a9a9a"))
                     if dt > 0:
                         cur = meta.get("diff_cur")
                         cur = 0 if cur is None or cur < 0 else cur
                         parts.append(("改动 %d/%d" % (cur + 1, dt), "#bd93f9"))
                         if dt > 1:
-                            parts.append(("ctrl+n/p 跳转", "#6a6a6a"))
+                            parts.append(("ctrl+n/p 跳转", "#808080"))
                 if meta.get("note"):
-                    parts.append((str(meta["note"]), "#6a6a6a"))
+                    parts.append((str(meta["note"]), "#808080"))
                 for i, (txt, sty) in enumerate(parts):
                     if i:
-                        h.append(" · ", style="#4a4a4a")
+                        h.append(" · ", style="#5a5a5a")
                     h.append(txt, style=sty)
                 self.query_one("#fptitle", Static).update(h)
             except Exception:
@@ -3685,16 +3716,15 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         # ---- 空态欢迎提示 ----
         @staticmethod
         def _welcome_text():
-            """内容区为空时居中显示的用法提示(纯文本,颜色/斜体交给 CSS #welcome)。
-            文案对齐真实命令(见 helptext.py):-h 帮助、-q 退出、Ctrl+F/Ctrl+V 选图/贴图。"""
-            return (
-                "欢迎使用 WCHAT\n"
-                "\n"
-                "直接输入你的问题,按回车发送\n"
-                "输入 / 弹出命令菜单(如 /q 退出 · /h 帮助)\n"
-                "输入 /h 显示更多用法\n"
-                "Ctrl+F 选择文件 · Ctrl+G 粘贴图片(Ctrl+V 被终端占用时用 Ctrl+G)"
-            )
+            """内容区为空时居中显示的用法提示:标题亮色加粗,正文次级灰非斜体;
+            压缩成 4 行,窄栏(预览占约 40%)也不会折行;标点统一中文全角。"""
+            t = Text()
+            t.append("欢迎使用 WCHAT", style="bold #d0d0d0")
+            t.append("\n\n")
+            t.append("直接输入问题，回车发送\n", style="#8a8a8a")
+            t.append("输入 / 打开命令菜单 · /h 查看帮助\n", style="#8a8a8a")
+            t.append("Ctrl+F 选文件 · Ctrl+G 粘贴图片", style="#8a8a8a")
+            return t
 
         def _set_welcome(self, show):
             """切换空态欢迎:#contentbox 加/去 .empty 类 → 藏 #content、亮 #welcome(见 CSS)。
@@ -4750,6 +4780,32 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 self._foot_vendor = ""
 
+        def _foot_styled(self, kind, txt):
+            """底部状态行分色:标签(#6a6a6a)弱、值继承控件亮色(#a8a8a8 / hover 紫);
+            下拉箭头 ▾ 固定 #808080。不改 plain 文案,既有宽度压缩与测试断言不受影响。"""
+            from rich.text import Text as _T
+            t = _T()
+            label, rest = "", str(txt or "")
+            prefixes = {
+                "vendor": ("厂商: ",),
+                "model": ("model: ",),
+                "effort": ("effort:", "eff:"),
+                "token": ("token: ",),
+                "think": ("think:",),
+            }.get(kind, ())
+            for pre in prefixes:
+                if pre and rest.startswith(pre):
+                    label, rest = pre, rest[len(pre):]
+                    break
+            if label:
+                t.append(label, style="#6a6a6a")
+            if kind in ("vendor", "model", "effort", "think") and rest.endswith(" ▾"):
+                t.append(rest[:-2])
+                t.append(" ▾", style="#808080")
+            elif rest:
+                t.append(rest)
+            return t
+
         def _foot_refresh(self):
             """按环境变量重画底部状态行(纯内存读,**可**每 tick 调)。
             只更新变化了的控件,避免每 0.04s 触发一次重绘。"""
@@ -4836,11 +4892,16 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 if sig == self._foot_last:
                     return
                 self._foot_last = sig
-                self.query_one("#foot_vendor", Static).update(Text(_vendor_txt))
-                self.query_one("#foot_model", Static).update(Text(_model_txt))
-                self.query_one("#foot_think", Static).update(Text(think))
-                self.query_one("#foot_effort", Static).update(Text(_effort_txt))
-                self.query_one("#foot_token", Static).update(Text(_tok_txt))
+                self.query_one("#foot_vendor", Static).update(
+                    self._foot_styled("vendor", _vendor_txt))
+                self.query_one("#foot_model", Static).update(
+                    self._foot_styled("model", _model_txt))
+                self.query_one("#foot_think", Static).update(
+                    self._foot_styled("think", think))
+                self.query_one("#foot_effort", Static).update(
+                    self._foot_styled("effort", _effort_txt))
+                self.query_one("#foot_token", Static).update(
+                    self._foot_styled("token", _tok_txt))
             except Exception:
                 pass
 
@@ -4961,17 +5022,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             name = os.path.basename(root.rstrip(os.sep)) or root
             t = Text("▾ 目录")
             t.append("\n")
-            t.append(name, style="#5a5a5a")
+            t.append(name, style="#808080")
             return t
 
         def _workdir_bar_text(self):
-            """工作目录标题文本:`📁 <路径>  ·  git:<分支>  ▾`;折叠态用 `~` 缩家目录。
+            """工作目录标题文本:`<路径>  ·  git:<分支>  ▾`;折叠态用 `~` 缩家目录。
             渲染在输入框上边框(border_title),整段统一灰色;非 git 仓库只显示路径;
-            尾部 `▾` 提示点击标题/上边框可打开菜单。"""
+            尾部 `▾` 提示点击标题/上边框可打开菜单。不用彩色 📁 emoji:路径本身
+            已足够可辨,让 📎 成为输入区唯一的彩色功能图标,图标语言更克制。"""
             full = getattr(self, "_workdir_full", "") or os.path.realpath(
                 os.environ.get("WORK_ROOT") or os.getcwd())
             disp = full if getattr(self, "_workdir_expanded", False) else _pretty_path(full)
-            t = Text("📁 " + disp)
+            t = Text(disp)
             br = getattr(self, "_git_branch", "") or ""
             if br:
                 # 降噪:不再用红色/括号把分支做成视觉焦点;整行同一档灰,
