@@ -436,7 +436,8 @@ async def run_hint_style_checks():
        "✓ 测试提示" in _ht.plain.replace("\xa0", " ") and "✅" not in _ht.plain,
        repr(_ht.plain))
     _st = str(_ht.style)
-    ck("提示行基础样式=dim+italic(dim=思考内容灰)", "dim" in _st and "italic" in _st, repr(_ht.style))
+    ck("提示行基础样式=弱灰+italic(不再用终端 dim 压暗,白底可读)",
+       "italic" in _st and "dim" not in _st, repr(_ht.style))
     _hm = app0._hint_text("\x1b[2m│\x1b[0m 第一行\n\x1b[2m│\x1b[0m 第二行")
     ck("多行提示每行都去掉 │(第一/第二行都在)",
        "│" not in _hm.plain and "第一行" in _hm.plain and "第二行" in _hm.plain, repr(_hm.plain))
@@ -1388,7 +1389,7 @@ async def run_theme_checks():
             ck("亮色语法高亮:关键字深紫/字符串深绿/行号中灰",
                any("109,40,217" in x or "109, 40, 217" in x for x in _spans)
                and any("21,128,61" in x or "21, 128, 61" in x for x in _spans)
-               and any("138,148,166" in x or "138, 148, 166" in x for x in _spans),
+               and any("122,132,148" in x or "122, 132, 148" in x for x in _spans),
                repr(_spans[:10]))
 
             await pilot.click("#inputrow", offset=(3, 0))

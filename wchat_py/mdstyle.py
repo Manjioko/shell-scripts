@@ -18,13 +18,11 @@
 只影响 `markdown.*` 命名空间下的样式;正文段落无样式(即终端默认前景色),所以
 "助手正文保持正常亮度、不被灰化"这条既有约定(见 toolui_test)不受影响。
 """
+import os
 
 # 主题:覆盖 rich 默认的 markdown.* 样式。Theme(inherit=True) 只覆盖这里列出的名字,
 # 其余仍回退到 rich 默认主题,不会把控制台里其它样式搞坏。
-_STYLES = {
-    # 极简灰阶(接近 claude code,C 版为后续微调基线):标题只靠**字重 + 淡灰分节线**区分层次,
-    # 不用彩色(内容一多也不乱);正文保持**终端默认前景色**;次要元素(引用/符号/分隔线)降灰;
-    # 链接保留蓝色作唯一强调;行内代码淡灰 grey85(无 bold/无底色)。代码块见 build_markdown 的 github-dark。
+_STYLES_DARK = {
     "markdown.h1": "bold",
     "markdown.h1.border": "grey42",
     "markdown.h2": "bold",
@@ -33,8 +31,8 @@ _STYLES = {
     "markdown.h5": "dim",
     "markdown.h6": "dim italic",
     "markdown.h7": "dim italic",
-    "markdown.code": "grey85",        # 行内代码:淡灰(区别正文但克制);无 bold / 无底色
-    "markdown.code_block": "",        # 代码块:交给 rich 语法高亮(见 build_markdown 的 code_theme=github-dark)
+    "markdown.code": "grey85",        # 行内代码:淡灰(深色底上克制)
+    "markdown.code_block": "",
     "markdown.block_quote": "grey54",
     "markdown.list": "",
     "markdown.item.bullet": "grey62",
@@ -49,21 +47,114 @@ _STYLES = {
     "markdown.emph": "italic",
     "markdown.s": "strike",
     "markdown.kbd": "bold",
-    "markdown.paragraph": "",         # 正文=终端默认前景色(不灰化/不强制色)
+    "markdown.paragraph": "",
     "markdown.text": "",
 }
 
-_THEME = None
+# 浅色主题:白底上 grey85/grey54/grey62 几乎看不见,改用明确深灰;分隔线/表格线
+# 用浅灰而不是 grey42(白底上会变成很重的黑线);链接用深蓝。
+_STYLES_LIGHT = {
+    "markdown.h1": "bold",
+    "markdown.h1.border": "#cbd5e1",
+    "markdown.h2": "bold",
+    "markdown.h3": "bold",
+    "markdown.h4": "bold",
+    "markdown.h5": "#57606f",
+    "markdown.h6": "italic #57606f",
+    "markdown.h7": "italic #57606f",
+    "markdown.code": "#374151",       # 行内代码:深灰,可清晰看见但弱于正文
+    "markdown.code_block": "",
+    "markdown.block_quote": "#4b5563",
+    "markdown.list": "",
+    "markdown.item.bullet": "#4b5563",
+    "markdown.item.number": "#4b5563",
+    "markdown.link": "#1d4ed8",
+    "markdown.link_url": "#1d4ed8 underline",
+    "markdown.table.border": "#b8c0cc",
+    "markdown.table.header": "bold",
+    "markdown.hr": "#cbd5e1",
+    "markdown.strong": "bold",
+    "markdown.em": "italic",
+    "markdown.emph": "italic",
+    "markdown.s": "strike",
+    "markdown.kbd": "bold",
+    "markdown.paragraph": "",
+    "markdown.text": "",
+}
+
+_STYLES = _STYLES_DARK
+
+
+def _default_light():
+    """无显式 light 参数时:优先 WCHAT_THEME,再看 COLORFGBG / 共享终端探测。"""
+    raw = (os.environ.get("WCHAT_THEME") or "").strip().lower()
+    if raw == "light":
+        return True
+    if raw == "dark":
+        return False
+    try:
+        from wchat_py.tui import _resolve_theme_mode
+        return _resolve_theme_mode() == "light"
+    except Exception:
+        return False
+
+
+# 浅色代码块自定义 pygments 配色:与预览代码区同一套深色低饱和色板,
+# 避免 github-dark 的浅色前景(plain text 用终端默认色)在白底上消失。
+def _make_light_code_theme():
+    try:
+        from pygments.style import Style as _PygStyle
+        from pygments.token import (
+            Comment, Keyword, Name, Number, Operator, Punctuation,
+            String, Generic, Literal,
+        )
+        from rich.syntax import PygmentsSyntaxTheme as _PygTheme
+
+        class _WchatLightStyle(_PygStyle):
+            default_style = ""
+            styles = {
+                Comment: "italic #57606f",
+                Keyword: "#6d28d9",
+                Name.Function: "#1d4ed8",
+                Name.Class: "#1d4ed8",
+                Name.Decorator: "#1d4ed8",
+                Name.Builtin: "#b45309",
+                Name.Tag: "#1d4ed8",
+                Name.Attribute: "#1d4ed8",
+                String: "#15803d",
+                Literal.String: "#15803d",
+                Number: "#c2410c",
+                Literal.Number: "#c2410c",
+                Operator: "#4b5563",
+                Punctuation: "#4b5563",
+                Generic.Heading: "bold #6d28d9",
+                Generic.Subheading: "bold #6d28d9",
+                Generic.Strong: "bold #111827",
+                Generic.Emph: "italic #4b5563",
+                Generic.Inserted: "#15803d",
+                Generic.Deleted: "#dc2626",
+            }
+
+        return _PygTheme(_WchatLightStyle)
+    except Exception:
+        return "xcode"
+
+
+_LIGHT_CODE_THEME = _make_light_code_theme()
+
+_THEMES = {}
 _MD_CLASS = None
 
 
-def markdown_theme():
-    """返回共享的 rich Theme(惰性构造并缓存;导出给 TUI push_theme 用)。"""
-    global _THEME
-    if _THEME is None:
+def markdown_theme(light=None):
+    """返回共享的 rich Theme(按深/浅缓存;light=None 时自动判断)。"""
+    if light is None:
+        light = _default_light()
+    key = bool(light)
+    if key not in _THEMES:
         from rich.theme import Theme
-        _THEME = Theme(_STYLES)
-    return _THEME
+        _THEMES[key] = Theme(_STYLES_LIGHT if key else _STYLES_DARK)
+    return _THEMES[key]
 
 
 def _build_markdown_class():
@@ -87,7 +178,8 @@ def _build_markdown_class():
             self.text.justify = "left"
             if self.tag == "h1":
                 yield self.text
-                yield Rule(style="grey50", characters="─")
+                style = console.get_style("markdown.hr", default="grey50")
+                yield Rule(style=style, characters="─")
             else:
                 if self.tag == "h2":
                     yield Text("")
@@ -124,25 +216,25 @@ def _build_markdown_class():
     return _WchatMarkdown
 
 
-def build_markdown(text):
+def build_markdown(text, light=None):
     """用共享的现代主题构造一个 rich Markdown 渲染对象(标题左对齐)。
 
     注意:它只是一个 rich **可渲染对象**,真正的颜色由**渲染它的 Console 主题**决定。
     mdrender 用 `make_console()`(已带本主题);TUI 需在 app 上 push 本主题(
-    `markdown_theme()`),见 tui.on_mount。
-
-    代码块语法高亮用 pygments 的 `github-dark`(比 monokai 更克制、更贴编辑器深色),且**背景透明**
-    (见 _TransparentCodeBlock,不再把整块填成黑/白底,避免"一坨"观感);
-    行内代码不走语法高亮,颜色由 `markdown.code`(grey85)决定。
+    `markdown_theme(light=...)`),见 tui.on_mount。
+    深色终端代码块用 `github-dark`;浅色终端用自定义深色低饱和代码主题,
+    背景仍透明(见 _TransparentCodeBlock)。
     """
     global _MD_CLASS
     if _MD_CLASS is None:
         _MD_CLASS = _build_markdown_class()
-    return _MD_CLASS(text, code_theme="github-dark")
+    if light is None:
+        light = _default_light()
+    return _MD_CLASS(text, code_theme=_LIGHT_CODE_THEME if light else "github-dark")
 
 
-def make_console(**kwargs):
+def make_console(light=None, **kwargs):
     """构造带本主题的 rich Console(给 mdrender 用;其余参数透传)。"""
     from rich.console import Console
-    kwargs.setdefault("theme", markdown_theme())
+    kwargs.setdefault("theme", markdown_theme(light=light))
     return Console(**kwargs)

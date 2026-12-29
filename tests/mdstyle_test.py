@@ -63,10 +63,10 @@ def _plain(line):
     return re.sub(r"\x1b\[[0-9;]*m", "", line)
 
 
-def _segments(md_text, width=40):
+def _segments(md_text, width=40, light=False):
     from wchat_py.mdstyle import build_markdown, make_console
-    c = make_console(width=width, force_terminal=True, highlight=False)
-    all_segs = list(c.render(build_markdown(md_text)))
+    c = make_console(light=light, width=width, force_terminal=True, highlight=False)
+    all_segs = list(c.render(build_markdown(md_text, light=light)))
     raw = "".join(s.text for s in all_segs)
     segs = [(s.text, str(s.style)) for s in all_segs if s.text.strip()]
     return segs, raw
@@ -172,6 +172,32 @@ try:
        repr([_plain(l) for l in out.splitlines() if "标题" in _plain(l)][:1]))
 except Exception as e:
     ck("mdrender 子进程", False, repr(e))
+
+# 9) 浅色主题:白底上不能用 grey85/grey54/github-dark 的浅色前景
+try:
+    _lsegs, _lraw = _segments("前 `代码` 后\n\n> 引用\n", light=True)
+    _lcode = [st for tx, st in _lsegs if tx.strip() == "代码"]
+    _lquote = [st for tx, st in _lsegs if tx.strip() == "引用"]
+    ck("浅色:行内代码用深灰 #374151(不是白底看不见的 grey85)",
+       bool(_lcode) and "#374151" in _lcode[0], repr(_lcode[:1]))
+    ck("浅色:引用文字用深灰 #4b5563(不是 grey54)",
+       bool(_lquote) and "#4b5563" in _lquote[0], repr(_lquote[:1]))
+except Exception as e:
+    ck("浅色 markdown 行内代码/引用", False, repr(e))
+
+try:
+    _lsegs, _lraw = _segments("```\nhello plain\n```\n", light=True)
+    _lpstyle = next((st for tx, st in _lsegs if tx.strip() == "hello plain"), "")
+    ck("浅色:代码块纯文本不是 github-dark 浅色前景(白底可见)",
+       "#e6edf3" not in _lpstyle.lower() and "#ffffff" not in _lpstyle.lower()
+       and ("#000000" in _lpstyle.lower() or "default" in _lpstyle.lower()),
+       repr(_lpstyle))
+    _ksegs, _kraw = _segments("```python\ndef f():\n    return 1  # c\n```\n", light=True)
+    _allst = " ".join(st for _, st in _ksegs)
+    ck("浅色:代码块语法高亮用深色低饱和色板(关键字紫/数字橙)",
+       "#6d28d9" in _allst and "#c2410c" in _allst, repr(_ksegs[:8]))
+except Exception as e:
+    ck("浅色 markdown 代码块", False, repr(e))
 
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)

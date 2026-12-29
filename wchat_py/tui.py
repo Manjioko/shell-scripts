@@ -271,21 +271,21 @@ _TUI_PALETTES = {
         "accent": "#6d28d9", "accent_hover": "#7c3aed", "accent_active": "#8b5cf6",
         "info": "#1d4ed8", "green": "#15803d", "yellow": "#b45309",
         "red": "#dc2626", "cyan": "#0e7490", "orange": "#c2410c",
-        "comment": "#6b7280", "code_gutter": "#8a94a6", "code_text": "#374151",
+        "comment": "#57606f", "code_gutter": "#7a8494", "code_text": "#374151",
         "code_builtin": "#b45309", "code_number": "#c2410c",
-        "code_operator": "#6b7280", "code_punct": "#6b7280",
+        "code_operator": "#4b5563", "code_punct": "#4b5563",
         "code_strong": "#111827", "code_emph": "#4b5563",
         "diff_add_bg": "#dcfce7", "diff_del_bg": "#fee2e2",
         "search_hit_bg": "#fde68a",
         "preview_title": "#1f2937", "preview_title_active": "#111827",
-        "preview_meta": "#4b5563", "muted": "#6b7280", "faint": "#6b7280",
+        "preview_meta": "#4b5563", "muted": "#4b5563", "faint": "#57606f",
         "dot_sep": "#9ca3af", "welcome_title": "#111827",
         "welcome_body": "#374151", "welcome_key": "#1f2937",
         "dir_file": "#4b5563", "dir_folder": "#1f2937",
-        "hist_num": "#6b7280", "hist_num_hover": "#374151",
-        "hist_name": "#1f2937", "hist_del": "#6b7280",
-        "pager": "#374151", "pager_disabled": "#9ca3af",
-        "pager_mid": "#4b5563", "pager_hint": "#6b7280",
+        "hist_num": "#4b5563", "hist_num_hover": "#1f2937",
+        "hist_name": "#1f2937", "hist_del": "#57606f",
+        "pager": "#374151", "pager_disabled": "#8a94a6",
+        "pager_mid": "#4b5563", "pager_hint": "#57606f",
     },
 }
 
@@ -297,13 +297,13 @@ _LIGHT_CSS_MAP = {
     "#3a6df0": "#2563eb",
     "#e6e6e6": "#111827", "#d0d0d0": "#1f2937", "#c8c8c8": "#374151",
     "#c0c0c0": "#1f2937", "#b8b8b8": "#4b5563", "#b0b0b0": "#374151",
-    "#a8a8a8": "#374151", "#9a9a9a": "#4b5563", "#8a8a8a": "#6b7280",
-    "#808080": "#6b7280", "#777777": "#6b7280", "#707070": "#6b7280",
-    "#6a6a6a": "#6b7280", "#5c6370": "#6b7280",
-    "#5a5a5a": "#6b7280", "#555555": "#6b7280",
+    "#a8a8a8": "#374151", "#9a9a9a": "#4b5563", "#8a8a8a": "#4b5563",
+    "#808080": "#4b5563", "#777777": "#4b5563", "#707070": "#4b5563",
+    "#6a6a6a": "#57606f", "#5c6370": "#57606f",
+    "#5a5a5a": "#57606f", "#555555": "#57606f",
     "#4a4a4a": "#9ca3af", "#444444": "#9ca3af",
     "#3a3a3a": "#cbd5e1", "#383838": "#cbd5e1", "#303030": "#d1d5db",
-    "#666666": "#6b7280",
+    "#666666": "#57606f",
     "#7c5fbf": "#8b5cf6", "#9273d6": "#7c3aed", "#a78bfa": "#6d28d9",
 }
 
@@ -544,10 +544,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         con = _Console(width=width, file=buf, force_terminal=True,
                        color_system="truecolor", highlight=False)
         try:
-            con.push_theme(markdown_theme())
+            con.push_theme(markdown_theme(light=(_theme_mode == "light")))
         except Exception:
             pass
-        con.print(build_markdown(md_source), end="")
+        con.print(build_markdown(md_source, light=(_theme_mode == "light")), end="")
         return _RText.from_ansi(buf.getvalue())
 
     class _MarkdownStatic(Static):
@@ -1043,7 +1043,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def _header_line(self):
             out = Text()
             if self._has_detail:
-                out.append("▾ " if self._expanded else "▸ ", style="dim")
+                out.append("▾ " if self._expanded else "▸ ", style=_pal["faint"])
             out.append_text(self._header)
             return out
 
@@ -1057,8 +1057,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                         continue
                     if not first_detail:
                         out.append("\n\n")          # 与上一块之间留空行(tf=1 的 .blk 间距)
-                    out.append("▸ ", style="dim")
-                    out.append(one, style="dim")
+                    out.append("▸ ", style=_pal["faint"])
+                    out.append(one, style=_pal["faint"])
                     first_detail = False
                 else:
                     raw_all = str(val).replace("\r", "")
@@ -1447,7 +1447,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     pass
                 try:
                     self.app._mount(Text("（未检测到剪贴板图片，或读取失败；可直接把图片文件拖入或点 ＋ 选择）",
-                                         style="dim"), sep=False, force_scroll=True)
+                                         style=_pal["faint"]), sep=False, force_scroll=True)
                 except Exception:
                     pass
 
@@ -4155,7 +4155,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def _slash_set_labels(self, title, hint):
             try:
                 self.query_one("#slash_title", Label).update(Text(title or ""))
-                self.query_one("#slash_hint", Label).update(Text(hint or "", style="dim"))
+                self.query_one("#slash_hint", Label).update(Text(hint or "", style=_pal["faint"]))
             except Exception:
                 pass
 
@@ -4812,7 +4812,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             # 非 TUI 的 render_markdown 完全一致(以前 TUI 用的是 rich 纯默认:标题居中、
             # 品红/青色、粗体黑底代码块)。
             try:
-                self.console.push_theme(markdown_theme())
+                self.console.push_theme(markdown_theme(light=(_theme_mode == "light")))
             except Exception:
                 pass
             self.query_one("#input", ChatInput).focus()
@@ -4953,16 +4953,16 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 self._mount(Text(_hlines[0], style="bold"))
                 for _hl in _hlines[1:]:
                     if _hl.strip():
-                        self._mount(Text(_hl, style="dim"))
+                        self._mount(Text(_hl, style=_pal["faint"]))
             from wchat_py import repl as _repl
             items = _repl.history_visible_items(msgs)
             folded = max(0, len(items) - self.HIST_MAX)
             if folded:
                 self._mount(Text("…（更早的 %d 条消息已折叠，可用 -msgs 查看全部）" % folded,
-                                 style="dim"))
+                                 style=_pal["faint"]))
             for kind, _role, content, _m in items[-self.HIST_MAX:]:
                 if kind == "bg_notify":
-                    self._mount(Text(_repl.bg_notify_summary(content), style="dim"))
+                    self._mount(Text(_repl.bg_notify_summary(content), style=_pal["faint"]))
                 elif kind == "user":
                     self._mount(self._user_echo_text(content))
                 else:   # assistant
@@ -4988,7 +4988,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             希望思考结束后正文另起一行(仅流式期;md 定稿阶段 reason/answer 是两个独立 widget,本就分行)。"""
             t = Text()
             if self._reason:
-                t.append(self._reason, style="dim")
+                t.append(self._reason, style=_pal["faint"])
             if self._answer:
                 # 思考非空且正文开始:确保正文另起一行(思考没以换行结尾就补一个,不重复补)。
                 if self._reason and not self._reason.endswith("\n"):
@@ -5008,7 +5008,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                            ("❌", "✗"), ("⛔", "✗"), ("⚠️", "⚠")):
                 joined = joined.replace(_a, _b)
             txt = Text.from_ansi(joined)
-            txt.style = "dim italic"
+            txt.style = "italic " + _pal["faint"]
             return txt
 
         def _render_reason(self, text):
@@ -5032,12 +5032,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     if not lines:
                         return Text("")
                     t = Text()
-                    t.append("▸", style="dim")
+                    t.append("▸", style=_pal["faint"])
                     for ln in lines:
                         if ln.strip():
-                            t.append("\n  " + ln, style="dim")
+                            t.append("\n  " + ln, style=_pal["faint"])
                         else:
-                            t.append("\n", style="dim")   # 内部空行:不补缩进空格
+                            t.append("\n", style=_pal["faint"])   # 内部空行:不补缩进空格
                     return t
                 first = ""
                 for ln in (text or "").splitlines():
@@ -5047,9 +5047,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                         break
                 if not first:
                     return Text("")
-                return Text("▸ " + first, style="dim")
+                return Text("▸ " + first, style=_pal["faint"])
             except Exception:
-                return Text(text or "", style="dim")
+                return Text(text or "", style=_pal["faint"])
 
         def _reason_classes(self):
             """reason 块要挂的 class:-tf=on 用 `reason reason-full`(可折行);
@@ -5136,7 +5136,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 short += " 等 %d 个" % len(evs)
             try:
                 self._mount(Text("（后台任务已结束，自动通知模型继续：%s）" % short,
-                                 style="dim"))
+                                 style=_pal["faint"]))
             except Exception:
                 pass
             self._busy = True
@@ -5336,7 +5336,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
         def _foot_busy_hint(self):
-            self._mount(Text("(上一轮仍在进行,请稍候再切换)", style="dim"), sep=False)
+            self._mount(Text("(上一轮仍在进行,请稍候再切换)", style=_pal["faint"]), sep=False)
             self._focus_input_later()
 
         def _open_foot_vendor(self):
@@ -5349,11 +5349,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 groups = _setup.model_groups()
                 cur = _setup.active_group()
             except Exception as e:
-                self._mount(Text("⚠ 读取厂商列表失败: %s" % e, style="dim"), sep=False)
+                self._mount(Text("⚠ 读取厂商列表失败: %s" % e, style=_pal["faint"]), sep=False)
                 self._focus_input_later()
                 return
             if not groups:
-                self._mount(Text("⚠ 配置里没有可用的厂商组(先跑 wchat -config)", style="dim"), sep=False)
+                self._mount(Text("⚠ 配置里没有可用的厂商组(先跑 wchat -config)", style=_pal["faint"]), sep=False)
                 self._focus_input_later()
                 return
             items = [(g, g, g == cur) for g in groups]
@@ -5526,7 +5526,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if action == "filemgr":
                 ok, msg = _open_path_in_file_manager(full)
                 if not ok:
-                    self._mount(Text("📂 %s: %s" % (msg, full), style="dim"), sep=False)
+                    self._mount(Text("📂 %s: %s" % (msg, full), style=_pal["faint"]), sep=False)
             elif action == "change":
                 self._begin_switch_workdir("")
                 return          # 切换流程自己会回焦输入框,不走下面统一回焦
@@ -5545,11 +5545,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             (arg 显式给路径则跳过选择器,但仍过合法性校验)。"""
             if self._auto_on():
                 self._mount(Text("⚡ auto 开启中,不能更换工作目录。请先 /noauto 关闭 auto,再换目录。",
-                                 style="dim"), sep=False)
+                                 style=_pal["faint"]), sep=False)
                 self._focus_input_later()
                 return
             if getattr(self, "_busy", False):
-                self._mount(Text("(上一轮仍在进行,请稍候再换目录)", style="dim"), sep=False)
+                self._mount(Text("(上一轮仍在进行,请稍候再换目录)", style=_pal["faint"]), sep=False)
                 self._focus_input_later()
                 return
             arg = (arg or "").strip()
@@ -5566,7 +5566,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     return
             ok, res = _validate_workdir(target)
             if not ok:
-                self._mount(Text("⚠ 无法切换工作目录: " + res, style="dim"), sep=False)
+                self._mount(Text("⚠ 无法切换工作目录: " + res, style=_pal["faint"]), sep=False)
                 self._focus_input_later()
                 return
             self._do_switch_workdir(res)
@@ -5578,7 +5578,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             try:
                 os.chdir(real)
             except Exception as e:
-                self._mount(Text("⚠ 切换失败(chdir): %r" % (e,), style="dim"), sep=False)
+                self._mount(Text("⚠ 切换失败(chdir): %r" % (e,), style=_pal["faint"]), sep=False)
                 self._focus_input_later()
                 return
             os.environ["WORK_ROOT"] = real
@@ -5589,7 +5589,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
             self._refresh_workdir(expand=False)
-            self._mount(Text("📁 已切换工作目录: " + _pretty_path(real), style="dim"), sep=False)
+            self._mount(Text("📁 已切换工作目录: " + _pretty_path(real), style=_pal["faint"]), sep=False)
             self._focus_input_later()
 
         def _focus_input_later(self):
@@ -5705,7 +5705,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if action in ("model_group_pick", "model_pick"):
                 # 底栏两块的键盘等价物(/stg、/stm):直接弹选择弹窗(主线程,不动 worker)。
                 if self._busy:
-                    self._mount(Text("(上一轮仍在进行,请稍候再切换)", style="dim"), sep=False)
+                    self._mount(Text("(上一轮仍在进行,请稍候再切换)", style=_pal["faint"]), sep=False)
                     return
                 if action == "model_group_pick":
                     self._open_foot_vendor()
@@ -5716,7 +5716,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 # 元命令输出(如 -auto 的开启横幅)照常在**内容区**展示;auto 档标记另由
                 # 状态区常驻显示(#status,见 _refresh_status)。
                 if self._busy:
-                    self._mount(Text("(上一轮仍在进行,请稍候…)", style="dim"), sep=False)
+                    self._mount(Text("(上一轮仍在进行,请稍候…)", style=_pal["faint"]), sep=False)
                     return
                 self._busy = True
                 self._run_meta(action, arg)
@@ -5726,7 +5726,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 # M4:边流式输出边输入 —— 上一轮还在跑时提交不丢弃,进队列;worker 会在下一个
                 # 小轮边界把它(们)作为"补充信息"并入本轮;纯问答则本轮结束后自动作为下一轮发。
                 self._pending.put(text)
-                self._mount(Text("（已加入队列：将在下一小轮或下一轮并入发给模型）", style="dim"),
+                self._mount(Text("（已加入队列：将在下一小轮或下一轮并入发给模型）", style=_pal["faint"]),
                             sep=False, force_scroll=True)
                 return
             self._busy = True
@@ -5834,7 +5834,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except queue.Empty:
                 _nxt = None
             if _nxt is not None:
-                self._mount(Text("（发送排队消息）", style="dim"))
+                self._mount(Text("（发送排队消息）", style=_pal["faint"]))
                 self._busy = True
                 self._simplest_begin()
                 self._run_turn(_nxt)
@@ -5882,13 +5882,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
                 try:
-                    self._mount(Text("⏹ 正在中断本轮…(退出请用 /q)", style="dim"), sep=False)
+                    self._mount(Text("⏹ 正在中断本轮…(退出请用 /q)", style=_pal["faint"]), sep=False)
                 except Exception:
                     pass
                 return
             # 空闲:不退出,只提示正确退出方式
             try:
-                self._mount(Text("（Ctrl+C 不退出;退出会话请输入 /q）", style="dim"), sep=False)
+                self._mount(Text("（Ctrl+C 不退出;退出会话请输入 /q）", style=_pal["faint"]), sep=False)
             except Exception:
                 pass
 
