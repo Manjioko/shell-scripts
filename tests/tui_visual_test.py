@@ -103,7 +103,8 @@ def _content_text(app):
 
 def _fix_env():
     """清掉可能从外部 shell 漏进来的 auto 状态(否则 #status 会莫名占高,断言假红)。"""
-    for k in ("AUTO_MODE", "WCHAT_AUTO_MODE", "WCHAT_AUTO_ASSUME_YES"):
+    for k in ("AUTO_MODE", "WCHAT_AUTO_MODE", "WCHAT_AUTO_ASSUME_YES",
+              "WCHAT_THEME", "COLORFGBG"):
         os.environ.pop(k, None)
 
 
@@ -1292,6 +1293,107 @@ async def run_preview_flow_checks():
             pass
 
 
+async def run_theme_checks():
+    """深/浅双主题:自动检测(COLORFGBG 路径)+ WCHAT_THEME 手动覆盖 + 亮色色板可读性。"""
+    import shutil as _sh
+    import tempfile as _tf
+    from pathlib import Path as _Path
+    _fix_env()
+    print("=== 21. 深浅主题:自动检测 / 手动覆盖 / 亮色色板与弹窗 ===")
+    _saved = {k: os.environ.get(k) for k in ("WCHAT_THEME", "COLORFGBG")}
+    tmp = _tf.mkdtemp(prefix="wchat_theme_")
+    try:
+        os.environ.pop("WCHAT_THEME", None)
+        os.environ["COLORFGBG"] = "15;0"
+        ck("自动检测:COLORFGBG=15;0 → dark", tui._resolve_theme_mode() == "dark",
+           repr(tui._resolve_theme_mode()))
+        os.environ["COLORFGBG"] = "0;15"
+        ck("自动检测:COLORFGBG=0;15 → light", tui._resolve_theme_mode() == "light",
+           repr(tui._resolve_theme_mode()))
+        os.environ["WCHAT_THEME"] = "dark"
+        ck("手动覆盖:WCHAT_THEME=dark 压过浅色 COLORFGBG",
+           tui._resolve_theme_mode() == "dark", repr(tui._resolve_theme_mode()))
+        os.environ["WCHAT_THEME"] = "light"
+        os.environ["COLORFGBG"] = "15;0"
+        ck("手动覆盖:WCHAT_THEME=light 压过深色 COLORFGBG",
+           tui._resolve_theme_mode() == "light", repr(tui._resolve_theme_mode()))
+
+        os.environ["WCHAT_THEME"] = "light"
+        os.environ.pop("COLORFGBG", None)
+        app = tui.make_app(lambda *a: None, banner="")
+        ck("亮色应用:theme=ansi-light", app.theme == "ansi-light", repr(app.theme))
+        ck("亮色 CSS:强调紫/信息蓝/弹窗边框已换深色",
+           "#6d28d9" in app.CSS and "#1d4ed8" in app.CSS
+           and "border: round #8a94a6" in app.CSS)
+        ck("亮色 CSS:不再残留浅灰文字 #c8c8c8 / 浅紫 #bd93f9",
+           "#c8c8c8" not in app.CSS and "#bd93f9" not in app.CSS)
+        lp = tui._TUI_PALETTES["light"]
+        ck("亮色色板:列表文件名/正文/强调均为深色高对比",
+           lp["hist_name"] == "#1f2937" and lp["code_text"] == "#374151"
+           and lp["accent"] == "#6d28d9" and lp["info"] == "#1d4ed8"
+           and lp["green"] == "#15803d", repr(lp))
+        py = _Path(tmp) / "theme_demo.py"
+        py.write_text('def hello():\n    return "world"\n', encoding="utf-8")
+        async with app.run_test(size=(120, 32)) as pilot:
+            await pilot.pause()
+            ck("亮色:输入框聚焦边框深紫",
+               "109, 40, 217" in str(app.query_one("#inputrow").styles.border_top),
+               repr(app.query_one("#inputrow").styles.border_top))
+            ck("亮色:提示符深紫", "109, 40, 217" in str(app.query_one("#prompt").styles.color),
+               repr(app.query_one("#prompt").styles.color))
+            ck("亮色:底栏值深灰 #374151",
+               "55, 65, 81" in str(app.query_one("#foot_model").styles.color),
+               repr(app.query_one("#foot_model").styles.color))
+            ck("亮色:面板分隔线浅灰 #cbd5e1",
+               "203, 213, 225" in str(app.query_one("#split1").styles.color),
+               repr(app.query_one("#split1").styles.color))
+            _wt = app._welcome_text()
+            _wst = [str(sp.style) for sp in (getattr(_wt, "spans", []) or [])]
+            ck("亮色欢迎文案:标题深色/正文深灰/强调线深紫",
+               any("111827" in x or "#111827" in x for x in _wst)
+               and any("374151" in x or "#374151" in x for x in _wst)
+               and any("109, 40, 217" in x or "#6d28d9" in x for x in _wst),
+               repr(_wst[:6]))
+
+            await pilot.click("#dirrail")
+            await pilot.pause()
+            app.on_directory_tree_file_selected(type("E", (), {"path": py})())
+            await pilot.pause()
+            await pilot.pause()
+            cs = [w for w in app.query_one("#fpbody").children
+                  if type(w).__name__ == "_CodeStatic"]
+            _spans = [str(sp.style) for sp in (cs[0].render().spans if cs else [])]
+            ck("亮色语法高亮:关键字深紫/字符串深绿/行号中灰",
+               any("109,40,217" in x or "109, 40, 217" in x for x in _spans)
+               and any("21,128,61" in x or "21, 128, 61" in x for x in _spans)
+               and any("138,148,166" in x or "138, 148, 166" in x for x in _spans),
+               repr(_spans[:10]))
+
+            await pilot.click("#inputrow", offset=(3, 0))
+            await pilot.pause()
+            sc = app.screen
+            ck("亮色弹窗:边框中灰 #8a94a6 / 分隔线浅灰 #d1d5db / 路径深色",
+               "138, 148, 166" in str(sc.query_one(".dialog").styles.border_top)
+               and "209, 213, 219" in str(sc.query_one(".dlgdivider").styles.color)
+               and "31, 41, 55" in str(sc.query_one(".path").styles.color),
+               repr((sc.query_one(".dialog").styles.border_top,
+                     sc.query_one(".dlgdivider").styles.color,
+                     sc.query_one(".path").styles.color)))
+            await pilot.press("escape")
+            await pilot.pause()
+    finally:
+        for k, v in _saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        _fix_env()
+        try:
+            _sh.rmtree(tmp, ignore_errors=True)
+        except Exception:
+            pass
+
+
 def main():
     try:
         asyncio.run(run_checks())
@@ -1359,6 +1461,12 @@ def main():
         import traceback
         traceback.print_exc()
         ck("预览长行流检查跑通(无异常)", False, repr(e))
+    try:
+        asyncio.run(run_theme_checks())
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        ck("深浅主题检查跑通(无异常)", False, repr(e))
     print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
     return 0 if F == 0 else 1
 

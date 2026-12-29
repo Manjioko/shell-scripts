@@ -241,6 +241,176 @@ def _validate_workdir(path):
     return True, p
 
 
+# ─────────────────────────── 深浅主题色板 ───────────────────────────
+# 为什么需要两套:深色终端里浅灰=层次、浅紫=强调;白底上浅灰会消失、浅紫会发粉,
+# 而原本压暗背景的 #303030 分隔线又变成刺眼黑线。因此按语义分别维护 dark/light 色板。
+_TUI_PALETTES = {
+    "dark": {
+        "text_primary": "#e6e6e6", "text_value": "#a8a8a8",
+        "accent": "#bd93f9", "accent_hover": "#d0b0ff", "accent_active": "#e6c8ff",
+        "info": "#61afef", "green": "#98c379", "yellow": "#e5c07b",
+        "red": "#e06c75", "cyan": "#56b6c2", "orange": "#d19a66",
+        "comment": "#5c6370", "code_gutter": "#5a5a5a", "code_text": "#b8b8b8",
+        "code_builtin": "#e5c07b", "code_number": "#d19a66",
+        "code_operator": "#8a8a8a", "code_punct": "#777777",
+        "code_strong": "#d0d0d0", "code_emph": "#a8a8a8",
+        "diff_add_bg": "#10331a", "diff_del_bg": "#3a1414",
+        "search_hit_bg": "#5a4a00",
+        "preview_title": "#c0c0c0", "preview_title_active": "#e6e6e6",
+        "preview_meta": "#9a9a9a", "muted": "#808080", "faint": "#6a6a6a",
+        "dot_sep": "#5a5a5a", "welcome_title": "#d0d0d0",
+        "welcome_body": "#8a8a8a", "welcome_key": "#a8a8a8",
+        "dir_file": "#8f8f8f", "dir_folder": "#c8c8c8",
+        "hist_num": "#707070", "hist_num_hover": "#9a9a9a",
+        "hist_name": "#c8c8c8", "hist_del": "#555555",
+        "pager": "#c8c8c8", "pager_disabled": "#555555",
+        "pager_mid": "#a8a8a8", "pager_hint": "#6a6a6a",
+    },
+    "light": {
+        "text_primary": "#111827", "text_value": "#374151",
+        "accent": "#6d28d9", "accent_hover": "#7c3aed", "accent_active": "#8b5cf6",
+        "info": "#1d4ed8", "green": "#15803d", "yellow": "#b45309",
+        "red": "#dc2626", "cyan": "#0e7490", "orange": "#c2410c",
+        "comment": "#6b7280", "code_gutter": "#8a94a6", "code_text": "#374151",
+        "code_builtin": "#b45309", "code_number": "#c2410c",
+        "code_operator": "#6b7280", "code_punct": "#6b7280",
+        "code_strong": "#111827", "code_emph": "#4b5563",
+        "diff_add_bg": "#dcfce7", "diff_del_bg": "#fee2e2",
+        "search_hit_bg": "#fde68a",
+        "preview_title": "#1f2937", "preview_title_active": "#111827",
+        "preview_meta": "#4b5563", "muted": "#6b7280", "faint": "#6b7280",
+        "dot_sep": "#9ca3af", "welcome_title": "#111827",
+        "welcome_body": "#374151", "welcome_key": "#1f2937",
+        "dir_file": "#4b5563", "dir_folder": "#1f2937",
+        "hist_num": "#6b7280", "hist_num_hover": "#374151",
+        "hist_name": "#1f2937", "hist_del": "#6b7280",
+        "pager": "#374151", "pager_disabled": "#9ca3af",
+        "pager_mid": "#4b5563", "pager_hint": "#6b7280",
+    },
+}
+
+# CSS 固定色 → 浅色主题映射(按角色尽量对应;少数边框/按钮冲突由 _LIGHT_CSS_EXTRA 修正)
+_LIGHT_CSS_MAP = {
+    "#bd93f9": "#6d28d9", "#d0b0ff": "#7c3aed", "#e6c8ff": "#8b5cf6",
+    "#61afef": "#1d4ed8", "#98c379": "#15803d", "#e5c07b": "#b45309",
+    "#e06c75": "#dc2626", "#56b6c2": "#0e7490", "#d19a66": "#c2410c",
+    "#3a6df0": "#2563eb",
+    "#e6e6e6": "#111827", "#d0d0d0": "#1f2937", "#c8c8c8": "#374151",
+    "#c0c0c0": "#1f2937", "#b8b8b8": "#4b5563", "#b0b0b0": "#374151",
+    "#a8a8a8": "#374151", "#9a9a9a": "#4b5563", "#8a8a8a": "#6b7280",
+    "#808080": "#6b7280", "#777777": "#6b7280", "#707070": "#6b7280",
+    "#6a6a6a": "#6b7280", "#5c6370": "#6b7280",
+    "#5a5a5a": "#6b7280", "#555555": "#6b7280",
+    "#4a4a4a": "#9ca3af", "#444444": "#9ca3af",
+    "#3a3a3a": "#cbd5e1", "#383838": "#cbd5e1", "#303030": "#d1d5db",
+    "#666666": "#6b7280",
+}
+
+_LIGHT_CSS_EXTRA = """
+        /* 浅色主题修正:边框与按钮状态需要独立亮度,不能直接跟随灰阶映射 */
+        WorkdirMenuModal .dialog, PickModal .dialog, ConfirmModal .dialog,
+        InputModal .dialog, HistoryPickModal .dialog { border: round #8a94a6; }
+        #slashpanel, #content .activity > .activity-detail, #bgbar > #bgbody {
+            border: round #b8c0cc; }
+        InputModal #imput, HistoryPickModal #imput { border: round #b8c0cc; }
+        InputModal #imput:focus, HistoryPickModal #imput:focus { border: round #6d28d9; }
+        #inputrow { border: round #b8c0cc; border-title-color: #4b5563; }
+        #inputrow:focus-within { border: round #6d28d9; }
+        ConfirmModal .btns Button,
+        ConfirmModal .btns Button.-style-default,
+        ConfirmModal .btns Button.-style-primary,
+        ConfirmModal .btns Button.-style-warning,
+        ConfirmModal .btns Button.-style-success,
+        ConfirmModal .btns Button.-style-error { border: round #b8c0cc; color: #374151; }
+        ConfirmModal .btns Button .button--label { color: #374151; }
+        ConfirmModal .btns Button:hover { color: #111827; border: round #6b7280; }
+        ConfirmModal .btns Button:hover .button--label { color: #111827; }
+        ConfirmModal .btns Button:focus { color: #111827; border: round #6d28d9; }
+        ConfirmModal .btns Button:focus .button--label { color: #111827; }
+        #plusbtn { color: #374151; }
+        #input .text-area--selection, Screen > .screen--selection {
+            background: #2563eb; color: #ffffff; }
+"""
+
+
+def _query_terminal_bg_luminance(timeout=0.12):
+    """向终端发 OSC 11 查询背景色,返回亮度 0~1;非交互/无应答返回 None。
+
+    只在 Textual 接管 stdin 前调用(普通终端原始模式),查询完立即恢复 termios。
+    """
+    try:
+        import termios, tty, select, time
+        sin, sout = sys.__stdin__, sys.__stdout__
+        if sin is None or sout is None or not (sin.isatty() and sout.isatty()):
+            return None
+        infd, outfd = sin.fileno(), sout.fileno()
+        old = termios.tcgetattr(infd)
+        buf = b""
+        try:
+            tty.setraw(infd)
+            os.write(outfd, b"\x1b]11;?\x07")
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                r, _, _ = select.select([infd], [], [], max(0.0, deadline - time.monotonic()))
+                if not r:
+                    break
+                chunk = os.read(infd, 1024)
+                if not chunk:
+                    break
+                buf += chunk
+                if b"\x07" in buf or b"\x1b\\" in buf:
+                    break
+        finally:
+            try:
+                termios.tcsetattr(infd, termios.TCSADRAIN, old)
+            except Exception:
+                pass
+        m = re.search(rb"\x1b\]11;rgb:([0-9a-fA-F]+)/([0-9a-fA-F]+)/([0-9a-fA-F]+)", buf)
+        if not m:
+            return None
+        vals = []
+        for hx in m.groups():
+            h = hx.decode("ascii")
+            vals.append(int(h, 16) / float((16 ** len(h)) - 1))
+        return 0.2126 * vals[0] + 0.7152 * vals[1] + 0.0722 * vals[2]
+    except Exception:
+        return None
+
+
+def _resolve_theme_mode():
+    """决定用 dark 还是 light 主题:
+    1) 环境变量 WCHAT_THEME=dark|light 强制覆盖(推荐/最可靠);
+    2) auto(默认):先看 COLORFGBG,再向终端 OSC 11 查询背景色,失败回退 dark。"""
+    raw = (os.environ.get("WCHAT_THEME") or "auto").strip().lower()
+    if raw in ("light", "dark"):
+        return raw
+    try:
+        cf = (os.environ.get("COLORFGBG") or "").strip()
+        if cf:
+            parts = [x for x in re.split(r"[;:]", cf) if x.strip().isdigit()]
+            if parts:
+                bg = int(parts[-1])
+                if bg in (7, 15):
+                    return "light"
+                if 0 <= bg <= 15:
+                    return "dark"
+    except Exception:
+        pass
+    lum = _query_terminal_bg_luminance()
+    if lum is not None:
+        return "light" if lum >= 0.55 else "dark"
+    return "dark"
+
+
+def _css_for_theme(css, mode):
+    if mode != "light":
+        return css
+    def _rep(m):
+        return _LIGHT_CSS_MAP.get(m.group(0).lower(), m.group(0))
+    out = re.sub(r"#[0-9a-fA-F]{6}", _rep, css)
+    return out + _LIGHT_CSS_EXTRA
+
+
 def _tui_cache_root():
     ct = os.environ.get("CT_HOME") or os.path.join(
         os.environ.get("HOME", "") or os.path.expanduser("~"), ".ct")
@@ -348,6 +518,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
     from textual import work
     import threading
     import inspect
+    # 深/浅主题:按终端背景(或 WCHAT_THEME 显式覆盖)选语义色板
+    _theme_mode = _resolve_theme_mode()
+    _pal = _TUI_PALETTES[_theme_mode]
 
     # ---- 可选/可复制的 markdown 正文 ----
     # 为什么需要它:正文若用 rich.markdown.Markdown(一个 rich *renderable*)渲染,
@@ -419,48 +592,48 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
     # 预览语法高亮共用一套「低饱和」色板:与整体 UI 的紫/蓝/灰同源,不抢主内容正文。
     # 注意:这些是给 Rich Text 用的固定真彩色,不依赖终端 ansi 映射(黑白终端也稳)。
-    _CODE_GUTTER_COLOR = "#5a5a5a"
-    _CODE_TEXT_COLOR = "#b8b8b8"
+    _CODE_GUTTER_COLOR = _pal["code_gutter"]
+    _CODE_TEXT_COLOR = _pal["code_text"]
 
     def _code_token_style(ttype):
-        """pygments token → 克制的 rich 样式。未知 token 返回空串(继承代码正文灰)。"""
+        """pygments token → 克制的 rich 样式(颜色来自当前深浅主题色板)。"""
         try:
             from pygments.token import Token as _Tok
         except Exception:
             return ""
         if ttype in _Tok.Comment:
-            return "italic #5c6370"
+            return "italic " + _pal["comment"]
         if ttype in _Tok.Keyword:
-            return "#bd93f9"
+            return _pal["accent"]
         if ttype in _Tok.Name.Function or ttype in _Tok.Name.Class \
                 or ttype in _Tok.Name.Decorator:
-            return "#61afef"
+            return _pal["info"]
         if ttype in _Tok.Name.Builtin:
-            return "#e5c07b"
+            return _pal["code_builtin"]
         if ttype in _Tok.Literal.String.Backtick:
-            return "#61afef"
+            return _pal["info"]
         if ttype in _Tok.Literal.String or ttype in _Tok.String:
-            return "#98c379"
+            return _pal["green"]
         if ttype in _Tok.Literal.Number or ttype in _Tok.Number:
-            return "#d19a66"
+            return _pal["code_number"]
         if ttype in _Tok.Operator:
-            return "#8a8a8a"
+            return _pal["code_operator"]
         if ttype in _Tok.Punctuation:
-            return "#777777"
+            return _pal["code_punct"]
         if ttype in _Tok.Generic.Heading or ttype in _Tok.Generic.Subheading:
-            return "bold #bd93f9"
+            return "bold " + _pal["accent"]
         if ttype in _Tok.Generic.Strong:
-            return "bold #d0d0d0"
+            return "bold " + _pal["code_strong"]
         if ttype in _Tok.Generic.Emph:
-            return "italic #a8a8a8"
+            return "italic " + _pal["code_emph"]
         if ttype in _Tok.Generic.Inserted:
-            return "#98c379"
+            return _pal["green"]
         if ttype in _Tok.Generic.Deleted:
-            return "#e06c75"
+            return _pal["red"]
         if ttype in _Tok.Name.Tag:
-            return "#61afef"
+            return _pal["info"]
         if ttype in _Tok.Name.Attribute:
-            return "#61afef"
+            return _pal["info"]
         return ""
 
     def _syntax_to_text(code, lexer, width, wrap=False):
@@ -489,7 +662,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 line_parts = []
                 for raw in src.split("\n"):
                     if raw.lstrip().startswith("#"):
-                        line_parts.append([(raw, "italic #5c6370")])
+                        line_parts.append([(raw, "italic " + _pal["comment"])])
                     elif raw:
                         line_parts.append([(raw, "")])
                     else:
@@ -695,7 +868,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     if current is not None and k == current:
                         hi.stylize("bold black on yellow", s, e)
                     else:
-                        hi.stylize("on #5a4a00", s, e)   # 淡黄底(非当前命中)
+                        hi.stylize("on " + _pal["search_hit_bg"], s, e)   # 淡黄底(非当前命中)
                 self.update(hi)
             except Exception:
                 pass
@@ -1299,7 +1472,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
     def _dialog_title(title):
         """统一弹窗标题:紫色 ▍ 标记 + 亮色粗体标题(颜色由 .title CSS 给)。"""
         t = Text()
-        t.append("▍ ", style="bold #bd93f9")
+        t.append("▍ ", style="bold " + _pal["accent"])
         t.append(str(title or ""), style="bold")
         return t
 
@@ -1603,17 +1776,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     out.append("\n")
                 _sp = prefix.find(". ")
                 if _sp >= 0:
-                    out.append(prefix[:_sp + 2], style=("#9a9a9a" if hover else "#707070"))
+                    out.append(prefix[:_sp + 2],
+                               style=(_pal["hist_num_hover"] if hover else _pal["hist_num"]))
                     _rest = prefix[_sp + 2:]
                     if _rest:
-                        out.append(_rest, style=("#61afef" if hover else "#c8c8c8"))
+                        out.append(_rest, style=(_pal["info"] if hover else _pal["hist_name"]))
                 else:
-                    out.append(prefix, style=("#61afef" if hover else "#c8c8c8"))
+                    out.append(prefix, style=(_pal["info"] if hover else _pal["hist_name"]))
                 pad = max(0, W - 1 - _dw(prefix))
                 if pad:
                     out.append(" " * pad)
                 xclose = max(0, W - 1)
-                out.append("×", style=("#e06c75" if hover else "#555555"))
+                out.append("×", style=(_pal["red"] if hover else _pal["hist_del"]))
                 meta.append((i, xclose))
             self._row_meta = meta
             try:
@@ -1626,17 +1800,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 bar = Text()
                 can_prev = self._page > 0
                 can_next = self._page < self._pages - 1
-                bar.append(left, style="#c8c8c8" if can_prev else "#555555")
-                bar.append(mid, style="#a8a8a8")
-                bar.append(right, style="#c8c8c8" if can_next else "#555555")
+                bar.append(left, style=_pal["pager"] if can_prev else _pal["pager_disabled"])
+                bar.append(mid, style=_pal["pager_mid"])
+                bar.append(right, style=_pal["pager"] if can_next else _pal["pager_disabled"])
                 bar.append(" " * gap)
-                bar.append(hint, style="#6a6a6a")
+                bar.append(hint, style=_pal["pager_hint"])
                 self._prev_span = (0, lw) if can_prev else None
                 self._next_span = (lw + mw, lw + mw + rw) if can_next else None
                 if self._notice:
                     bar.append("\n")
                     bar.append(self._notice,
-                               style=("#e5c07b" if str(self._notice).startswith("⚠") else "#808080"))
+                               style=(_pal["yellow"] if str(self._notice).startswith("⚠")
+                                      else _pal["muted"]))
                 self.query_one("#hist_page", Static).update(bar)
             except Exception:
                 pass
@@ -1858,8 +2033,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 return
             arrow = "▾" if self._expanded else "▸"
             hout = Text()
-            hout.append(arrow, style="#bd93f9")
-            hout.append(" %d 个 Shell" % len(procs), style="#6a6a6a")
+            hout.append(arrow, style=_pal["accent"])
+            hout.append(" %d 个 Shell" % len(procs), style=_pal["faint"])
             self._head_text = hout.plain
             if head is not None:
                 try:
@@ -1884,13 +2059,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     before = prefix + cmd + suffix
                     # body widget 坐标:左边框1 + 左内边距1 = 2
                     xclose = 2 + _dw(before)
-                    bout.append(before, style="#6a6a6a")
-                    bout.append("×", style="#bd93f9")
+                    bout.append(before, style=_pal["faint"])
+                    bout.append("×", style=_pal["accent"])
                     meta.append((p.get("id"), xclose))
                 if len(procs) > self.MAX_ROWS:
                     bout.append("\n")
                     bout.append("  … 还有 %d 个" % (len(procs) - self.MAX_ROWS),
-                                style="#6a6a6a")
+                                style=_pal["faint"])
                     meta.append((None, None))
             self._rows = meta
             self._body_text = bout.plain
@@ -1929,7 +2104,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 if getattr(event, "widget", None) is not self:
                     return
                 self.styles.border_title_color = (
-                    "#bd93f9" if int(getattr(event, "y", -1)) == 0 else None)
+                    _pal["accent"] if int(getattr(event, "y", -1)) == 0 else None)
             except Exception:
                 pass
 
@@ -2227,17 +2402,17 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         颜色用固定柔和色(不依赖终端 ansi 映射),与预览 diff 的增删色一致。"""
         s = (status or "").strip()
         if s.startswith("??"):
-            return "?", "#98c379"
+            return "?", _pal["green"]
         # porcelain 前两位: 索引态 + 工作区态;取有意义的那个
         c = s[1] if len(s) > 1 else (s[0] if s else "")
         if c == "M" or s[:1] == "M":
-            return "M", "#e5c07b"
+            return "M", _pal["yellow"]
         if c == "A" or s[:1] == "A":
-            return "A", "#98c379"
+            return "A", _pal["green"]
         if c == "D" or s[:1] == "D":
-            return "D", "#e06c75"
+            return "D", _pal["red"]
         if c in ("R", "C") or s[:1] in ("R", "C"):
-            return "R", "#56b6c2"
+            return "R", _pal["cyan"]
         return "", ""
 
     def _worse_status(a, b):
@@ -2444,7 +2619,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
                 _blk = _T()
-                _blk.append(raw + "\n", style="#61afef")
+                _blk.append(raw + "\n", style=_pal["info"])
                 blocks.append((_blk, False))   # hunk 头单独成块(非改动块)
                 continue
             if raw.startswith("+"):
@@ -2455,9 +2630,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 body = raw[1:]
                 _g, _gc = _gutter(new_no)
                 cur.append(_g, style=_gc)
-                cur.append("+", style="bold green")
+                cur.append("+", style="bold " + _pal["green"])
                 cur.append_text(_hl_line(body))
-                cur.stylize("on #10331a")
+                cur.stylize("on " + _pal["diff_add_bg"])
                 cur.append("\n")
                 new_no += 1
                 continue
@@ -2469,9 +2644,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 body = raw[1:]
                 _g, _gc = _gutter(old_no)   # 删除行显示其在旧文件里的行号
                 cur.append(_g, style=_gc)
-                cur.append("-", style="bold red")
+                cur.append("-", style="bold " + _pal["red"])
                 cur.append_text(_hl_line(body))
-                cur.stylize("on #3a1414")
+                cur.stylize("on " + _pal["diff_del_bg"])
                 cur.append("\n")
                 old_no += 1
                 continue
@@ -2563,16 +2738,16 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 cursor_node = getattr(self, "cursor_node", None)
                 is_cursor = cursor_node is not None and node is cursor_node
                 if is_cursor:
-                    label.stylize("bold #bd93f9")
+                    label.stylize("bold " + _pal["accent"])
                     if mark:
-                        label = _T.assemble((mark + " ", "bold " + (color or "#bd93f9")), label)
-                    return _T.assemble(("▍ ", "bold #bd93f9"), label)
+                        label = _T.assemble((mark + " ", "bold " + (color or _pal["accent"])), label)
+                    return _T.assemble(("▍ ", "bold " + _pal["accent"]), label)
                 if node.allow_expand:
-                    label.stylize("bold #c8c8c8")
+                    label.stylize("bold " + _pal["dir_folder"])
                 else:
-                    label.stylize("#8f8f8f")
+                    label.stylize(_pal["dir_file"])
                 if st:
-                    base = color or "#a8a8a8"
+                    base = color or _pal["text_value"]
                     label.stylize(base if not node.allow_expand else ("bold " + base))
                     if mark:
                         return _T.assemble((mark + " ", "bold " + base), label)
@@ -2916,10 +3091,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
         def __init__(self):
             super().__init__()
-            # 主题用 ansi-dark:Screen 背景发 \e[49m(=终端默认背景),与终端背景彻底融合、
-            # 消除"内容区 vs 终端"的色差细缝;我们显式写死的 hex(灰边框/滚动条/灰字)不受影响。
-            # (textual-dark 会把整屏涂成 #121212,与用户终端背景不同 → 有缝。)
-            self.theme = "ansi-dark"
+            # 主题用 ansi-dark / ansi-light:Screen 背景发 \e[49m(=终端默认背景),
+            # 与终端背景彻底融合、消除"内容区 vs 终端"的色差细缝;具体 UI 颜色由
+            # 当前深浅主题色板(CSS + Python rich 样式)统一提供。
+            self.theme = "ansi-light" if _theme_mode == "light" else "ansi-dark"
             self._q = queue.Queue()
             self._reason = ""
             self._answer = ""
@@ -3452,33 +3627,33 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 if kind == "text" and st:
                     mark, color = _git_mark(st)
                     if mark:
-                        h.append("  " + mark, style="bold " + (color or "#a8a8a8"))
+                        h.append("  " + mark, style="bold " + (color or _pal["text_value"]))
                 h.append("\n")
                 parts = []   # (text, style)
                 if dirn and dirn != ".":
-                    parts.append((dirn, "#808080"))
+                    parts.append((dirn, _pal["muted"]))
                 if kind == "image":
-                    parts.append(("图片", "#9a9a9a"))
+                    parts.append(("图片", _pal["preview_meta"]))
                 elif kind == "video":
-                    parts.append(("视频", "#9a9a9a"))
+                    parts.append(("视频", _pal["preview_meta"]))
                 else:
-                    parts.append((self._preview_lang_label(path), "#9a9a9a"))
+                    parts.append((self._preview_lang_label(path), _pal["preview_meta"]))
                     if meta.get("line_count") is not None:
-                        parts.append(("%d 行" % int(meta["line_count"]), "#808080"))
+                        parts.append(("%d 行" % int(meta["line_count"]), _pal["muted"]))
                 dt = meta.get("diff_total")
                 if dt is not None:
-                    parts.append(("diff vs HEAD", "#9a9a9a"))
+                    parts.append(("diff vs HEAD", _pal["preview_meta"]))
                     if dt > 0:
                         cur = meta.get("diff_cur")
                         cur = 0 if cur is None or cur < 0 else cur
-                        parts.append(("改动 %d/%d" % (cur + 1, dt), "#bd93f9"))
+                        parts.append(("改动 %d/%d" % (cur + 1, dt), _pal["accent"]))
                         if dt > 1:
-                            parts.append(("ctrl+n/p 跳转", "#808080"))
+                            parts.append(("ctrl+n/p 跳转", _pal["muted"]))
                 if meta.get("note"):
-                    parts.append((str(meta["note"]), "#808080"))
+                    parts.append((str(meta["note"]), _pal["muted"]))
                 for i, (txt, sty) in enumerate(parts):
                     if i:
-                        h.append(" · ", style="#5a5a5a")
+                        h.append(" · ", style=_pal["dot_sep"])
                     h.append(txt, style=sty)
                 self.query_one("#fptitle", Static).update(h)
             except Exception:
@@ -3613,7 +3788,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 self._set_preview_header(path=path, kind="video")
                 if _ffmpeg_available():
                     # 先占位,抽帧放后台线程(否则 ffmpeg 同步阻塞会把整个 UI 卡住,最多 20 秒)。
-                    _placeholder = Static(Text("（正在抽取首帧…）", style="#6a6a6a"))
+                    _placeholder = Static(Text("（正在抽取首帧…）", style=_pal["faint"]))
                     body.mount(_placeholder)
                     _p = str(path)
                     _frame_dir = _video_frame_dir()
@@ -3635,7 +3810,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     body.mount(Static(Text(
                         "此环境无 ffmpeg，无法预览视频画面。\n"
                         "安装 ffmpeg 后可显示首帧：macOS `brew install ffmpeg` / Linux `apt install ffmpeg`",
-                        style="#8a8a8a")))
+                        style=_pal["muted"])))
                 body.mount(PreviewAction("📂 打开所在目录", str(path), classes="pvact"))
                 self._reset_preview_scroll(body)
                 self._has_filepreview = True
@@ -3656,7 +3831,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
                 if not frame:
-                    body.mount(Static(Text("（ffmpeg 抽帧失败，无法预览画面）", style="#6a6a6a")))
+                    body.mount(Static(Text("（ffmpeg 抽帧失败，无法预览画面）", style=_pal["faint"])))
                     return
                 try:
                     from PIL import Image as _PILImage
@@ -3696,9 +3871,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                         self.call_after_refresh(_center_vimg)
                     except Exception:
                         _center_vimg()
-                    body.mount(Static(Text("（视频首帧预览）", style="#6a6a6a")))
+                    body.mount(Static(Text("（视频首帧预览）", style=_pal["faint"])))
                 except Exception:
-                    body.mount(Static(Text("（首帧已抽取但显示失败）", style="#6a6a6a")))
+                    body.mount(Static(Text("（首帧已抽取但显示失败）", style=_pal["faint"])))
             except Exception:
                 pass
 
@@ -3746,7 +3921,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     self._set_preview_header(path=path, kind="image")
                     body.mount(PreviewAction("📂 打开所在目录", str(path), classes="pvact"))
                     body.mount(Static(Text("无法预览此图片(文件损坏或当前终端/组件不支持)。",
-                                           style="#8a8a8a")))
+                                           style=_pal["muted"])))
                     self._reset_preview_scroll(body)
                     self._has_filepreview = True
                     self._sync_panes()
@@ -3822,7 +3997,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception as e:
                     self._set_preview_header(path=path, kind="text", status=st,
                                              note="无法读取: %s" % e)
-                    body.mount(Static(Text("无法读取该文件: %s" % e, style="#e06c75")))
+                    body.mount(Static(Text("无法读取该文件: %s" % e, style=_pal["red"])))
                     self._has_filepreview = True
                     self._sync_panes()
                     return
@@ -3936,16 +4111,16 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             """内容区为空时居中显示的用法提示:标题亮色加粗,正文次级灰非斜体;
             压缩成 4 行,窄栏(预览占约 40%)也不会折行;标点统一中文全角。"""
             t = Text()
-            t.append("欢迎使用 WCHAT", style="bold #d0d0d0")
+            t.append("欢迎使用 WCHAT", style="bold " + _pal["welcome_title"])
             t.append("\n")
-            t.append("─────", style="#bd93f9")   # 短紫色强调线,给空态一个视觉锚点
+            t.append("─────", style=_pal["accent"])   # 短紫色强调线,给空态一个视觉锚点
             t.append("\n\n")
-            t.append("直接输入问题，回车发送\n", style="#8a8a8a")
-            t.append("输入 / 打开命令菜单 · /h 查看帮助\n", style="#8a8a8a")
-            t.append("[Ctrl+F]", style="#a8a8a8")
-            t.append(" 选文件 · ", style="#8a8a8a")
-            t.append("[Ctrl+G]", style="#a8a8a8")
-            t.append(" 粘贴图片", style="#8a8a8a")
+            t.append("直接输入问题，回车发送\n", style=_pal["welcome_body"])
+            t.append("输入 / 打开命令菜单 · /h 查看帮助\n", style=_pal["welcome_body"])
+            t.append("[Ctrl+F]", style=_pal["welcome_key"])
+            t.append(" 选文件 · ", style=_pal["welcome_body"])
+            t.append("[Ctrl+G]", style=_pal["welcome_key"])
+            t.append(" 粘贴图片", style=_pal["welcome_body"])
             return t
 
         def _set_welcome(self, show):
@@ -3968,7 +4143,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
         # 选中项文字用的紫色(对标 claude code:选中那行整行文字变紫,不用背景/加粗)
-        _SLASH_SEL_COLOR = "#bd93f9"
+        _SLASH_SEL_COLOR = _pal["accent"]
 
         def _slash_item_text(self, item, selected=False):
             """渲染一行文案(无编号,像 claude code):命令名(左列,按 _slash_namew 补齐) +
@@ -4730,7 +4905,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def _user_echo_text(self, text):
             """用户输入回显:紫色 ❯ 前缀 + 正常正文;不再整段 reverse(长消息/系统通知会变成大白块)。"""
             t = Text()
-            t.append("❯ ", style="bold #bd93f9")
+            t.append("❯ ", style="bold " + _pal["accent"])
             t.append(str(text or ""))
             return t
 
@@ -5020,10 +5195,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     label, rest = pre, rest[len(pre):]
                     break
             if label:
-                t.append(label, style="#6a6a6a")
+                t.append(label, style=_pal["faint"])
             if kind in ("vendor", "model", "effort", "think") and rest.endswith(" ▾"):
                 t.append(rest[:-2])
-                t.append(" ▾", style="#808080")
+                t.append(" ▾", style=_pal["muted"])
             elif rest:
                 t.append(rest)
             return t
@@ -5244,7 +5419,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             name = os.path.basename(root.rstrip(os.sep)) or root
             t = Text("▾ 目录")
             t.append("\n")
-            t.append(name, style="#808080")
+            t.append(name, style=_pal["muted"])
             return t
 
         def _workdir_bar_text(self):
@@ -5721,6 +5896,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 return
             self.action_maybe_quit()
 
+    WchatApp.CSS = _css_for_theme(WchatApp.CSS, _theme_mode)
     return WchatApp()
 
 

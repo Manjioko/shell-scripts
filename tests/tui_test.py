@@ -19,6 +19,8 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 os.environ["WCHAT_NO_SETUP"] = "1"
+os.environ.pop("WCHAT_THEME", None)
+os.environ.pop("COLORFGBG", None)
 
 
 def _import_textual_ok(exe=None):
