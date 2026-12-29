@@ -417,25 +417,97 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             text, ending = res
             return "\n".join(ln.rstrip() for ln in text.split("\n")), ending
 
-    def _syntax_to_text(code, lexer, width):
-        """把代码用 rich Syntax 渲成 ANSI 再转 rich Text。
-        为什么要转:Static(Syntax) 渲染出的是 RichVisual,不带 offset 元数据 → 选不中、
-        复制不了(与 markdown 正文同一根因,见 _render_md_to_text)。转成 Text(→Content)
-        后带 offset,可被原生选中/复制。"""
-        import io as _io
-        from rich.console import Console as _Console
-        from rich.text import Text as _RText
-        from rich.syntax import Syntax as _Syntax
+    # 预览语法高亮共用一套「低饱和」色板:与整体 UI 的紫/蓝/灰同源,不抢主内容正文。
+    # 注意:这些是给 Rich Text 用的固定真彩色,不依赖终端 ansi 映射(黑白终端也稳)。
+    _CODE_GUTTER_COLOR = "#4a4a4a"
+    _CODE_TEXT_COLOR = "#b8b8b8"
+
+    def _code_token_style(ttype):
+        """pygments token → 克制的 rich 样式。未知 token 返回空串(继承代码正文灰)。"""
         try:
-            buf = _io.StringIO()
-            con = _Console(width=max(20, int(width or 100)), file=buf, force_terminal=True,
-                           color_system="truecolor", highlight=False)
-            con.print(_Syntax(code or "", lexer or "text", theme="ansi_dark",
-                              line_numbers=True, word_wrap=False,
-                              background_color="default"), end="")
-            return _RText.from_ansi(buf.getvalue())
+            from pygments.token import Token as _Tok
         except Exception:
-            return _RText(code or "")
+            return ""
+        if ttype in _Tok.Comment:
+            return "italic #5c6370"
+        if ttype in _Tok.Keyword:
+            return "#bd93f9"
+        if ttype in _Tok.Name.Function or ttype in _Tok.Name.Class \
+                or ttype in _Tok.Name.Decorator:
+            return "#61afef"
+        if ttype in _Tok.Name.Builtin:
+            return "#e5c07b"
+        if ttype in _Tok.Literal.String.Backtick:
+            return "#61afef"
+        if ttype in _Tok.Literal.String or ttype in _Tok.String:
+            return "#98c379"
+        if ttype in _Tok.Literal.Number or ttype in _Tok.Number:
+            return "#d19a66"
+        if ttype in _Tok.Operator:
+            return "#8a8a8a"
+        if ttype in _Tok.Punctuation:
+            return "#777777"
+        if ttype in _Tok.Generic.Heading or ttype in _Tok.Generic.Subheading:
+            return "bold #bd93f9"
+        if ttype in _Tok.Generic.Strong:
+            return "bold #d0d0d0"
+        if ttype in _Tok.Generic.Emph:
+            return "italic #a8a8a8"
+        if ttype in _Tok.Generic.Inserted:
+            return "#98c379"
+        if ttype in _Tok.Generic.Deleted:
+            return "#e06c75"
+        if ttype in _Tok.Name.Tag:
+            return "#61afef"
+        if ttype in _Tok.Name.Attribute:
+            return "#61afef"
+        return ""
+
+    def _syntax_to_text(code, lexer, width):
+        """把代码按低饱和色板渲染成 rich Text(带行号槽,可选中/复制)。
+
+        为什么不用 Static(Syntax):Syntax 渲出的是 RichVisual,不带 offset 元数据 → 选不中、
+        复制不了。这里直接用 pygments 流式 token 逐行拼 Text(→Content),既保留多行字符串/
+        注释状态,又能完全控制行号颜色、正文亮度和折行策略(1 逻辑行=1 物理行)。
+        `width` 参数保留兼容旧调用;实际由控件 text-wrap:nowrap + clip 处理超宽行。"""
+        from rich.text import Text as _RText
+        src = code or ""
+        if not src:
+            return _RText("")
+        try:
+            from pygments.lexers import get_lexer_by_name
+            try:
+                _lex = get_lexer_by_name(str(lexer or "text").lower(),
+                                         stripnl=False, ensurenl=False)
+            except Exception:
+                _lex = get_lexer_by_name("text", stripnl=False, ensurenl=False)
+            line_parts = [[]]
+            for _ttype, val in _lex.get_tokens(src):
+                if not val:
+                    continue
+                _st = _code_token_style(_ttype)
+                parts = val.split("\n")
+                for i, part in enumerate(parts):
+                    if i:
+                        line_parts.append([])
+                    if part:
+                        line_parts[-1].append((part, _st))
+            # 末尾换行不额外造一个空行号(与编辑器/旧 Syntax 观感一致)
+            if len(line_parts) > 1 and not line_parts[-1] and src.endswith("\n"):
+                line_parts.pop()
+        except Exception:
+            line_parts = [[(ln, "")] for ln in src.split("\n")]
+        out = _RText()
+        for i, parts in enumerate(line_parts):
+            if i:
+                out.append("\n")
+            out.append("%5d " % (i + 1), style=_CODE_GUTTER_COLOR)
+            for text_part, st in parts:
+                if st:
+                    out.append(text_part, style=st)
+                else:
+                    out.append(text_part, style=_CODE_TEXT_COLOR)
+        return out
 
     class _CodeStatic(Static):
         """可选中复制的代码/文本显示件。
@@ -1909,20 +1981,21 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
     def _git_mark(status):
-        """git status 状态码 → (标记字符, rich 颜色)。空标记表示无需特别标注。"""
+        """git status 状态码 → (标记字符, rich 颜色)。空标记表示无需特别标注。
+        颜色用固定柔和色(不依赖终端 ansi 映射),与预览 diff 的增删色一致。"""
         s = (status or "").strip()
         if s.startswith("??"):
-            return "?", "green"
+            return "?", "#98c379"
         # porcelain 前两位: 索引态 + 工作区态;取有意义的那个
         c = s[1] if len(s) > 1 else (s[0] if s else "")
         if c == "M" or s[:1] == "M":
-            return "M", "yellow"
+            return "M", "#e5c07b"
         if c == "A" or s[:1] == "A":
-            return "A", "green"
+            return "A", "#98c379"
         if c == "D" or s[:1] == "D":
-            return "D", "red"
+            return "D", "#e06c75"
         if c in ("R", "C") or s[:1] in ("R", "C"):
-            return "R", "cyan"
+            return "R", "#56b6c2"
         return "", ""
 
     def _worse_status(a, b):
@@ -2061,13 +2134,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         - 每行先剥掉 diff 前缀(1 个 + / - / 空格),对正文用语言 lexer 上 token 色;
         - 新增行整行套深绿背景、删除行整行套深红背景(前景仍保留语法色);
         - 行号列在最左:显示「新文件行号」;删除行不在新文件里故行号留空(与常见 diff 工具一致);
-        - @@ 行青色、文件头/其它行原样。
-        这样与静态视图(Syntax line_numbers=True)一致,文件一有改动也仍能看行号(用户实报)。"""
+        - @@ 行柔和蓝、文件头/其它行原样。
+        这样与静态预览(_CodeStatic + 自定义行号槽)一致,文件一有改动也仍能看行号(用户实报)。"""
         from rich.text import Text as _T
         import re as _re
         try:
             from pygments.lexers import get_lexer_by_name
-            from pygments.token import Token as _Tok
             try:
                 lexer = get_lexer_by_name(lang or "text")
             except Exception:
@@ -2077,23 +2149,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             lexer = None
             have_pyg = False
 
-        # pygments token → rich 样式
+        # pygments token → rich 样式(与静态预览共用同一套低饱和色板)
         def _rich_style(ttype):
-            if ttype in _Tok.Keyword:
-                return "bold #c678dd"
-            if ttype in _Tok.Name.Function or ttype in _Tok.Name.Class:
-                return "#61afef"
-            if ttype in _Tok.Name.Builtin:
-                return "#e5c07b"
-            if ttype in _Tok.Literal.String or ttype in _Tok.String:
-                return "#98c379"
-            if ttype in _Tok.Literal.Number or ttype in _Tok.Number:
-                return "#d19a66"
-            if ttype in _Tok.Comment:
-                return "italic #5c6370"
-            if ttype in _Tok.Operator or ttype in _Tok.Punctuation:
-                return "#abb2bf"
-            return ""
+            return _code_token_style(ttype)
 
         def _hl_line(code):
             """对一行代码正文上语法色,返回 rich Text。"""
@@ -2115,7 +2173,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
         def _gutter(num):
             """行号槽:固定 5 位右对齐 + 空格。num 为 None 显示空白。"""
-            return ("%5s " % (str(num) if num is not None else "")), "#5c6370"
+            return ("%5s " % (str(num) if num is not None else "")), _CODE_GUTTER_COLOR
 
         blocks = []          # 分块:[(Text, is_change)] —— 连续同类行归一块,便于渲染成独立 widget 精确定位
         cur = None           # 当前块 Text
@@ -2144,7 +2202,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
                 _blk = _T()
-                _blk.append(raw + "\n", style="cyan")
+                _blk.append(raw + "\n", style="#61afef")
                 blocks.append((_blk, False))   # hunk 头单独成块(非改动块)
                 continue
             if raw.startswith("+"):
@@ -2199,12 +2257,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
     class DirTree(FilteredDirectoryTree):
         """只读展示工作目录结构。过滤隐藏文件/常见噪声目录;逐层惰性加载(Textual 自带)。
 
+        视觉:文件用次级灰、目录略亮加粗、缩进引导线极淡;选中行不再整行反白,
+        改成「紫色 ▍侧标 + 紫色粗体名称」(与全站「选中=紫色」语义一致、黑白终端都稳)。
         若有 git 改动集合(git_map = {相对路径: 状态码}),在文件名前加状态标记着色:
         修改=M 黄、新增/未跟踪=A/? 绿、删除=D 红。git_map 由 App 启动时用 git status 收集。
         """
 
         SKIP = {".git", "__pycache__", "node_modules", ".venv", "venv", ".scratch",
                 "dist", ".mypy_cache", ".pytest_cache"}
+        # 目录树不用 emoji 图标(彩色 emoji 太吵),改用轻量三角/留白,目录与文件对齐更安静
+        ICON_NODE_EXPANDED = "▾ "
+        ICON_NODE = "▸ "
+        ICON_FILE = "  "
 
         def __init__(self, path, *, git_map=None, **kw):
             super().__init__(path, **kw)
@@ -2233,30 +2297,40 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 yield p
 
         def render_label(self, node, base_style, style):
-            """给文件/目录加 git 状态标记并整体着色。
-            文件:按自身 relpath 查 git_map;目录:按其下任意改动聚合(dir_map)。"""
+            """给文件/目录加 git 状态标记并统一层次:
+            - 选中行:紫色 ▍侧标 + 紫色粗体,不铺反白背景;
+            - 目录:浅灰粗体;普通文件:更暗一档次级灰(#8f8f8f),不抢内容区焦点;
+            - git 改动:文件名前加 M/A/?/D 标记并着柔和状态色。
+            文件按自身 relpath 查 git_map;目录按其下任意改动聚合(dir_map)。"""
             from rich.text import Text as _T
             try:
                 label = super().render_label(node, base_style, style)
             except Exception:
                 label = _T(str(getattr(node, "label", "")))
             try:
-                path = node.data.path if node.data is not None else None
+                path = node.data.path if getattr(node, "data", None) is not None else None
                 if path is None:
                     return label
                 root = getattr(self.app, "_workdir_full", None) or str(self.path)
                 rel = os.path.relpath(str(path), str(root)).replace(os.sep, "/")
-                if node.allow_expand:
-                    st = self.dir_map.get(rel)
-                else:
-                    st = self.git_map.get(rel)
-                if st:
-                    mark, color = _git_mark(st)
-                    base = color or "white"
-                    # 整名着色(不只加前缀),让人一眼看出这个文件/目录有改动
-                    label.stylize(base)
+                st = self.dir_map.get(rel) if node.allow_expand else self.git_map.get(rel)
+                mark, color = _git_mark(st) if st else ("", "")
+                cursor_node = getattr(self, "cursor_node", None)
+                is_cursor = cursor_node is not None and node is cursor_node
+                if is_cursor:
+                    label.stylize("bold #bd93f9")
                     if mark:
-                        return _T.assemble((mark + " ", base), label)
+                        label = _T.assemble((mark + " ", "bold " + (color or "#bd93f9")), label)
+                    return _T.assemble(("▍ ", "bold #bd93f9"), label)
+                if node.allow_expand:
+                    label.stylize("bold #c8c8c8")
+                else:
+                    label.stylize("#8f8f8f")
+                if st:
+                    base = color or "#a8a8a8"
+                    label.stylize(base if not node.allow_expand else ("bold " + base))
+                    if mark:
+                        return _T.assemble((mark + " ", "bold " + base), label)
             except Exception:
                 pass
             return label
@@ -2271,7 +2345,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #dirbar.collapsed { width: 0; }
         #dirbar.collapsed #dirtitle { display: none; }
         #dirbar.collapsed #dirtree { display: none; }
-        #dirtitle { height: 1; width: 1fr; color: $text; pointer: pointer; }
+        /* 目录页签头与预览页签头统一:2 行高、左内边距 1;默认弱灰,鼠标 hover 提亮,
+           目录树获得焦点时变紫(活动 pane 提示)。 */
+        #dirtitle { height: 2; width: 1fr; padding: 0 1; color: #8a8a8a; pointer: pointer; }
+        #dirtitle:hover { color: #d0d0d0; }
+        #dirbar.active #dirtitle { color: #bd93f9; }
         /* 收起态窄条:overlay 悬浮(不占布局空间),常驻最左 1 格、极淡的 ▸;
            鼠标移到它上面时浮出成 2 格 + 提亮(可点)。这样收起态几乎不占视觉、也不挤压内容。 */
         #dirrail { width: 1; height: 1fr; layer: overlay; offset: 0 0;
@@ -2289,21 +2367,41 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         .split { width: 1; height: 1fr; background: #333333; pointer: ew-resize; }
         .split:hover { background: #8a8a8a; }
         .split.hidden { display: none; }
-        /* 目录树本体 */
-        #dirtree { height: 1fr; padding: 0; background: transparent;
-                   scrollbar-size-vertical: 1; scrollbar-color: #444444;
+        /* 目录树本体:文件次级灰、目录略亮;引导线极淡;选中行不反白(紫色侧标+紫字,
+           具体文字在 DirTree.render_label 里按节点着色,这里把组件默认白底/反白全部关掉)。 */
+        #dirtree { height: 1fr; padding: 0 1; background: transparent;
+                   scrollbar-size-vertical: 1; scrollbar-color: #3a3a3a;
                    scrollbar-color-hover: #555555;
                    scrollbar-color-active: #666666;
                    scrollbar-background: transparent;
                    scrollbar-background-hover: transparent;
                    scrollbar-background-active: transparent; }
+        #dirbar.active #dirtree { scrollbar-color: #bd93f9;
+                   scrollbar-color-hover: #d0b0ff; scrollbar-color-active: #e6c8ff; }
+        DirTree > .tree--guides { color: #3a3a3a; }
+        DirTree > .tree--guides-hover { color: #555555; }
+        DirTree > .tree--guides-selected { color: #4a4a4a; }
+        DirTree > .tree--highlight-line { background: transparent; }
+        DirTree > .tree--highlight { color: #61afef; background: transparent; }
+        DirTree > .tree--cursor { background: transparent; color: #bd93f9;
+                                  text-style: bold; }
+        DirTree:focus > .tree--cursor { background: transparent; color: #bd93f9;
+                                        text-style: bold; }
+        DirTree > .directory-tree--file { color: #8f8f8f; }
+        DirTree > .directory-tree--folder { color: #c8c8c8; text-style: bold; }
+        DirTree > .directory-tree--extension { text-style: none; }
         /* 文件预览栏:未选文件时 display:none 不占宽。
            上限靠 SplitLine 的 max_w 控;同时给内容区 min-width 兜底,预览拖再宽也压不没内容区。 */
         #filepreview { width: 40; min-width: 20; display: none; }
         #filepreview.shown { display: block; }
-        #fphead { height: 1; width: 100%; }
-        #fptitle { width: 1fr; color: $text; }
-        #fpclose { width: 3; color: #6a6a6a; text-align: right; pointer: pointer; }
+        /* 预览页签头:两行高(文件名 / 目录·类型·行数),左侧内边距 1;
+           关闭 ✕ 放大为粗体 5×2 点击区,默认亮灰、hover 变紫,与弹窗关闭语义统一。 */
+        #fphead { height: 2; width: 100%; padding: 0 1; }
+        #fptitle { width: 1fr; height: 2; color: #b0b0b0;
+                   text-wrap: nowrap; text-overflow: ellipsis; }
+        #filepreview.active #fptitle { color: #e6e6e6; }
+        #fpclose { width: 5; height: 2; color: #a8a8a8; content-align: right middle;
+                   text-style: bold; pointer: pointer; }
         #fpclose:hover { color: #bd93f9; }
         /* 预览区搜索条(默认隐藏,Ctrl+S 呼出)。VSCode 式一行:🔍 输入框 计数 ↑ ↓ ×。 */
         #fpsearch { height: 3; width: 100%; display: none; background: $surface;
@@ -2321,16 +2419,17 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         .pvact { height: auto; padding: 0 1; margin-top: 1; color: #61afef;
                  pointer: pointer; }
         .pvact:hover { color: #bd93f9; text-style: underline; }
-        /* fpbody 去掉左右 padding(否则滚动条与右边界之间留 1 格 gap);
-           文字内缩改由子 Static 的 padding 或都不加,保证滚动条贴边。
-           图片水平居中靠每张图的 margin-left(见 _preview_image 的 _center_img)。 */
-        #fpbody { height: 1fr; padding: 0;
-                  scrollbar-size-vertical: 1; scrollbar-color: #444444;
+        /* 预览正文:左右留 1 格呼吸空间;行号/代码亮度由 _syntax_to_text 低饱和色板控。
+           滚动条与另外两栏同色,聚焦预览时 thumb 变紫作为活动 pane 提示。 */
+        #fpbody { height: 1fr; padding: 0 1;
+                  scrollbar-size-vertical: 1; scrollbar-color: #3a3a3a;
                   scrollbar-color-hover: #555555;
                   scrollbar-color-active: #666666;
                   scrollbar-background: transparent;
                   scrollbar-background-hover: transparent;
                   scrollbar-background-active: transparent; }
+        #filepreview.active #fpbody { scrollbar-color: #bd93f9;
+                  scrollbar-color-hover: #d0b0ff; scrollbar-color-active: #e6c8ff; }
         /* 内容区兜底最小宽度:预览再怎么拖宽,也不让它被压没(免得对话读不了)。 */
         #contentbox { height: 1fr; border: none; padding: 0; margin: 0; min-width: 40; }
         /* 空态欢迎提示:首次进入(或清屏 -cl/-n 后)内容区为空时,在正中显示一段用法提示,
@@ -2344,14 +2443,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         /* 空态:藏起 #content、亮出 #welcome(由 _set_welcome 切 #contentbox 的 .empty 类) */
         #contentbox.empty #content { display: none; }
         #contentbox.empty #welcome { display: block; }
-        #content { height: 1fr; padding: 0 1; margin: 0; border: none;
+        #content { height: 1fr; padding: 0 2; margin: 0; border: none;
                    scrollbar-size-vertical: 1;
-                   scrollbar-color: #444444;
+                   scrollbar-color: #3a3a3a;
                    scrollbar-color-hover: #555555;
                    scrollbar-color-active: #666666;
                    scrollbar-background: transparent;
                    scrollbar-background-hover: transparent;
                    scrollbar-background-active: transparent; }
+        #contentbox.active #content { scrollbar-color: #bd93f9;
+                   scrollbar-color-hover: #d0b0ff; scrollbar-color-active: #e6c8ff; }
+        /* 宽屏下正文块限制阅读宽度,避免长文横跨整块 2K 屏;小块(回显/提示)不受影响。 */
+        #content > * { max-width: 120; }
                  #content .reason { text-wrap: nowrap; text-overflow: ellipsis; }
          /* -tf=on 的思考是**忠实多行**:允许自然折行、不裁字(否则 nowrap+ellipsis 会把每行
             掐成一截,且补空格会互相顶——正是要修掉的观感)。两条同特异性,后者覆盖前者。 */
@@ -2395,11 +2498,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         /* 与输入框 placeholder 同一灰 + 斜体(#6a6a6a italic),深色终端上也看得清。
            旧值是 #666666:auto 标记又被 \033[2m(dim) 压暗成 ~#494949,几乎看不见。 */
         #status.on { height: auto; max-height: 6; padding: 0 1; color: #6a6a6a; text-style: italic; }
-        /* 输入框上方常驻「工作目录」栏(可点):单行、超宽尾部省略。
-           与 placeholder/状态行同一档灰;hover 变紫提示可点(与 / 菜单选中色一致)。 */
-        #workdirbar { height: auto; padding: 0 1; color: #6a6a6a;
-                      text-wrap: nowrap; text-overflow: ellipsis; }
+        /* 输入区整体圆角框(方案 A):第一行常驻工作目录标题栏(可点 → 弹菜单),
+           第二行是 📎 / ❯ / 输入框。目录栏不再游离在框外,而是框内标题行;
+           与 placeholder/状态行同一档灰,hover 变紫提示可点(与 / 菜单选中色一致)。 */
+        #workdirbar { height: 1; width: 100%; padding: 0; color: #6a6a6a;
+                      text-wrap: nowrap; text-overflow: ellipsis; pointer: pointer; }
         #workdirbar:hover { color: #bd93f9; }
+        #inputline { height: auto; width: 100%; align-vertical: top; }
         /* 所有弹窗统一:同一 `round #6a6a6a` 灰边框(用户认可的那条灰线),背景遮罩加深到 70%
            让弹窗从背景里更"浮"出来、显得独立。注:Textual 8.x 无 box-shadow,试过用单边
            outline 模拟投影会渲染成偏离边框的断开矩形(看着像坏了),故不用阴影、只靠加深遮罩。 */
@@ -2446,8 +2551,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #slash_hint { height: auto; color: #6a6a6a; text-style: italic; padding: 0; }
         /* 输入框是主操作区:比其余信息框稍亮一档(默认 #8a8a8a,聚焦 #a8a8a8),
            内边距从 1 提到 2 格,让 📎 / ❯ / 正文之间不贴边;不加大块底色。 */
-        #inputrow { height: auto; max-height: 14; border: round #8a8a8a;
-                    background: transparent; padding: 0 2; align-vertical: top; }
+        #inputrow { height: auto; max-height: 15; border: round #8a8a8a;
+                    background: transparent; padding: 0 2; }
         #inputrow:focus-within { border: round #a8a8a8; }
         /* 常驻提示符 ❯:独立 widget,输入/清空都在,placeholder 消失它也不走(像 claude code)。
            宽度 2 给字符后留一格;height:auto 让多行输入时它停在第一行顶部。 */
@@ -2471,18 +2576,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                   text-style: bold; pointer: pointer; }
         .closex:hover { color: #bd93f9; }
         /* 底部状态行(贴窗口最底,恒常驻 —— 极简模式也不隐藏):
-           左「厂商: xxx ▾」可点换厂商;右「model: xxx ▾ · default · token: 12/750000 (0%)」。
-           配色与 placeholder/工作目录栏同一档灰(#6a6a6a),可点项 hover 变紫(与全站一致)。
-           为什么恒常驻:用户要在极简档里也能随时看到"当前在跟谁说话、模型哪个、上下文用了多少"。 */
-        #footbar { height: 1; padding: 0 1; background: transparent; color: #6a6a6a; }
-        #foot_spacer { width: 1fr; }
+           左一组「厂商 · model · think · effort」可点(中间统一 · 分隔),右侧留白后是 token。
+           配色与 placeholder/工作目录栏同一档灰(#6a6a6a),可点项 hover 变紫(与全站一致);
+           分隔符压到 #444,只做弱分隔,不再是一大片空白中的两段漂浮文字。 */
+        #footbar { height: 1; padding: 0 0 0 1; background: transparent; color: #6a6a6a; }
+        .footsep { width: 3; color: #444444; content-align: center middle; }
         #foot_vendor { width: auto; color: #6a6a6a; pointer: pointer; }
         #foot_vendor:hover { color: #bd93f9; }
         #foot_model { width: auto; color: #6a6a6a; pointer: pointer; }
         #foot_model:hover { color: #bd93f9; }
-        #foot_think, #foot_effort { width: auto; color: #6a6a6a; padding: 0 1; pointer: pointer; }
+        #foot_think, #foot_effort { width: auto; color: #6a6a6a; padding: 0; pointer: pointer; }
         #foot_think:hover, #foot_effort:hover { color: #bd93f9; }
-        #foot_token { width: auto; color: #6a6a6a; text-align: right; dock: right; padding: 0 0 0 1; }
+        #foot_token { width: auto; color: #6a6a6a; text-align: right; dock: right; padding: 0; }
         /* 通用单选弹窗(换厂商 / 换模型共用):标题 + 列表 + 快捷键提示。
            观感与 `/` 菜单、WorkdirMenuModal 统一:round #6a6a6a 灰边框、遮罩 70%。 */
         PickModal { align: center middle; background: $background 70%; }
@@ -2596,6 +2701,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             # 自动刷新:记录当前预览的文件 + 其 diff 指纹;定时器轮询 git,有变化才重渲染。
             self._current_preview_path = None
             self._current_preview_sig = None
+            self._preview_header_meta = None
             self._git_poll_timer = None
             # 切换工作目录成功后的回调(cli 侧用它按新根重建会话 system;可为 None)。
             self._on_workdir_change = on_workdir_change
@@ -2616,7 +2722,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             with Horizontal(id="mainrow"):
                 # 目录栏:默认收起(用户需求"目录区默认收起")。收起态由 #dirrail 窄条替代。
                 with Vertical(id="dirbar", classes="collapsed"):
-                    yield DirToggle("▾ 目录", id="dirtitle")
+                    yield DirToggle(self._dir_title_text(), id="dirtitle")
                     yield DirTree(self._workdir_full, git_map=self._git_changed, id="dirtree")
                 # 目录右侧分隔线(展开态才显示,拖拽改目录宽)
                 yield SplitLine("dirbar", min_w=10, max_w=48, id="split1", classes="split hidden")
@@ -2625,8 +2731,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 # 文件预览栏:未选文件时不可见(display:none),选中后出现
                 with Vertical(id="filepreview"):
                     with Horizontal(id="fphead"):
-                        yield Static("[文件预览]", id="fptitle")
-                        yield Static("×", id="fpclose")
+                        yield Static("", id="fptitle")
+                        yield Static("✕", id="fpclose")
                     # 预览区搜索条(默认隐藏;Ctrl+S 呼出)。VSCode 式:输入框 + 计数 + 上一个/下一个/关闭。
                     with Horizontal(id="fpsearch"):
                         yield Static("🔍", id="fpsearch_icon")
@@ -2644,9 +2750,6 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             yield Static("", id="status")
             # 本会话后台进程栏(默认隐藏;有 run_in_background 进程时显示,行尾 × 停止)。
             yield BackgroundBar("", id="bgbar")
-            # 输入框**上方常驻**的工作目录栏(可点 → 在文件管理器打开 / 更换工作目录)。
-            # 放 #status 与 #slashpanel 之间:既在输入框上方,又不打乱「/ 面板贴输入框正上方」的排布。
-            yield WorkdirBar(self._workdir_bar_text(), id="workdirbar")
             # `/` 命令菜单:贴在输入框**正上方**的整宽带边框面板(默认隐藏,打 / 时弹出)。
             # 放 #status 与 #inputrow 之间 —— 出现时自然把内容区往上顶,像 claude code。
             # 面板复用于一级菜单与二级枚举菜单:顶部标题、中间 OptionList、底部快捷键提示。
@@ -2654,17 +2757,23 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 yield Label("", id="slash_title")
                 yield OptionList(id="slashlist")
                 yield Label("", id="slash_hint")
-            with Horizontal(id="inputrow"):
-                yield PlusButton("📎", id="plusbtn")
-                yield Static("❯", id="prompt")
-                yield ChatInput(id="input", placeholder="请输入问题，回车发送")
-            # 底部状态行(贴窗口最底):左「厂商」可点换厂商,右「model」可点换 flash/pro/思考,
-            # 末尾是上下文用量。恒常驻 —— 极简模式(-simplest)与窄屏都不隐藏(用户明确要求)。
+            # 输入区 = 一个整体圆角框(方案 A):第一行是常驻工作目录标题栏(可点弹菜单),
+            # 第二行才是 📎 / ❯ / 输入框。两行共用一个边框,不再像上下漂浮的两层控件。
+            with Vertical(id="inputrow"):
+                yield WorkdirBar(self._workdir_bar_text(), id="workdirbar")
+                with Horizontal(id="inputline"):
+                    yield PlusButton("📎", id="plusbtn")
+                    yield Static("❯", id="prompt")
+                    yield ChatInput(id="input", placeholder="请输入问题，回车发送")
+            # 底部状态行(贴窗口最底):左「厂商 · model · think · effort」一组(可点),
+            # 右侧留白后是上下文用量。恒常驻 —— 极简模式(-simplest)与窄屏都不隐藏。
             with Horizontal(id="footbar"):
                 yield FootVendorBar("", id="foot_vendor")
-                yield Static("", id="foot_spacer")
+                yield Static("·", id="foot_sep1", classes="footsep")
                 yield FootModelBar("", id="foot_model")
+                yield Static("·", id="foot_sep2", classes="footsep")
                 yield FootThinkBar("", id="foot_think")
+                yield Static("·", id="foot_sep3", classes="footsep")
                 yield FootEffortBar("", id="foot_effort")
                 yield Static("", id="foot_token")
 
@@ -3016,6 +3125,99 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
+        # 预览区类型标签(常见扩展名给个短名称,没有就退回大写后缀)
+        _PREVIEW_LANG = {
+            "py": "Python", "md": "Markdown", "markdown": "Markdown",
+            "json": "JSON", "yaml": "YAML", "yml": "YAML",
+            "js": "JavaScript", "ts": "TypeScript", "jsx": "JSX", "tsx": "TSX",
+            "html": "HTML", "css": "CSS", "scss": "SCSS",
+            "sh": "Shell", "bash": "Shell", "zsh": "Shell", "fish": "Shell",
+            "toml": "TOML", "ini": "INI", "cfg": "Config", "conf": "Config",
+            "txt": "Text", "rst": "reST", "sql": "SQL", "go": "Go", "rs": "Rust",
+            "java": "Java", "c": "C", "h": "C", "cpp": "C++", "rb": "Ruby",
+            "lua": "Lua", "xml": "XML", "svg": "SVG", "lock": "Lock",
+        }
+
+        def _preview_lang_label(self, path):
+            ext = os.path.splitext(str(path or ""))[1].lower().lstrip(".")
+            if not ext:
+                return "Text"
+            return self._PREVIEW_LANG.get(ext, ext.upper())
+
+        def _preview_display_path(self, path):
+            """预览文件相对工作根的路径;在工作根外则保留原路径。"""
+            raw = str(path or "")
+            root = getattr(self, "_workdir_full", "") or ""
+            if root:
+                try:
+                    rel = os.path.relpath(raw, root).replace(os.sep, "/")
+                    if rel != ".." and not rel.startswith("../"):
+                        return rel
+                except Exception:
+                    pass
+            return raw.replace(os.sep, "/")
+
+        def _set_preview_header(self, *, path, kind="text", line_count=None,
+                                status=None, diff_cur=None, diff_total=None, note=None):
+            """设置预览页签头:第 1 行文件名(+ git 状态标记),第 2 行目录/类型/行数/diff 语音。
+            头只在 #fphead 里,正文直接从代码开始(不再在第一行重复路径)。"""
+            self._preview_header_meta = {
+                "path": str(path or ""), "kind": kind, "line_count": line_count,
+                "status": status, "diff_cur": diff_cur, "diff_total": diff_total,
+                "note": note,
+            }
+            self._refresh_preview_header()
+
+        def _refresh_preview_header(self):
+            meta = getattr(self, "_preview_header_meta", None)
+            if not meta:
+                return
+            try:
+                from rich.text import Text as _T
+                path = meta.get("path") or ""
+                kind = meta.get("kind") or "text"
+                shown = self._preview_display_path(path)
+                base = os.path.basename(shown.rstrip("/")) or shown or "?"
+                dirn = os.path.dirname(shown)
+                h = _T()
+                # 文件名不写死颜色:继承 #fptitle 的亮度(#filepreview:focus-within 时更亮)
+                h.append(base, style="bold")
+                st = meta.get("status")
+                if kind == "text" and st:
+                    mark, color = _git_mark(st)
+                    if mark:
+                        h.append("  " + mark, style="bold " + (color or "#a8a8a8"))
+                h.append("\n")
+                parts = []   # (text, style)
+                if dirn and dirn != ".":
+                    parts.append((dirn, "#6a6a6a"))
+                if kind == "image":
+                    parts.append(("图片", "#8a8a8a"))
+                elif kind == "video":
+                    parts.append(("视频", "#8a8a8a"))
+                else:
+                    parts.append((self._preview_lang_label(path), "#8a8a8a"))
+                    if meta.get("line_count") is not None:
+                        parts.append(("%d 行" % int(meta["line_count"]), "#6a6a6a"))
+                dt = meta.get("diff_total")
+                if dt is not None:
+                    parts.append(("diff vs HEAD", "#8a8a8a"))
+                    if dt > 0:
+                        cur = meta.get("diff_cur")
+                        cur = 0 if cur is None or cur < 0 else cur
+                        parts.append(("改动 %d/%d" % (cur + 1, dt), "#bd93f9"))
+                        if dt > 1:
+                            parts.append(("ctrl+n/p 跳转", "#6a6a6a"))
+                if meta.get("note"):
+                    parts.append((str(meta["note"]), "#6a6a6a"))
+                for i, (txt, sty) in enumerate(parts):
+                    if i:
+                        h.append(" · ", style="#4a4a4a")
+                    h.append(txt, style=sty)
+                self.query_one("#fptitle", Static).update(h)
+            except Exception:
+                pass
+
         def _jump_change(self, step):
             """在 diff 的改动块之间跳转(按 widget 的 scroll_visible 精确定位,不受软换行影响)。"""
             try:
@@ -3025,8 +3227,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 n = len(wl)
                 self._diff_cur = (self._diff_cur + step) % n
                 wl[self._diff_cur].scroll_visible(animate=False, top=True, immediate=True)
-                self.query_one("#fptitle", Static).update(
-                    f"[文件预览]  改动 {self._diff_cur + 1}/{n} · ctrl+n / ctrl+p 跳转")
+                meta = dict(getattr(self, "_preview_header_meta", None) or {})
+                if meta:
+                    meta["diff_cur"] = self._diff_cur
+                    meta["diff_total"] = n
+                    self._preview_header_meta = meta
+                    self._refresh_preview_header()
             except Exception:
                 pass
 
@@ -3081,7 +3287,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     self._current_preview_sig = ("img", _s.st_mtime_ns, _s.st_size)
                 except Exception:
                     self._current_preview_sig = ("img",)
-                self.query_one("#fptitle", Static).update("[文件预览]  图片")
+                self._set_preview_header(path=path, kind="image")
                 img = AutoImage(im)
                 # 按原图与可用区算等比格数(不放大超原图 → 不糊),并水平居中。
                 _wc = _hc = None
@@ -3138,7 +3344,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     self._current_preview_sig = ("video", _s.st_mtime_ns, _s.st_size)
                 except Exception:
                     self._current_preview_sig = ("video",)
-                self.query_one("#fptitle", Static).update("[文件预览]  视频")
+                self._set_preview_header(path=path, kind="video")
                 if _ffmpeg_available():
                     # 先占位,抽帧放后台线程(否则 ffmpeg 同步阻塞会把整个 UI 卡住,最多 20 秒)。
                     _placeholder = Static(Text("（正在抽取首帧…）", style="#6a6a6a"))
@@ -3251,7 +3457,6 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
             try:
-                from rich.syntax import Syntax
                 MAX_LINES = 6000
                 rel = None
                 try:
@@ -3263,8 +3468,6 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
                 body = self.query_one("#fpbody", VerticalScroll)
                 body.remove_children()
-                header = Text()
-                header.append(rel if rel else str(path), style="bold")
 
                 # —— 图片/视频:专用渲染(不按文本读) ——
                 _kind = _file_kind(path)
@@ -3274,7 +3477,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     # 图片渲染失败(缺 textual-image / PIL 打不开):明确提示 + 打开目录,
                     # 绝不按文本读到二进制乱码。
                     self._current_preview_path = str(path)
-                    self.query_one("#fptitle", Static).update("[文件预览]  图片")
+                    self._set_preview_header(path=path, kind="image")
                     body.mount(PreviewAction("📂 打开所在目录", str(path), classes="pvact"))
                     body.mount(Static(Text("无法预览此图片(文件损坏或当前终端/组件不支持)。",
                                            style="#8a8a8a")))
@@ -3292,9 +3495,6 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     if ok and diff_text.strip():
                         self._current_preview_path = str(path)
                         self._current_preview_sig = (st, diff_text)   # 指纹:状态+diff 文本,变了才需重渲染
-                        mark, color = _git_mark(st)
-                        header.append(f"   [{mark or '改动'}] diff vs HEAD", style=color or "yellow")
-                        body.mount(Static(header))
                         _lex = os.path.splitext(str(path))[1].lstrip(".") or "text"
                         _blocks = _diff_to_text(diff_text, _lex)   # [(Text, is_change)]
                         # 每块一个 Static;改动块的 widget 单独收起来,供 ctrl+n/p 用 scroll_visible 精确定位
@@ -3311,11 +3511,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                             self._diff_cur = _prev_cur
                         else:
                             self._diff_cur = 0 if _change_widgets else -1
-                        if _change_widgets:
-                            self.query_one("#fptitle", Static).update(
-                                f"[文件预览]  改动 {self._diff_cur + 1}/{len(_change_widgets)} · ctrl+n / ctrl+p 跳转")
-                        else:
-                            self.query_one("#fptitle", Static).update("[文件预览]")
+                        self._set_preview_header(
+                            path=path, kind="text", status=st,
+                            diff_cur=self._diff_cur,
+                            diff_total=len(_change_widgets))
                         # 自动定位:preserve 跳回原改动块,否则首处。用 widget 定位,精确。
                         # 有改动块 → 定位到块(不再归零,归零会与定位打架);无改动块 → 归零到顶。
                         if _change_widgets:
@@ -3339,7 +3538,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                         self._sync_panes()
                         return
                     # diff 拿不到(如未跟踪文件无 HEAD 版本)→ 落到静态内容,但标注状态
-                    header.append(f"   [{_git_mark(st)[0] or '改动'}] (无 diff,显示当前内容)", style="yellow")
+                    _fallback_note = "无 diff · 显示当前内容"
+                else:
+                    _fallback_note = None
 
                 # —— 无改动 / 回退:显示静态内容 ——
                 self._current_preview_path = str(path)
@@ -3353,8 +3554,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     with open(path, "r", encoding="utf-8", errors="replace") as f:
                         lines = list(_islice(f, MAX_LINES + 1))
                 except Exception as e:
-                    header.append(f"  无法读取:{e}", style="red")
-                    body.mount(Static(header))
+                    self._set_preview_header(path=path, kind="text", status=st,
+                                             note="无法读取: %s" % e)
+                    body.mount(Static(Text("无法读取该文件: %s" % e, style="#e06c75")))
                     self._has_filepreview = True
                     self._sync_panes()
                     return
@@ -3362,11 +3564,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 lines = lines[:MAX_LINES]
                 code = "".join(lines)
                 lexer = os.path.splitext(str(path))[1].lstrip(".") or "text"
+                _note = _fallback_note
                 if truncated:
-                    header.append(f"  (已截断,仅显示前 {MAX_LINES} 行)", style="yellow")
-                body.mount(Static(header))
-                # 用可选中复制的 _CodeStatic(Syntax 渲成 Text,带 offset)。原 Static(Syntax)
-                # 是 RichVisual 选不中(用户实报:无改动文件不能选中复制)。
+                    _note = ("仅显示前 %d 行" % MAX_LINES) if not _note \
+                        else (_note + " · 仅显示前 %d 行" % MAX_LINES)
+                self._set_preview_header(path=path, kind="text", line_count=len(lines),
+                                         status=st, note=_note)
+                # 用可选中复制的 _CodeStatic(按统一低饱和色板渲成 Text,带 offset)。
                 body.mount(_CodeStatic(code, lexer, width=(body.content_size.width or body.size.width or 0) or None))
                 self._reset_preview_scroll(body)
                 self._has_filepreview = True
@@ -4100,6 +4304,37 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
+        def _sync_active_pane(self):
+            """给当前聚焦的 pane 打 .active 类(目录/预览/内容),用于标题提亮 +
+            滚动条变紫的「活动 pane」视觉提示。Textual 的 :focus-within 对祖先样式
+            不一定即时重算,故由焦点事件显式同步(状态栏/输入框仍走 :focus-within)。"""
+            try:
+                cur = getattr(self, "focused", None)
+                ids = set()
+                while cur is not None:
+                    wid = getattr(cur, "id", None)
+                    if wid:
+                        ids.add(wid)
+                    cur = getattr(cur, "parent", None)
+                for pane_id, active_ids in (
+                    ("#dirbar", ("dirtree", "dirtitle")),
+                    ("#filepreview", ("fpbody", "fpsearch_input", "fptitle", "fpclose")),
+                    ("#contentbox", ("content", "welcome")),
+                ):
+                    try:
+                        self.query_one(pane_id).set_class(
+                            any(i in ids for i in active_ids), "active")
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        def on_descendant_focus(self, event):
+            self._sync_active_pane()
+
+        def on_descendant_blur(self, event):
+            self._sync_active_pane()
+
         def on_mount(self):
             if banner:
                 self._mount(Text.from_ansi(banner))
@@ -4543,9 +4778,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 _effort_short = "eff:%s ▾" % effort
                 _tok_full = "token: %d/%d (%d%%)" % (used, lim, pct)
                 _tok_short = "%dk/%dk (%d%%)" % (used // 1000, lim // 1000, pct)
-                # 固定占位:footbar 左右 padding 2 + #foot_spacer 最小 1 +
-                # #foot_think padding 2 + #foot_effort padding 2 + #foot_token 左 padding 1
-                _fixed = 8
+                # 固定占位:footbar 左 padding 1 + 3 个 .footsep 各宽 3(=9);
+                # token 由 dock:right 贴右,无需 spacer(少占 1 列,60 列也放得下 ▾)
+                _fixed = 10
                 _vendor_txt, _model_txt = _vendor_full, _model_full
                 _effort_txt, _tok_txt = _effort_full, _tok_full
 
@@ -4695,7 +4930,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._busy = True
             self._run_meta("reasoning_effort", act)
 
-        # ---- 输入框上方的工作目录栏:渲染 / 刷新 / 点击菜单 ----
+        # ---- 输入区顶部工作目录栏:渲染 / 刷新 / 点击菜单 ----
+        def _dir_title_text(self):
+            """目录栏页签头(两行):第 1 行 `▾ 目录`,第 2 行当前根目录名(弱灰)。
+            目录头与预览页签头统一为 2 行高、左对齐、同档灰;聚焦时由 CSS 提亮为紫色。"""
+            root = getattr(self, "_workdir_full", "") or os.path.realpath(
+                os.environ.get("WORK_ROOT") or os.getcwd())
+            name = os.path.basename(root.rstrip(os.sep)) or root
+            t = Text("▾ 目录")
+            t.append("\n")
+            t.append(name, style="#5a5a5a")
+            return t
+
         def _workdir_bar_text(self):
             """工作目录栏文本:`📁 <路径>  ·  git:<分支>  ▾`;折叠态用 `~` 缩家目录。
             整栏统一灰色(分支不再用红色抢注意力),hover 变紫提示可点;
@@ -4728,6 +4974,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 bar = self.query_one("#workdirbar", Static)
                 bar.update(self._workdir_bar_text())
                 bar.set_class(self._workdir_expanded, "full")
+                # 目录栏页签头的第二行(根目录名)跟随工作目录
+                try:
+                    self.query_one("#dirtitle", Static).update(self._dir_title_text())
+                except Exception:
+                    pass
                 # 目录树跟随工作目录:重指根路径(Textual 的 watch_path 会自动重填)。
                 try:
                     tree = self.query_one("#dirtree")

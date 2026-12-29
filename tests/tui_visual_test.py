@@ -510,13 +510,20 @@ async def run_workdir_checks():
             ck("home 下的路径折叠成 ~ 开头", _txt.replace("\xa0", " ").find("~") != -1
                and "/Users/" not in _txt and _wd.split(os.sep)[-1] in _txt, repr(_txt))
 
-            # 布局:贴输入框上方、在内容区之下、整宽、高度 ≥1
-            ck("工作目录栏整宽", bar.region.x == 0 and bar.region.width == W, repr(bar.region))
-            ck("工作目录栏在输入框上方(栏底 ≤ 输入行顶)", bar.region.bottom <= inp.region.y,
+            # 布局(方案 A):工作目录栏是输入框圆角框内的第一行(标题栏),
+            # 下面是 📎/❯/输入框行;两行共用一个边框。
+            line = inp.query_one("#inputline")
+            ck("工作目录栏在输入框圆角框内(左右对齐内容区)",
+               bar.region.x == inp.region.x + 3
+               and bar.region.right == inp.region.right - 3
+               and bar.region.width == inp.region.width - 6,
                "bar=%r input=%r" % (bar.region, inp.region))
+            ck("工作目录栏是输入框内第一行、在输入行上方",
+               bar.region.y == inp.region.y + 1 and bar.region.bottom <= line.region.y,
+               "bar=%r line=%r inp=%r" % (bar.region, line.region, inp.region))
             ck("工作目录栏在内容区之下(栏顶 ≥ 内容区底)", bar.region.y >= cont.region.bottom,
                "bar.y=%d content.bottom=%d" % (bar.region.y, cont.region.bottom))
-            ck("工作目录栏高度 ≥ 1(常驻可见)", bar.region.height >= 1, repr(bar.region))
+            ck("工作目录栏高度 == 1(常驻可见)", bar.region.height == 1, repr(bar.region))
 
             # auto 关:状态区仍折叠为 0(本栏不占用状态区)
             app._last_marker = "__force__"
@@ -918,23 +925,24 @@ async def run_footer_fit_checks():
             return getattr(r, "plain", str(r))
 
         def _layout_ok(app, width, label):
-            ids = ["foot_vendor", "foot_spacer", "foot_model", "foot_think",
+            ids = ["foot_vendor", "foot_model", "foot_think",
                    "foot_effort", "foot_token"]
             items = []
             for i in ids:
                 w = app.query_one("#" + i)
                 r = w.region
-                t = _txt(app, i) if i != "foot_spacer" else ""
+                t = _txt(app, i)
                 items.append((i, r, t))
             items.sort(key=lambda x: x[1].x)
             ok_in = all(r.x >= 0 and r.right <= width and r.y == items[0][1].y for _, r, _ in items)
             ok_overlap = all(items[k][1].right <= items[k + 1][1].x for k in range(len(items) - 1))
             ok_clip = True
             for i, r, t in items:
-                if i == "foot_spacer":
-                    continue
-                # 文本本身宽度 + 控件内边距(padding)不得超出布局区
+                # 文本本身宽度 + 控件内边距(padding)不得超出布局区;分隔符由独立
+                # .footsep(宽 3)承担,think/effort/token 自身已不再带左右 padding。
                 need = _dw(t) + (2 if i in ("foot_think", "foot_effort") else (1 if i == "foot_token" else 0))
+                if i in ("foot_think", "foot_effort", "foot_token"):
+                    need = _dw(t)
                 if need > r.width:
                     ok_clip = False
             ck("%s:各段同一行且在屏内/互不重叠/文本不裁切" % label,
@@ -1024,6 +1032,122 @@ async def run_footer_fit_checks():
                 os.environ[k] = v
 
 
+async def run_visual_hierarchy_checks():
+    """编辑器式工作台视觉层级:面板页签头 / 预览关闭✕ / 低饱和高亮 / 活动 pane /
+    输入区整体框(方案 A)/ 底部 · 分隔 / 宽屏正文限宽。"""
+    import shutil as _sh
+    import tempfile as _tf
+    from pathlib import Path as _Path
+    from rich.text import Text as _Text
+    from rich.style import Style as _RStyle
+    _fix_env()
+    print("=== 19. 视觉层级:页签头 / 关闭✕ / 低饱和高亮 / 活动 pane / 输入框标题 / 底栏分隔 / 正文限宽 ===")
+    tmp = _tf.mkdtemp(prefix="wchat_hier_")
+    py = _Path(tmp) / "demo_visual.py"
+    py.write_text('def hello():\n    return "world"\n# note\n', encoding="utf-8")
+    try:
+        app = tui.make_app(lambda *a: None, banner="")
+        async with app.run_test(size=(160, 32)) as pilot:
+            await pilot.pause()
+            box = app.query_one("#inputrow")
+            wb = app.query_one("#workdirbar")
+            line = app.query_one("#inputline")
+            ck("输入区方案A:工作目录栏在输入框圆角框内(与输入行同一框)",
+               wb.parent is box and line.parent is box
+               and wb.region.bottom <= line.region.y,
+               "wb=%r line=%r box=%r" % (wb.region, line.region, box.region))
+
+            await pilot.click("#dirrail")
+            await pilot.pause()
+            tree = app.query_one("#dirtree")
+            title = app.query_one("#dirtitle")
+            _tt = getattr(title.content, "plain", str(title.content))
+            ck("目录页签头 2 行且含当前根目录名",
+               title.region.height == 2 and "目录" in _tt and os.path.basename(REPO) in _tt,
+               repr((title.region, _tt)))
+            tree.focus()
+            await pilot.pause()
+            ck("目录聚焦 → 活动 pane(页签变紫 #bd93f9)",
+               app.query_one("#dirbar").has_class("active")
+               and "189" in str(title.styles.color),
+               repr((app.query_one("#dirbar").classes, title.styles.color)))
+            cur = tree.cursor_node
+            if cur is not None:
+                lab = tree.render_label(cur, _RStyle(), _RStyle())
+                _ls = " ".join(str(sp.style) for sp in lab.spans)
+                ck("目录选中行:紫色 ▍侧标 + 紫字,不整行反白",
+                   lab.plain.startswith("▍ ") and "bd93f9" in _ls.lower()
+                   and "reverse" not in _ls.lower(),
+                   repr((lab.plain, _ls[:100])))
+            ck("目录选中态 CSS 关闭 Component 默认背景块",
+               "DirTree > .tree--cursor { background: transparent" in app.CSS)
+
+            app.on_directory_tree_file_selected(type("E", (), {"path": py})())
+            await pilot.pause()
+            await pilot.pause()
+            head = app.query_one("#fphead")
+            ft = app.query_one("#fptitle")
+            fc = app.query_one("#fpclose")
+            htxt = getattr(ft.content, "plain", str(ft.content))
+            ck("预览页签头 2 行:文件名 + 类型/行数",
+               head.region.height == 2 and "demo_visual.py" in htxt
+               and "Python" in htxt and "3 行" in htxt, repr(htxt))
+            ck("预览页签头去掉 [文件预览] 方括号", "[文件预览]" not in htxt, repr(htxt))
+            ck("预览关闭 ✕ 放大为粗体 5×2 热区",
+               str(fc.content) == "✕" and fc.region.width >= 5 and fc.region.height >= 2,
+               repr((str(fc.content), fc.region)))
+            cs = [w for w in app.query_one("#fpbody").children
+                  if type(w).__name__ == "_CodeStatic"]
+            ck("预览正文直接从代码开始(路径已移入 header,不重复)",
+               bool(cs) and getattr(cs[0].render(), "plain", "").startswith("    1 "),
+               repr(getattr(cs[0].render(), "plain", "")[:40] if cs else ""))
+            r = cs[0].render() if cs else None
+            styles = [str(sp.style) for sp in (getattr(r, "spans", []) or [])]
+            ck("预览低饱和高亮:行号暗灰 #4a4a4a + 关键字紫 + 字符串绿",
+               any("74,74,74" in x for x in styles)
+               and any("189,147,249" in x for x in styles)
+               and any("152,195,121" in x for x in styles), repr(styles[:10]))
+            app.query_one("#fpbody").focus()
+            await pilot.pause()
+            ck("预览聚焦 → 活动 pane(页签提亮 + 滚动条紫)",
+               app.query_one("#filepreview").has_class("active")
+               and "230" in str(ft.styles.color)
+               and "189" in str(app.query_one("#fpbody").styles.scrollbar_color),
+               repr((app.query_one("#filepreview").classes, ft.styles.color,
+                     app.query_one("#fpbody").styles.scrollbar_color)))
+            await pilot.click("#fpclose")
+            await pilot.pause()
+            ck("点预览 ✕ 关闭预览",
+               str(app.query_one("#filepreview").styles.display) == "none",
+               repr(app.query_one("#filepreview").styles.display))
+
+            app._mount(_Text("x" * 300))
+            await pilot.pause()
+            kid = app.query_one("#content").children[-1]
+            ck("宽屏正文块阅读宽度上限 120 列", kid.region.width <= 120, repr(kid.region))
+            app.query_one("#content").focus()
+            await pilot.pause()
+            ck("内容区聚焦 → 活动 pane(滚动条紫)",
+               app.query_one("#contentbox").has_class("active")
+               and "189" in str(app.query_one("#content").styles.scrollbar_color),
+               repr((app.query_one("#contentbox").classes,
+                     app.query_one("#content").styles.scrollbar_color)))
+
+            seps = list(app.query(".footsep"))
+            ck("底部状态行用 3 个弱灰 · 分隔", len(seps) == 3
+               and all(str(s.content) == "·" for s in seps), repr(len(seps)))
+            ids = ["foot_vendor", "foot_sep1", "foot_model", "foot_sep2",
+                   "foot_think", "foot_sep3", "foot_effort", "foot_token"]
+            xs = [app.query_one("#" + i).region.x for i in ids]
+            ck("底部顺序:厂商 · model · think · effort …… token",
+               xs == sorted(xs) and len(set(xs)) == len(xs), repr(xs))
+    finally:
+        try:
+            _sh.rmtree(tmp, ignore_errors=True)
+        except Exception:
+            pass
+
+
 def main():
     try:
         asyncio.run(run_checks())
@@ -1079,6 +1203,12 @@ def main():
         import traceback
         traceback.print_exc()
         ck("底部状态行自适应检查跑通(无异常)", False, repr(e))
+    try:
+        asyncio.run(run_visual_hierarchy_checks())
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        ck("视觉层级检查跑通(无异常)", False, repr(e))
     print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
     return 0 if F == 0 else 1
 

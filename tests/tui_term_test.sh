@@ -5,8 +5,8 @@
 #   - `tui_visual_test.py` 用 Textual run_test() 跑布局引擎,断言各 widget 的 region —— 它只改
 #     **app 尺寸**、验布局不变量,不验"转义序列在真终端模拟器里渲染成什么"(残影/多框是这一层的事)。
 #   - 本闸门在**真 tmux 终端模拟器**里跑整个 TUI,多尺寸 resize 后 `capture-pane` 抓真实渲染帧,
-#     断言:每次恰好 **1 个**输入框、宽=新宽、**紧贴底部状态行上方**(顶角在倒数第 4 行,底行是
-#     `#footbar` 状态行)。tmux 是货真价实的终端
+#     断言:每次恰好 **1 个**输入框、宽=新宽、**紧贴底部状态行上方**(输入区是 4 行整体框:
+#     上边框 / 工作目录标题行 / 输入行 / 下边框,底行是 `#footbar` 状态行,故顶角在 r-4 行)。tmux 是货真价实的终端
 #     模拟器(有 alt-screen/重绘),故能抓住"resize 出残影/多框"——手搓 VT 屏抓不住(见 README)。
 #
 # 仍需用户在 Terminal.app / iTerm2 / Ghostty 上肉眼验;
@@ -53,10 +53,10 @@ for sz in "100 30" "62 22" "120 34" "40 15" "80 24" "73 31"; do
     topline=$(printf '%s\n' "$cap" | grep '╭' | head -1)
     w=${#topline}
     top_idx=$(printf '%s\n' "$cap" | grep -n '╭' | head -1 | cut -d: -f1)
-    want_top=$(( r - 3 ))      # 底行是状态行(1 行),输入框顶角在倒数第 4 行
+    want_top=$(( r - 4 ))      # 底行是状态行;输入框 4 行(含工作目录标题行),顶角=r-4
     ck "resize ${c}x${r}:恰好 1 个输入框(╭ 数)" "$nc" "1"
     ck "resize ${c}x${r}:输入框宽=新宽" "$w" "$c"
-    ck "resize ${c}x${r}:输入框贴状态行上方(顶角行=${r}-3)" "$top_idx" "$want_top"
+    ck "resize ${c}x${r}:输入框贴状态行上方(顶角行=${r}-4)" "$top_idx" "$want_top"
 done
 
 echo "RESULT total=$((P + F)) pass=$P fail=$F"

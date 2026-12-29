@@ -2251,7 +2251,9 @@ async def _git_review_check():
             from rich.console import Console as _C
             from rich.text import Text as _Tx
             kids = list(app.query_one("#fpbody").children)
-            ck("26 改动文件预览出 2 块(标题+diff)", len(kids) >= 2, repr(len(kids)))
+            ck("26 改动文件预览正文分多块(diff 块)", len(kids) >= 2, repr(len(kids)))
+            _title_r = app.query_one("#fptitle", Static).content
+            _title_txt = getattr(_title_r, "plain", str(_title_r))
             # 找 diff 那一块的纯文本(Content 有 .plain)与样式 spans
             diff_plain = ""
             diff_spans = []
@@ -2278,7 +2280,10 @@ async def _git_review_check():
             _has_green_bg = any("rgb(16,51,26)" in str(getattr(sp, "style", "")) for sp in diff_spans)
             ck("26 新增行带绿色背景(语法高亮+背景兼得)", _has_green_bg,
                repr([str(getattr(sp, "style", ""))[:40] for sp in diff_spans[:6]]))
-            ck("26 标题标注 [M] diff vs HEAD", "[M] diff vs HEAD" in diff_plain, repr(diff_plain[:80]))
+            ck("26 页签头标注 M 与 diff vs HEAD(路径移入 header,正文不再重复)",
+               "a.py" in _title_txt and "M" in _title_txt and "diff vs HEAD" in _title_txt
+               and "a.py" not in diff_plain[:80],
+               repr(_title_txt))
             # 全文视图:未改动的上下文行也应出现(不只是 ±3 行片段)。
             # 用 "line1\n" 精确匹配首行,避免 "line10".."line19" 的子串误命中。
             ck("26 全文视图含未改动的上下文行(line1)", "line1\n" in (diff_plain + "\n"),
