@@ -463,13 +463,15 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             return "#61afef"
         return ""
 
-    def _syntax_to_text(code, lexer, width):
+    def _syntax_to_text(code, lexer, width, wrap=False):
         """把代码按低饱和色板渲染成 rich Text(带行号槽,可选中/复制)。
 
         为什么不用 Static(Syntax):Syntax 渲出的是 RichVisual,不带 offset 元数据 → 选不中、
         复制不了。这里直接用 pygments 流式 token 逐行拼 Text(→Content),既保留多行字符串/
-        注释状态,又能完全控制行号颜色、正文亮度和折行策略(1 逻辑行=1 物理行)。
-        `width` 参数保留兼容旧调用;实际由控件 text-wrap:nowrap + clip 处理超宽行。"""
+        注释状态,又能完全控制行号颜色、正文亮度与折行策略。
+        wrap=True(用于 Markdown/txt 等说明文本):按显示宽度在渲染层折行,续行用 5 格
+        空白行号槽对齐;wrap=False(代码/diff):保持 1 逻辑行=1 物理行,由 #fpbody
+        横向滚动查看超宽行,不再硬截断。"""
         from rich.text import Text as _RText
         src = code or ""
         if not src:
@@ -511,11 +513,71 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     line_parts.pop()
         except Exception:
             line_parts = [[(ln, "")] for ln in src.split("\n")]
+        def _wrap_frags(frags, limit):
+            """把一行 fragments [(text, style)] 按显示列宽折成多行(尽量在空格处断行)。"""
+            try:
+                from wchat_py.render import display_width as _dw
+            except Exception:
+                _dw = lambda t: len(str(t or ""))
+            chars = []
+            for text_part, st in frags:
+                for ch in text_part:
+                    chars.append((ch, st))
+            if not chars:
+                return [[]]
+            out_lines = []
+            start, n = 0, len(chars)
+            while start < n:
+                i, w, last_space = start, 0, -1
+                while i < n:
+                    ch, _st = chars[i]
+                    cw = _dw(ch)
+                    if w + cw > limit and i > start:
+                        break
+                    if ch == " ":
+                        last_space = i
+                    w += cw
+                    i += 1
+                if i < n and last_space > start:
+                    end = last_space
+                    nxt = last_space + 1
+                    while nxt < n and chars[nxt][0] == " ":
+                        nxt += 1
+                else:
+                    end, nxt = i, i
+                seg = chars[start:end]
+                line = []
+                for ch, st in seg:
+                    if line and line[-1][1] == st:
+                        line[-1] = (line[-1][0] + ch, st)
+                    else:
+                        line.append((ch, st))
+                out_lines.append(line)
+                if nxt <= start:
+                    nxt = start + 1
+                start = nxt
+            return out_lines or [[]]
+
+        render_lines = []
+        if wrap and width:
+            limit = max(12, int(width) - 5)
+            for i, parts in enumerate(line_parts):
+                frags = [(t, st or _CODE_TEXT_COLOR) for t, st in parts]
+                if not frags:
+                    render_lines.append(([], i + 1))
+                    continue
+                for vi, vparts in enumerate(_wrap_frags(frags, limit)):
+                    render_lines.append((vparts, (i + 1) if vi == 0 else None))
+        else:
+            render_lines = [(parts, i + 1) for i, parts in enumerate(line_parts)]
         out = _RText()
-        for i, parts in enumerate(line_parts):
-            if i:
+        for idx, (parts, num) in enumerate(render_lines):
+            if idx:
                 out.append("\n")
-            out.append("%4d " % (i + 1), style=_CODE_GUTTER_COLOR)
+            if num is None:
+                out.append("     ", style=_CODE_GUTTER_COLOR)
+            else:
+                out.append("%4d " % num, style=_CODE_GUTTER_COLOR)
             for text_part, st in parts:
                 if st:
                     out.append(text_part, style=st)
@@ -529,9 +591,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         - 传 text(现成 Text,如 diff 已拼好的块):直接显示。
         get_selection 剥掉每行左侧的**行号列**(用户实报:复制时把行号也带上了)。"""
 
-        def __init__(self, code=None, lexer="text", *, text=None, width=None, **kw):
+        def __init__(self, code=None, lexer="text", *, text=None, width=None, wrap=False, **kw):
             self._code = code
             self._lexer = lexer or "text"
+            self._wrap = bool(wrap)
             self._pre_text = text is not None
             self._rendered_w = -1
             self._base_text = None   # 未高亮的原始 Text(搜索高亮基于它重建,避免高亮累积)
@@ -542,6 +605,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             try:
                 self.styles.text_wrap = "nowrap"
                 self.styles.text_overflow = "clip"
+                self.styles.height = "auto"
+                # wrap=True(说明文本):按容器宽度手动折行,控件占满宽;
+                # wrap=False(代码/diff):自动宽度 + 容器横向滚动,避免长行被硬截断
+                self.styles.width = "100%" if self._wrap else "auto"
             except Exception:
                 pass
             try:
@@ -554,7 +621,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     # 兜底100渲、再按真实宽度重渲"造成的布局二次变化(它会抖动滚动/清理时序,
                     # 实测让"换文件滚动归零""快速切图片"等用例 flaky)。
                     _w = int(width) if width else 100
-                    self._base_text = _syntax_to_text(self._code or "", self._lexer, _w)
+                    self._base_text = _syntax_to_text(self._code or "", self._lexer, _w,
+                                                      wrap=self._wrap)
                     self.update(self._base_text)
                     self._rendered_w = _w if width else -1
             except Exception:
@@ -568,7 +636,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 if w <= 0 or w == self._rendered_w:
                     return
                 self._rendered_w = w
-                self._base_text = _syntax_to_text(self._code or "", self._lexer, w)
+                self._base_text = _syntax_to_text(self._code or "", self._lexer, w,
+                                                  wrap=self._wrap)
                 self.update(self._base_text)
             except Exception:
                 pass
@@ -1227,6 +1296,44 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
 
+    def _dialog_title(title):
+        """统一弹窗标题:紫色 ▍ 标记 + 亮色粗体标题(颜色由 .title CSS 给)。"""
+        t = Text()
+        t.append("▍ ", style="bold #bd93f9")
+        t.append(str(title or ""), style="bold")
+        return t
+
+    def _dialog_divider():
+        """弹窗内部分隔线:一条弱灰横线(由 CSS 裁到内容宽度)。"""
+        return Static(Text("─" * 120), classes="dlgdivider")
+
+    class ModalAction(Static):
+        """弹窗里的全宽动作行(替代并排小方框按钮):左侧 ▸ 动作,右侧快捷键,
+        鼠标悬停整行变紫;点击直接 dismiss(action)。"""
+        def __init__(self, label, action, key="", width=54, **kw):
+            self._action = action
+            try:
+                from wchat_py.render import display_width as _dw
+            except Exception:
+                _dw = lambda t: len(str(t or ""))
+            left = "▸  " + str(label)
+            key = str(key or "")
+            pad = max(2, int(width) - _dw(left) - _dw(key))
+            super().__init__(Text(left + " " * pad + key), **kw)
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                self.screen.dismiss(self._action)
+            except Exception:
+                try:
+                    self.screen.action_cancel()
+                except Exception:
+                    pass
+
     class ConfirmModal(ModalScreen):
         """小弹窗(类 window/mac 的小确认框):标题 + 问题 + 是/否。"""
         BINDINGS = [("y", "yes", "是"), ("n", "no", "否"),
@@ -1244,8 +1351,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             # ③底部一行:左侧提问「是否执行?」、右侧「是 (y/Enter)」「否 (n/Esc)」两个按钮。
             with Container(classes="dialog"):
                 with Horizontal(classes="dlghead"):
-                    yield Label(Text(self._title, style="bold"), classes="title")
+                    yield Label(_dialog_title(self._title), classes="title")
                     yield CloseX("✕", classes="closex")
+                yield _dialog_divider()
                 if self._mark:
                     yield Label(Text("命中: " + self._mark), classes="mark")
                 with Horizontal(classes="row"):
@@ -1282,9 +1390,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def compose(self):
             with Container(classes="dialog"):
                 with Horizontal(classes="dlghead"):
-                    yield Label(Text(self._question[:120]))
+                    yield Label(_dialog_title(self._question[:120]), classes="title")
                     yield CloseX("✕", classes="closex")
-                yield Input(id="imput", placeholder="回车确认 · Esc 取消")
+                yield _dialog_divider()
+                yield Input(id="imput", placeholder="输入内容…")
+                yield Label(Text("Enter 确认 · Esc 取消"), classes="dlgfoot")
 
         def on_mount(self):
             try:
@@ -1324,8 +1434,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             await super()._on_key(event)
 
     class _HistList(Static):
-        """历史候选列表(可点击每行尾的 × 删除)。点击由独立控件接住,不依赖 App.on_click。"""
-
+        """历史候选列表(可点击每行尾的 × 删除;hover 行高亮、× 才变红)。"""
         def __init__(self, owner=None, *args, **kwargs):
             super().__init__("", *args, **kwargs)
             self._owner = owner
@@ -1342,9 +1451,45 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
+        def on_mouse_move(self, event):
+            try:
+                y = int(getattr(event, "y", -1))
+            except Exception:
+                return
+            try:
+                if self._owner is not None:
+                    self._owner._set_hover_row(y)
+            except Exception:
+                pass
+
+        def on_leave(self, event):
+            try:
+                if self._owner is not None:
+                    self._owner._set_hover_row(-1)
+            except Exception:
+                pass
+
+    class _HistPageBar(Static):
+        """历史分页条:可点击 ‹ 上一页 / 下一页 ›,右侧 l / n 快捷键提示。"""
+        def __init__(self, owner=None, *args, **kwargs):
+            super().__init__("", *args, **kwargs)
+            self._owner = owner
+
+        def on_click(self, event):
+            try:
+                x = int(getattr(event, "x", -1))
+                y = int(getattr(event, "y", -1))
+            except Exception:
+                return
+            try:
+                if self._owner is not None and self._owner._page_click(x, y):
+                    event.stop()
+            except Exception:
+                pass
+
     class HistoryPickModal(ModalScreen):
         """从编号列表里选一条(如加载历史):候选(每页 10 条)列在输入框上方,l/n 翻页,
-        右侧对齐的红色 × 可把该历史移到 .trash,底下仍可输入编号回车加载。
+        右侧对齐的暗灰 × 可把该历史移到 .trash(hover 行才变红),底下仍可输入编号回车加载。
         dismiss 输入的字符串(与 read_line 一致)。"""
         BINDINGS = [("escape", "cancel", "取消")]
         PER = 10
@@ -1356,6 +1501,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._page = 0
             self._row_meta = []      # [(全局下标, × 的起始列), ...]
             self._notice = ""
+            self._hover_row = -1
+            self._prev_span = None
+            self._next_span = None
 
         @property
         def _pages(self):
@@ -1365,11 +1513,15 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def compose(self):
             with Container(classes="dialog history"):
                 with Horizontal(classes="dlghead"):
-                    yield Label(Text(self._question[:120]))
+                    yield Label(_dialog_title("加载历史"), classes="title")
                     yield CloseX("✕", classes="closex")
+                yield _dialog_divider()
+                yield Label(Text((self._question or "选择一条历史记录，或输入编号回车加载")[:120]),
+                            classes="dlgdesc")
                 yield _HistList(self, id="hist_list")
-                yield Label(Text("", style="dim"), id="hist_page")
-                yield _PageInput(self, id="imput", placeholder="输入编号 · 回车确认 · Esc 取消")
+                yield _HistPageBar(self, id="hist_page")
+                yield _PageInput(self, id="imput", placeholder="输入编号…")
+                yield Label(Text("Enter 加载 · Esc 取消"), classes="dlgfoot")
 
         def on_mount(self):
             self._render_page()
@@ -1386,10 +1538,36 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def page_by(self, delta):
             if delta < 0 and self._page > 0:
                 self._page -= 1
+                self._hover_row = -1
                 self._render_page()
             elif delta > 0 and self._page < self._pages - 1:
                 self._page += 1
+                self._hover_row = -1
                 self._render_page()
+
+        def _set_hover_row(self, y):
+            try:
+                n = len(self._row_meta)
+            except Exception:
+                n = 0
+            yy = y if (0 <= y < n) else -1
+            if yy == self._hover_row:
+                return
+            self._hover_row = yy
+            self._render_page()
+
+        def _page_click(self, x, y=0):
+            if y != 0:
+                return False
+            if self._prev_span and self._prev_span[0] <= x <= self._prev_span[1] + 1:
+                if self._page > 0:
+                    self.page_by(-1)
+                    return True
+            if self._next_span and self._next_span[0] - 1 <= x <= self._next_span[1]:
+                if self._page < self._pages - 1:
+                    self.page_by(1)
+                    return True
+            return False
 
         def _list_width(self):
             """列表绘制宽度:已布局时取真实宽度;首帧布局前按弹窗 CSS 推导。"""
@@ -1399,8 +1577,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     return w
             except Exception:
                 pass
-            # HistoryPickModal .dialog width:74 - border(2) - padding左右(4) = 68
-            return 68
+            # HistoryPickModal .dialog width:78 - border(2) - padding左右(4) = 72
+            return 72
 
         def _render_page(self):
             try:
@@ -1420,22 +1598,46 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 max_prefix = max(1, W - 2)
                 if _dw(prefix) > max_prefix:
                     prefix = _ell(prefix, max_prefix)
+                hover = (self._hover_row == len(meta))
                 if meta:
                     out.append("\n")
-                out.append(prefix)
+                _sp = prefix.find(". ")
+                if _sp >= 0:
+                    out.append(prefix[:_sp + 2], style=("#9a9a9a" if hover else "#707070"))
+                    _rest = prefix[_sp + 2:]
+                    if _rest:
+                        out.append(_rest, style=("#61afef" if hover else "#c8c8c8"))
+                else:
+                    out.append(prefix, style=("#61afef" if hover else "#c8c8c8"))
                 pad = max(0, W - 1 - _dw(prefix))
                 if pad:
                     out.append(" " * pad)
                 xclose = max(0, W - 1)
-                out.append("×", style="red")
+                out.append("×", style=("#e06c75" if hover else "#555555"))
                 meta.append((i, xclose))
             self._row_meta = meta
             try:
-                self.query_one("#hist_list", Static).update(out if meta else Text("(无历史)"))
-                hint = "第 %d/%d 页 · l=上一页 n=下一页" % (self._page + 1, self._pages)
+                self.query_one("#hist_list", Static).update(out if meta else Text("（无历史）"))
+                # 分页条:‹ 上一页  1/8  下一页 ›        l / n
+                page_no = "%d/%d" % (self._page + 1, self._pages)
+                left, mid, right, hint = "‹ 上一页", " %s " % page_no, "下一页 ›", "l / n"
+                lw, mw, rw, hw = _dw(left), _dw(mid), _dw(right), _dw(hint)
+                gap = max(1, W - lw - mw - rw - hw)
+                bar = Text()
+                can_prev = self._page > 0
+                can_next = self._page < self._pages - 1
+                bar.append(left, style="#c8c8c8" if can_prev else "#555555")
+                bar.append(mid, style="#a8a8a8")
+                bar.append(right, style="#c8c8c8" if can_next else "#555555")
+                bar.append(" " * gap)
+                bar.append(hint, style="#6a6a6a")
+                self._prev_span = (0, lw) if can_prev else None
+                self._next_span = (lw + mw, lw + mw + rw) if can_next else None
                 if self._notice:
-                    hint += "\n" + self._notice
-                self.query_one("#hist_page", Label).update(Text(hint, style="dim"))
+                    bar.append("\n")
+                    bar.append(self._notice,
+                               style=("#e5c07b" if str(self._notice).startswith("⚠") else "#808080"))
+                self.query_one("#hist_page", Static).update(bar)
             except Exception:
                 pass
 
@@ -1466,6 +1668,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 maxp = (len(self._choices) - 1) // self.PER
                 if self._page > maxp:
                     self._page = maxp
+            self._hover_row = -1
             self._notice = "已移到 .trash: %s" % name
             try:
                 self.query_one("#imput", Input).value = ""
@@ -1481,7 +1684,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self.dismiss(None)          # None = 取消(区别于回车提交的空串 → 默认第 1 条)
 
     class WorkdirMenuModal(ModalScreen):
-        """点击输入框上方的工作目录栏弹出的小菜单:在文件管理器打开 / 更换工作目录。
+        """输入框上边框工作目录标题的弹出菜单:在文件管理器打开 / 更换工作目录。
         dismiss(action):"filemgr" / "change" / None(Esc 关闭)。"""
         BINDINGS = [("escape", "cancel", "关闭"),
                     ("o", "filemgr", "文件管理器打开"),
@@ -1495,15 +1698,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def compose(self):
             with Container(classes="dialog"):
                 with Horizontal(classes="dlghead"):
-                    yield Label(Text("📁 工作目录"), classes="title")
+                    yield Label(_dialog_title("工作目录"), classes="title")
                     yield CloseX("✕", classes="closex")
-                yield Label(Text(self._compact, style="italic"), classes="path")
-                with Horizontal(classes="btns"):
-                    yield Button("在文件管理器打开 (o)", id="filemgr")
-                    yield Button("更换工作目录… (d)", id="change")
-
-        def on_button_pressed(self, event):
-            self.dismiss(event.button.id)
+                yield _dialog_divider()
+                yield Label(Text(self._compact), classes="path")
+                _br = getattr(self.app, "_git_branch", "") or ""
+                if _br:
+                    yield Label(Text("git:" + _br), classes="pathmeta")
+                yield _dialog_divider()
+                with Vertical(classes="actions"):
+                    yield ModalAction("在文件管理器打开", "filemgr", "o", id="filemgr")
+                    yield ModalAction("更换工作目录…", "change", "d", id="change")
+                yield Label(Text("点击或按 o / d 执行 · Esc 关闭"), classes="dlgfoot")
 
         def action_filemgr(self):
             self.dismiss("filemgr")
@@ -1826,8 +2032,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 rows.append(Option(label + ("  ← 当前" if cur else ""), id=str(key)))
             with Container(classes="dialog"):
                 with Horizontal(classes="dlghead"):
-                    yield Label(Text(self._title), classes="title")
+                    yield Label(_dialog_title(self._title), classes="title")
                     yield CloseX("✕", classes="closex")
+                yield _dialog_divider()
                 yield OptionList(*rows, id="picklist")
                 # 两条路都写清楚:鼠标点即选;键盘 ↑↓ 移动紫字后回车。避免"悬停在某行却
                 # 回车切了另一行"的困惑(紫字才代表回车选中的那项)。
@@ -2392,7 +2599,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            鼠标移到它上面时浮出成 2 格 + 提亮(可点)。这样收起态几乎不占视觉、也不挤压内容。 */
         #dirrail { width: 1; height: 1fr; layer: overlay; offset: 0 0;
                    display: none; color: #5a5a5a;
-                   content-align: center middle; pointer: pointer; }
+                   content-align: center top; pointer: pointer; }
         #dirrail.shown { display: block; }
         /* hover:不要背景色块!任何实心背景(含 alpha)在真终端里都输出成固定色 ——
            黑终端上是看不见的深灰、白终端上是一大坨黑块(用户实报)。改用「透明底 + 左侧细竖线
@@ -2460,8 +2667,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         .pvact:hover { color: #bd93f9; text-style: underline; }
         /* 预览正文:左右留 1 格呼吸空间;行号/代码亮度由 _syntax_to_text 低饱和色板控。
            滚动条与另外两栏同色,聚焦预览时 thumb 变紫作为活动 pane 提示。 */
-        #fpbody { height: 1fr; padding: 0 1;
-                  scrollbar-size-vertical: 1; scrollbar-color: #3a3a3a;
+        #fpbody { height: 1fr; padding: 0 1; overflow-x: auto; overflow-y: auto;
+                  scrollbar-size-vertical: 1; scrollbar-size-horizontal: 1;
+                  scrollbar-color: #3a3a3a;
                   scrollbar-color-hover: #555555;
                   scrollbar-color-active: #666666;
                   scrollbar-background: transparent;
@@ -2542,31 +2750,27 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            框内只留 📎 / ❯ / 输入框一行。标题默认 #8a8a8a,鼠标移到上边框变紫
            (InputFrame.on_mouse_move);窄屏由 Textual 的 border title 自动截断省略。 */
         #inputline { height: auto; width: 100%; align-vertical: top; }
-        /* 所有弹窗统一:同一 `round #6a6a6a` 灰边框(用户认可的那条灰线),背景遮罩加深到 70%
-           让弹窗从背景里更"浮"出来、显得独立。注:Textual 8.x 无 box-shadow,试过用单边
-           outline 模拟投影会渲染成偏离边框的断开矩形(看着像坏了),故不用阴影、只靠加深遮罩。 */
-        WorkdirMenuModal { align: center middle; background: $background 70%; }
-        WorkdirMenuModal .dialog { width: 66; height: auto; max-height: 18; border: round #6a6a6a;
-                                   background: $surface; padding: 0 1 1 2; }
+        /* 所有弹窗统一设计语言:更亮的卡片边框(#9a9a9a) + 1 2 内边距 + 紫色 ▍标题 +
+           细内分隔线 + 底部快捷键提示;不用固定深色底(浅色终端会翻车),靠对比与结构分层。
+           注:Textual 8.x 无 box-shadow,试过单边 outline 模拟投影会渲染成断开矩形,弃用。 */
+        .dlghead { height: 2; width: 100%; align-vertical: top; }
+        .dlghead > Label { width: 1fr; height: 1; margin-top: 0; }
+        .closex { width: 5; height: 2; color: #b8b8b8; content-align: right top;
+                  text-style: bold; pointer: pointer; }
+        .closex:hover { color: #bd93f9; }
+        .dlgdivider { height: 1; width: 100%; color: #303030; text-wrap: nowrap;
+                      text-overflow: clip; overflow: hidden; }
+        .dlgdesc { width: 1fr; color: #808080; margin-top: 0; margin-bottom: 0; }
+        .dlgfoot { width: 1fr; color: #6a6a6a; margin-top: 1; }
+        .modalaction { width: 100%; height: 1; color: #c8c8c8; pointer: pointer; }
+        .modalaction:hover { color: #bd93f9; }
+        WorkdirMenuModal { align: center middle; background: $background 80%; }
+        WorkdirMenuModal .dialog { width: 60; height: auto; max-height: 18; border: round #9a9a9a;
+                                   background: $surface; padding: 1 2; }
         WorkdirMenuModal .title { width: 1fr; text-style: bold; color: $text; }
-        WorkdirMenuModal .path { width: 1fr; color: #6a6a6a; text-style: italic; margin-top: 1; }
-        WorkdirMenuModal .btns { height: auto; margin-top: 1; }
-        /* 按钮统一:白色线条边框 + 浅灰文字 + **透明背景**(聚焦/悬停都只让边框与文字更亮,
-           不铺白色高亮底 —— 用户实报"不要白色的字体背景色")。 */
-        WorkdirMenuModal .btns Button { min-width: 18; margin: 0 1 0 0;
-            background: transparent; color: #a8a8a8; border: round #d0d0d0; text-style: none; }
-        WorkdirMenuModal .btns Button .button--label { background: transparent; color: #a8a8a8; }
-        WorkdirMenuModal .btns Button:hover { background: transparent; color: #e6e6e6; border: round #ffffff; }
-        WorkdirMenuModal .btns Button:hover .button--label { background: transparent; color: #e6e6e6; }
-        WorkdirMenuModal .btns Button:focus { background: transparent; color: #ffffff; border: round #ffffff; text-style: none; }
-        WorkdirMenuModal .btns Button:focus .button--label { background: transparent; color: #ffffff; }
-        /* 干掉不同 variant 带来的彩色边框/底色(本菜单所有按钮同一套灰白观感)。 */
-        WorkdirMenuModal .btns Button.-style-default,
-        WorkdirMenuModal .btns Button.-style-primary,
-        WorkdirMenuModal .btns Button.-style-warning,
-        WorkdirMenuModal .btns Button.-style-success,
-        WorkdirMenuModal .btns Button.-style-error {
-            background: transparent; color: #a8a8a8; border: round #d0d0d0; }
+        WorkdirMenuModal .path { width: 1fr; color: #d0d0d0; text-style: bold; margin-top: 1; }
+        WorkdirMenuModal .pathmeta { width: 1fr; color: #808080; }
+        WorkdirMenuModal .actions { height: auto; width: 100%; margin-top: 1; }
         /* `/` 命令菜单:整宽带边框面板,贴在输入框正上方。默认 display:none,打 / 时加 .open。
            OptionList 本身不出边框(边框给外层 panel),背景透明与终端底融合。 */
         #slashpanel { height: auto; max-height: 14; border: round #6a6a6a; margin: 0 1;
@@ -2587,10 +2791,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #slash_title { height: auto; color: $text; text-style: bold; padding: 0; }
         #slash_hint { height: auto; color: #6a6a6a; text-style: italic; padding: 0; }
         /* 输入框是主操作区:比其余信息框稍亮一档(默认 #8a8a8a,聚焦 #a8a8a8),
-           内边距从 1 提到 2 格,让 📎 / ❯ / 正文之间不贴边;不加大块底色。 */
-        /* 顶部内边距 1 行:让工作目录标题所在的上边框整体上移一格(输入行仍贴底),
-           在「上边框标题」与「📎/输入行」之间留出一行呼吸空间,避免两个图标上下挤在一起。
-           max-height 开大 1 行(15),保证单行/多行输入可用高度不变。 */
+           顶部内边距 1 行让工作目录标题所在上边框整体上移一格(输入行仍贴底),
+           标题与输入行之间留出一行呼吸空间;max-height 开大 1 行保持多行输入高度。 */
         #inputrow { height: auto; max-height: 15; border: round #8a8a8a;
                     background: transparent; padding: 1 2 0 2;
                     border-title-color: #8a8a8a; border-title-align: left; }
@@ -2606,21 +2808,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #input { width: 1fr; height: auto; max-height: 12; background: transparent;
                  border: none; padding: 0; }
         #input:focus { background: transparent; }
-        /* 所有弹窗右上角的关闭按钮 ✕ —— 点击等价 Esc(关闭/取消)。
-           比旧的小 × 大一号:粗体 ✕ + 5×2 点击区;dialog 顶部不留空行、右侧只留
-           一格 padding,头行加高到两行(标题仍靠下对齐,多项内容位置不变),
-           于是 ✕ 上移一行、右移一格,更贴近右上内角但不压边框。
-           默认 #a8a8a8 比次要文字亮一档,hover 变紫(与可点元素一致)。 */
-        .dlghead { height: 2; width: 100%; align-vertical: bottom; }
-        .dlghead > Label { width: 1fr; height: 1; margin-top: 1; }
-        .closex { width: 5; height: 2; color: #a8a8a8; content-align: right top;
-                  text-style: bold; pointer: pointer; }
-        .closex:hover { color: #bd93f9; }
         /* 底部状态行(贴窗口最底,恒常驻 —— 极简模式也不隐藏):
            左一组「厂商 · model · think · effort」可点(中间统一 · 分隔),右侧留白后是 token。
            标签压暗为 #6a6a6a、值提亮为 #a8a8a8(由 _foot_styled 的 span 分层),
            可点项 hover 时值变紫(标签保持弱灰);token 用次级灰 #8a8a8a。
-           分隔符压到 #4a4a4a,只做弱分隔,不再是一大片空白中的两段漂浮文字。 */
+           分隔符压到 #4a4a4a,只做弱分隔。 */
         #footbar { height: 1; padding: 0 0 0 1; background: transparent; color: #a8a8a8; }
         .footsep { width: 3; color: #4a4a4a; content-align: center middle; }
         #foot_vendor { width: auto; color: #a8a8a8; pointer: pointer; }
@@ -2630,13 +2822,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #foot_think, #foot_effort { width: auto; color: #a8a8a8; padding: 0; pointer: pointer; }
         #foot_think:hover, #foot_effort:hover { color: #bd93f9; }
         #foot_token { width: auto; color: #8a8a8a; text-align: right; dock: right; padding: 0; }
-        /* 通用单选弹窗(换厂商 / 换模型共用):标题 + 列表 + 快捷键提示。
-           观感与 `/` 菜单、WorkdirMenuModal 统一:round #6a6a6a 灰边框、遮罩 70%。 */
-        PickModal { align: center middle; background: $background 70%; }
-        PickModal .dialog { width: 62; height: auto; max-height: 20; border: round #6a6a6a;
-                            background: $surface; padding: 0 1 1 2; }
+        /* 通用单选弹窗(换厂商 / 换模型共用):统一弹窗外壳 + 列表 + 提示。 */
+        PickModal { align: center middle; background: $background 80%; }
+        PickModal .dialog { width: 64; height: auto; max-height: 22; border: round #9a9a9a;
+                            background: $surface; padding: 1 2; }
         PickModal .title { width: 1fr; text-style: bold; color: $text; }
-        PickModal .hint { width: 1fr; color: #6a6a6a; text-style: italic; margin-top: 1; }
+        PickModal .hint { width: 1fr; color: #6a6a6a; margin-top: 1; }
         PickModal #picklist { height: auto; max-height: 14; background: transparent; border: none;
                               padding: 0; margin-top: 1;
                               scrollbar-size-vertical: 1; scrollbar-color: #444444;
@@ -2659,26 +2850,48 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            输入框(text-area--selection)与内容区(Screen 选中)统一同一套。 */
         #input .text-area--selection { background: #3a6df0; color: #ffffff; }
         Screen > .screen--selection { background: #3a6df0; color: #ffffff; }
-        ConfirmModal { align: center middle; background: $background 70%; }
-        /* 三段式布局(参考用户给的图):标题 / 命中 / 底行(提问 + 两个按钮)。加宽、放宽高度上限,
-           让命中(可能是长路径)能换行显示完整;命中用灰、提问正常亮度。
-           边框与其它弹窗统一(round #6a6a6a)。 */
-        ConfirmModal .dialog { width: 76; height: auto; max-height: 16; border: round #6a6a6a;
-                               background: $surface; padding: 0 1 1 2; }
+        ConfirmModal { align: center middle; background: $background 80%; }
+        /* 三段式布局:标题 / 命中 / 底行(提问 + 两个按钮)。 */
+        ConfirmModal .dialog { width: 78; height: auto; max-height: 18; border: round #9a9a9a;
+                               background: $surface; padding: 1 2; }
         ConfirmModal .title { width: 1fr; text-style: bold; color: $text; }
-        ConfirmModal .mark { width: 1fr; color: #6a6a6a; margin-top: 1; }
+        ConfirmModal .mark { width: 1fr; color: #808080; margin-top: 1; }
         ConfirmModal .row { height: auto; margin-top: 1; }
         ConfirmModal .ask { width: 1fr; height: 3; content-align: left middle; color: $text; }
         ConfirmModal .btns { width: auto; height: auto; }
-        ConfirmModal .btns Button { min-width: 14; margin: 0 0 0 1; }
-        InputModal { align: center middle; background: $background 70%; }
-        InputModal .dialog { width: 64; height: auto; max-height: 14; border: round #6a6a6a;
-                             background: $surface; padding: 0 1 1 2; }
-        HistoryPickModal { align: center middle; background: $background 70%; }
-        HistoryPickModal .dialog { width: 74; height: auto; max-height: 24; border: round #6a6a6a;
-                                   background: $surface; padding: 0 1 1 2; }
+        ConfirmModal .btns Button { min-width: 14; margin: 0 0 0 1; background: transparent;
+            color: #c8c8c8; border: round #6a6a6a; text-style: none; }
+        ConfirmModal .btns Button .button--label { background: transparent; color: #c8c8c8; }
+        ConfirmModal .btns Button:hover { background: transparent; color: #e6e6e6; border: round #c8c8c8; }
+        ConfirmModal .btns Button:hover .button--label { background: transparent; color: #e6e6e6; }
+        ConfirmModal .btns Button:focus { background: transparent; color: #ffffff; border: round #bd93f9; }
+        ConfirmModal .btns Button:focus .button--label { background: transparent; color: #ffffff; }
+        ConfirmModal .btns Button.-style-default,
+        ConfirmModal .btns Button.-style-primary,
+        ConfirmModal .btns Button.-style-warning,
+        ConfirmModal .btns Button.-style-success,
+        ConfirmModal .btns Button.-style-error {
+            background: transparent; color: #c8c8c8; border: round #6a6a6a; }
+        InputModal { align: center middle; background: $background 80%; }
+        InputModal .dialog { width: 66; height: auto; max-height: 14; border: round #9a9a9a;
+                             background: $surface; padding: 1 2; }
+        InputModal .title { width: 1fr; text-style: bold; color: $text; }
+        InputModal #imput { height: 3; border: round #5a5a5a; background: transparent;
+                            padding: 0 1; margin-top: 1; }
+        InputModal #imput:focus { border: round #bd93f9; }
+        InputModal #imput > .input--placeholder { color: #6a6a6a; text-style: italic; }
+        HistoryPickModal { align: center middle; background: $background 80%; }
+        HistoryPickModal .dialog { width: 78; height: auto; max-height: 24; border: round #9a9a9a;
+                                   background: $surface; padding: 1 2; }
+        HistoryPickModal .title { width: 1fr; text-style: bold; color: $text; }
         HistoryPickModal #hist_list { height: auto; max-height: 12; }
-        HistoryPickModal #hist_page { height: auto; margin-top: 1; }
+        HistoryPickModal #hist_page { height: auto; width: 100%; margin-top: 0; color: #a8a8a8;
+                                      pointer: pointer; }
+        HistoryPickModal #imput { height: 3; border: round #5a5a5a; background: transparent;
+                                  padding: 0 1; margin-top: 1; }
+        HistoryPickModal .dlgfoot { margin-top: 0; }
+        HistoryPickModal #imput:focus { border: round #bd93f9; }
+        HistoryPickModal #imput > .input--placeholder { color: #6a6a6a; text-style: italic; }
         """
         # 复制/退出:mac 常规 cmd+c=super+c 复制选中(内容区或输入框);ctrl+c 有选中则复制、
         # 无选中则按原逻辑(空闲退出/生成中打断)。**priority=True** 让 App 优先于 TextArea 的
@@ -3624,7 +3837,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 self._set_preview_header(path=path, kind="text", line_count=len(lines),
                                          status=st, note=_note)
                 # 用可选中复制的 _CodeStatic(按统一低饱和色板渲成 Text,带 offset)。
-                body.mount(_CodeStatic(code, lexer, width=(body.content_size.width or body.size.width or 0) or None))
+                # Markdown/txt 等说明文本按宽度软折行;代码保持 1 行 1 行号 + 横向滚动。
+                _prose = lexer.lower() in ("md", "markdown", "txt", "rst", "text", "adoc")
+                body.mount(_CodeStatic(code, lexer,
+                                       width=(body.content_size.width or body.size.width or 0) or None,
+                                       wrap=_prose))
                 self._reset_preview_scroll(body)
                 self._has_filepreview = True
                 self._sync_panes()
@@ -3720,10 +3937,15 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             压缩成 4 行,窄栏(预览占约 40%)也不会折行;标点统一中文全角。"""
             t = Text()
             t.append("欢迎使用 WCHAT", style="bold #d0d0d0")
+            t.append("\n")
+            t.append("─────", style="#bd93f9")   # 短紫色强调线,给空态一个视觉锚点
             t.append("\n\n")
             t.append("直接输入问题，回车发送\n", style="#8a8a8a")
             t.append("输入 / 打开命令菜单 · /h 查看帮助\n", style="#8a8a8a")
-            t.append("Ctrl+F 选文件 · Ctrl+G 粘贴图片", style="#8a8a8a")
+            t.append("[Ctrl+F]", style="#a8a8a8")
+            t.append(" 选文件 · ", style="#8a8a8a")
+            t.append("[Ctrl+G]", style="#a8a8a8")
+            t.append(" 粘贴图片", style="#8a8a8a")
             return t
 
         def _set_welcome(self, show):

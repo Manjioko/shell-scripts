@@ -349,6 +349,8 @@ async def run_welcome_checks():
             ck("空态:提示含 %r" % line, line in wtxt, repr(wtxt))
         ck("空态:欢迎文案标点统一中文逗号(无旧半角逗号)",
            "问题,按回车" not in wtxt and "，" in wtxt, repr(wtxt))
+        ck("空态:标题下紫色短强调线 + 快捷键键帽 [Ctrl+F]/[Ctrl+G]",
+           "─────" in wtxt and "[Ctrl+F]" in wtxt and "[Ctrl+G]" in wtxt, repr(wtxt))
 
         # 层级:标题亮色加粗(#d0d0d0),正文次级灰 #8a8a8a 且不斜体(中文斜体易发虚)
         _col = wel.styles.color
@@ -565,6 +567,28 @@ async def run_workdir_checks():
             _tops = [type(s).__name__ for s in app.screen_stack]
             ck("点击上边框工作目录标题 → 弹出 WorkdirMenuModal", len(app.screen_stack) == 2
                and "WorkdirMenuModal" in _tops, repr(_tops))
+            _wsc = app.screen
+            _wt = _wsc.query_one(".title").content
+            _wtxt = getattr(_wt, "plain", str(_wt))
+            ck("工作目录弹窗:紫 ▍标题 + 内分隔线 + 底部提示(不再单薄空框)",
+               "工作目录" in _wtxt and "▍" in _wtxt
+               and len(_wsc.query(".dlgdivider")) >= 2
+               and len(_wsc.query(".dlgfoot")) == 1,
+               repr(_wtxt))
+            _wp = _wsc.query_one(".path")
+            ck("工作目录弹窗:路径亮色加粗非斜体",
+               "208, 208, 208" in str(_wp.styles.color)
+               and "italic" not in str(_wp.styles.text_style).lower(),
+               repr((_wp.styles.color, _wp.styles.text_style)))
+            _a1 = _wsc.query_one("#filemgr")
+            _a2 = _wsc.query_one("#change")
+            _a1t = getattr(_a1.content, "plain", str(_a1.content))
+            _a2t = getattr(_a2.content, "plain", str(_a2.content))
+            ck("工作目录弹窗:两个全宽动作行(▸ + 右侧 o/d,非并排方框)",
+               _a1t.startswith("▸") and _a1t.rstrip().endswith("o")
+               and _a2t.startswith("▸") and _a2t.rstrip().endswith("d")
+               and _a1.region.width == _a2.region.width == _wsc.query_one(".dialog").region.width - 6,
+               repr((_a1t, _a2t, _a1.region, _a2.region)))
 
             # 菜单只有两项:在文件管理器打开 / 更换工作目录;且不再有 复制路径/显示完整路径
             ck("菜单有「在文件管理器打开」按钮", len(app.screen.query("#filemgr")) == 1)
@@ -713,37 +737,41 @@ async def run_workdir_switch_checks():
 
 
 def run_modal_style_checks():
-    """所有弹窗的窗口线条统一(round #6a6a6a、粗细一致),背景遮罩加深到 70% 凸显独立性。
-    回归:用户要求把各弹窗边框换成与工作目录菜单同一灰。曾试过用单边 outline 模拟投影,
-    但 Textual 8.x 无 box-shadow,outline 会渲染成偏离边框的断开矩形(看着像坏了),已弃用。
-    这里解析 app.CSS,逐弹窗断言 .dialog = round #6a6a6a,背景遮罩 70%,且无 outline 残留、
-    无旧边框色($warning / thick $accent)。"""
+    """所有弹窗统一设计语言:更亮的卡片边框(round #9a9a9a)、80% 遮罩、紫色 ▍标题、
+    内分隔线、底部提示;工作目录菜单改为全宽动作行(.modalaction)而非小方框按钮。
+    曾试过用单边 outline 模拟投影会渲染成断开矩形(Textual 8.x 无 box-shadow),已弃用。"""
     import re as _re
-    print("=== 15. 弹窗边框统一(round #6a6a6a)+ 遮罩 70%(无 outline 残影) ===")
+    print("=== 15. 弹窗统一外壳(round #9a9a9a)+ 遮罩 80% + 动作行样式 ===")
     css = tui.make_app(lambda *a: None, banner="").CSS
     modals = ["ConfirmModal", "InputModal", "HistoryPickModal", "WorkdirMenuModal", "PickModal"]
     for m in modals:
         _mm = _re.search(r"%s\s+\.dialog\s*\{([^}]*)\}" % m, css)
         _body = _mm.group(1) if _mm else ""
-        ck("%s .dialog 用统一灰边框 round #6a6a6a" % m,
-           "border: round #6a6a6a" in _body, repr(_body[:120]))
+        ck("%s .dialog 用更亮的卡片边框 round #9a9a9a" % m,
+           "border: round #9a9a9a" in _body and "padding: 1 2" in _body, repr(_body[:160]))
         _back = _re.search(r"%s\s*\{([^}]*)\}" % m, css)
         _bb = _back.group(1) if _back else ""
-        ck("%s 背幕遮罩加深到 70%%" % m, "background: $background 70%" in _bb, repr(_bb[:100]))
+        ck("%s 背幕遮罩加深到 80%%" % m, "background: $background 80%" in _bb, repr(_bb[:100]))
     # 弃用 outline 模拟阴影(会渲染成断开矩形),不许残留
     ck("无 outline 模拟阴影残留(会渲染成断开矩形)", "outline-right" not in css and "outline-bottom" not in css)
     # 不再残留旧边框色(用户要求统一)
     ck("无弹窗残留 $warning 边框", "border: round $warning" not in css)
     ck("无弹窗残留 thick $accent 边框", "border: thick $accent" not in css)
-    # 工作目录菜单按钮:白/浅色线条 + 浅灰文字 + 透明背景(无白色字体背景色)
-    _b = _re.search(r"WorkdirMenuModal\s+\.btns Button\s*\{([^}]*)\}", css)
+    # 工作目录菜单:动作行(全宽列表,不是并排小方框);hover 变紫、不铺背景块
+    _b = _re.search(r"\.modalaction\s*\{([^}]*)\}", css)
     _bb = _b.group(1) if _b else ""
-    ck("菜单按钮:白/浅色线条边框(#d0d0d0)", "border: round #d0d0d0" in _bb, repr(_bb[:140]))
-    ck("菜单按钮:浅灰文字(#a8a8a8)", "color: #a8a8a8" in _bb, repr(_bb[:140]))
-    ck("菜单按钮:背景透明(无白色文字背景)", "background: transparent" in _bb, repr(_bb[:140]))
-    _f = _re.search(r"WorkdirMenuModal\s+\.btns Button:focus\s*\{([^}]*)\}", css)
+    ck("动作行:浅灰文字(#c8c8c8)+ 整行可点", "color: #c8c8c8" in _bb
+       and "pointer: pointer" in _bb, repr(_bb[:140]))
+    ck("动作行:不铺实心背景色块", "background" not in _bb, repr(_bb[:140]))
+    _f = _re.search(r"\.modalaction:hover\s*\{([^}]*)\}", css)
     _ff = _f.group(1) if _f else ""
-    ck("菜单按钮聚焦态:背景透明(不铺白底)", "background: transparent" in _ff, repr(_ff[:140]))
+    ck("动作行 hover 变紫(#bd93f9)", "#bd93f9" in _ff, repr(_ff[:140]))
+    _wp = _re.search(r"WorkdirMenuModal\s+\.path\s*\{([^}]*)\}", css)
+    _wpb = _wp.group(1) if _wp else ""
+    ck("工作目录路径:亮色加粗(#d0d0d0)、非斜体", "#d0d0d0" in _wpb
+       and "bold" in _wpb and "italic" not in _wpb, repr(_wpb[:140]))
+    ck("弹窗公共外壳:紫色标题 ▍ + 分隔线 + 底部提示 CSS 均在",
+       ".dlgdivider" in css and ".dlgfoot" in css and ".dlgdesc" in css)
 
     # ---- 厂商/model 弹窗:选中(紫)与 hover(蓝)必须是**两种颜色**,且 hover 不改高亮 ----
     _hv = _re.search(r"PickModal\s+#picklist\s*>\s*\.option-list--option-hover\s*\{([^}]*)\}", css)
@@ -1209,6 +1237,61 @@ async def run_visual_hierarchy_checks():
             pass
 
 
+async def run_preview_flow_checks():
+    """预览长行可读性:Markdown/txt 软折行(续行空行号槽缩进);代码不折行但可横向滚动。"""
+    import shutil as _sh
+    import tempfile as _tf
+    from pathlib import Path as _Path
+    _fix_env()
+    print("=== 20. 预览长行:说明文本软折行 / 代码保持一行一逻辑行 + 横向滚动 ===")
+    tmp = _tf.mkdtemp(prefix="wchat_flow_")
+    md = _Path(tmp) / "long.md"
+    md.write_text("line one " + "word " * 40 + "\nshort\n", encoding="utf-8")
+    py = _Path(tmp) / "long.py"
+    py.write_text('x = "' + "a" * 200 + '"\nshort\n', encoding="utf-8")
+    try:
+        app = tui.make_app(lambda *a: None, banner="")
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.click("#dirrail")
+            await pilot.pause()
+            body = app.query_one("#fpbody")
+
+            app.on_directory_tree_file_selected(type("E", (), {"path": md})())
+            await pilot.pause()
+            await pilot.pause()
+            cs = [w for w in body.children if type(w).__name__ == "_CodeStatic"]
+            _plain_md = cs[0].render().plain if cs else ""
+            ck("Markdown 长行在预览内软折行(不再硬截断)",
+               bool(cs) and cs[0].region.height > 3
+               and cs[0].region.width <= body.region.width
+               and body.max_scroll_x == 0,
+               "cs=%r body=%r scroll_x=%r" % (
+                   cs[0].region if cs else None, body.region, body.max_scroll_x))
+            ck("折行续行保留 5 格行号槽缩进(与正文对齐)",
+               "\n     " in _plain_md, repr(_plain_md[:160]))
+
+            app.on_directory_tree_file_selected(type("E", (), {"path": py})())
+            await pilot.pause()
+            await pilot.pause()
+            cs2 = [w for w in body.children if type(w).__name__ == "_CodeStatic"]
+            _plain_py = cs2[0].render().plain if cs2 else ""
+            ck("代码保持 1 逻辑行=1 物理行(不软折行)",
+               bool(cs2) and len(_plain_py.splitlines()) == 2,
+               repr(_plain_py[:120]))
+            ck("代码超宽行可横向滚动查看(不再是死截断)",
+               body.max_scroll_x > 0 and bool(cs2)
+               and cs2[0].region.width > body.region.width,
+               "scroll_x=%r cs_w=%r body_w=%r" % (
+                   body.max_scroll_x, cs2[0].region.width if cs2 else None,
+                   body.region.width))
+    finally:
+        try:
+            _sh.rmtree(tmp, ignore_errors=True)
+        except Exception:
+            pass
+
+
 def main():
     try:
         asyncio.run(run_checks())
@@ -1270,6 +1353,12 @@ def main():
         import traceback
         traceback.print_exc()
         ck("视觉层级检查跑通(无异常)", False, repr(e))
+    try:
+        asyncio.run(run_preview_flow_checks())
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        ck("预览长行流检查跑通(无异常)", False, repr(e))
     print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
     return 0 if F == 0 else 1
 

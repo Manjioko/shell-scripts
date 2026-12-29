@@ -265,7 +265,9 @@ async def run_app_checks():
             ck("弹窗内列出候选(第 1 页含 1. 与 10. 条目,1 基)",
                "1. 对话-00.json" in list_txt and "10. 对话-09.json" in list_txt, repr(list_txt[:80]))
             ck("第 1 页不显示第 11 条(只在第 2 页)", "11. 对话-10.json" not in list_txt, repr(list_txt[-60:]))
-            ck("分页提示显示 1/2 页", "1/2" in page_txt and "l=上一页" in page_txt, repr(page_txt))
+            ck("分页条显示 1/2 页与可读翻页控件(箭头 + l / n)",
+               "1/2" in page_txt and "‹ 上一页" in page_txt and "下一页 ›" in page_txt
+               and "l / n" in page_txt, repr(page_txt))
             for k in keypresses:
                 await pilot.press(k)
                 await pilot.pause()
@@ -2865,9 +2867,9 @@ async def _closex_check():
            str(getattr(x, "content", "")).strip() == "✕"
            and x.region.width >= 5 and x.region.height >= 2,
            repr((str(getattr(x, "content", "")), x.region)))
-        ck("%s × 更贴近右上内角(上移 1 行、右移后距边框 1 格 padding)" % label,
-           x.region.y - dlg.region.y <= 1
-           and dlg.region.right - x.region.right <= 2,
+        ck("%s × 在弹窗右上内角(标题行、距右边框 2 格 padding)" % label,
+           x.region.y - dlg.region.y <= 2
+           and dlg.region.right - x.region.right <= 3,
            "x=%r dlg=%r" % (x.region, dlg.region))
 
     app = tui.make_app(lambda *a: None, banner="")
@@ -3039,6 +3041,15 @@ async def _history_delete_check():
             th, res = await _open(names)
             m = app.screen
             hl = m.query_one("#hist_list", Static)
+            _ht = getattr(m.query_one(".title").content, "plain",
+                          str(m.query_one(".title").content))
+            _hf = getattr(m.query_one(".dlgfoot").content, "plain",
+                          str(m.query_one(".dlgfoot").content))
+            ck("30 历史弹窗:紫 ▍标题 + 说明 + 分隔线 + 底部提示(不再一层糊在一起)",
+               "加载历史" in _ht and "▍" in _ht
+               and len(m.query(".dlgdivider")) >= 1 and "Enter 加载" in _hf
+               and "Esc 取消" in _hf,
+               repr((_ht, _hf)))
             _content = getattr(hl, "content", None)
             _txt = getattr(_content, "plain", str(_content))
             _spans = list(getattr(_content, "spans", []) or [])
@@ -3054,9 +3065,23 @@ async def _history_delete_check():
                and len({x for _, x in m._row_meta}) == 1
                and m._row_meta[0][1] == _list_w - 1,
                repr(([_sw(l) for l in _lines], _list_w, m._row_meta[:2])))
-            ck("30 × 为红色 span(每行一个)",
-               sum(1 for sp in _spans if "red" in str(sp.style).lower()) == 10,
+            ck("30 × 默认暗灰(#555555),不再整列红叉(降噪)",
+               sum(1 for sp in _spans if "#555555" in str(sp.style).lower()) == 10
+               and sum(1 for sp in _spans if "red" in str(sp.style).lower()) == 0,
                repr([(sp.start, sp.end, str(sp.style)) for sp in _spans][:4]))
+            ck("30 行号暗灰(#707070)、文件名提亮(#c8c8c8)",
+               sum(1 for sp in _spans if "#707070" in str(sp.style).lower()) == 10
+               and sum(1 for sp in _spans if "#c8c8c8" in str(sp.style).lower()) == 10,
+               repr([(sp.start, sp.end, str(sp.style)) for sp in _spans][:4]))
+            # hover 某行 → 该行文件名变蓝、该行 × 才变红;移开后恢复
+            await pilot.hover("#hist_list", offset=(2, 1)); await pilot.pause()
+            _sp_h = list(getattr(m.query_one("#hist_list").content, "spans", []) or [])
+            _hstyles = [str(sp.style).lower() for sp in _sp_h]
+            ck("30 hover 行:文件名变蓝(#61afef)且仅该行 × 变红",
+               sum(1 for x in _hstyles if "#61afef" in x) == 1
+               and sum(1 for x in _hstyles if "#e06c75" in x) == 1,
+               repr([x for x in _hstyles if "61afef" in x or "e06c75" in x]))
+            await pilot.hover("#imput"); await pilot.pause()
             ck("30 首屏 10 行(第 2 页仅 2 行)", len(m._row_meta) == 10, repr(len(m._row_meta)))
 
             # 点行内文本(不是 ×):不删除、不关闭
