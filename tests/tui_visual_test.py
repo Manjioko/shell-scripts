@@ -513,11 +513,13 @@ async def run_workdir_checks():
             ck("home 下的路径折叠成 ~ 开头", _title.find("~") != -1
                and "/Users/" not in _title and _wd.split(os.sep)[-1] in _title, repr(_title))
 
-            # 布局(方案 A 第一种):工作目录标题占上边框一行,框内只有输入行。
+            # 布局(方案 A 第一种 + 呼吸空间):上边框标题与输入行之间留 1 行内边距,
+            # 上边框整体上移一格、输入行仍贴底。
             line = inp.query_one("#inputline")
-            ck("输入框仍为 3 行整体框(上边框标题 / 输入行 / 下边框),标题不额外占行",
-               inp.region.height == 3 and line.region.y == inp.region.y + 1,
-               "inp=%r line=%r" % (inp.region, line.region))
+            ck("输入框为 4 行整体框(上边框标题 / 空一行的呼吸区 / 输入行 / 下边框)",
+               inp.region.height == 4 and line.region.y == inp.region.y + 2
+               and inp.styles.padding.top == 1,
+               "inp=%r line=%r pad=%r" % (inp.region, line.region, inp.styles.padding))
             ck("输入框在内容区之下(框顶 ≥ 内容区底)", inp.region.y >= cont.region.bottom,
                "inp.y=%d content.bottom=%d" % (inp.region.y, cont.region.bottom))
 
@@ -533,11 +535,11 @@ async def run_workdir_checks():
             ck("鼠标移到上边框标题 → 标题变紫",
                "189" in str(inp.styles.border_title_color),
                repr(inp.styles.border_title_color))
-            await pilot.hover("#inputrow", offset=(4, 1)); await pilot.pause()
+            await pilot.hover("#inputrow", offset=(4, 2)); await pilot.pause()
             ck("鼠标移到输入行 → 标题恢复默认灰",
                "138" in str(inp.styles.border_title_color),
                repr(inp.styles.border_title_color))
-            await pilot.click("#inputrow", offset=(2, 1)); await pilot.pause()
+            await pilot.click("#inputrow", offset=(2, 2)); await pilot.pause()
             ck("点击框内输入行不会误弹工作目录菜单",
                len(app.screen_stack) == 1, repr([type(s).__name__ for s in app.screen_stack]))
             ck("点击前无弹窗(仅 1 层 screen)", len(app.screen_stack) == 1)
@@ -862,8 +864,8 @@ async def run_git_branch_checks():
                     if "red" in str(sp.style).lower()]
             ck("分支名不再用红色抢视觉焦点(整行统一灰,hover 才变紫)",
                not _red, repr(_red or _plain))
-            ck("分支显示后输入框仍 3 行(标题在上边框不另占行)",
-               frame.region.height == 3, repr(frame.region))
+            ck("分支显示后输入框仍 4 行(标题上边框+呼吸行+输入行+下边框)",
+               frame.region.height == 4, repr(frame.region))
             # 外部切换分支 → 轮询动态刷新
             _g("checkout", "-q", "-b", "feature/next/branch")
             got = ""
@@ -1060,10 +1062,11 @@ async def run_visual_hierarchy_checks():
             box = app.query_one("#inputrow")
             line = app.query_one("#inputline")
             _bt5 = str(getattr(box, "border_title", "") or "")
-            ck("输入区方案A:工作目录标题嵌在上边框(border_title),框内仅输入行",
-               "📁" in _bt5 and box.region.height == 3
-               and line.parent is box and line.region.y == box.region.y + 1,
-               "title=%r line=%r box=%r" % (_bt5, line.region, box.region))
+            ck("输入区方案A:工作目录标题嵌在上边框(border_title)+ 1 行呼吸区,再是输入行",
+               "📁" in _bt5 and box.region.height == 4
+               and line.parent is box and line.region.y == box.region.y + 2
+               and box.styles.padding.top == 1,
+               "title=%r line=%r box=%r pad=%r" % (_bt5, line.region, box.region, box.styles.padding))
 
             await pilot.click("#dirrail")
             await pilot.pause()

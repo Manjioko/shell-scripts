@@ -2569,8 +2569,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #slash_hint { height: auto; color: #6a6a6a; text-style: italic; padding: 0; }
         /* 输入框是主操作区:比其余信息框稍亮一档(默认 #8a8a8a,聚焦 #a8a8a8),
            内边距从 1 提到 2 格,让 📎 / ❯ / 正文之间不贴边;不加大块底色。 */
-        #inputrow { height: auto; max-height: 14; border: round #8a8a8a;
-                    background: transparent; padding: 0 2;
+        /* 顶部内边距 1 行:让工作目录标题所在的上边框整体上移一格(输入行仍贴底),
+           在「上边框标题」与「📎/输入行」之间留出一行呼吸空间,避免两个图标上下挤在一起。
+           max-height 开大 1 行(15),保证单行/多行输入可用高度不变。 */
+        #inputrow { height: auto; max-height: 15; border: round #8a8a8a;
+                    background: transparent; padding: 1 2 0 2;
                     border-title-color: #8a8a8a; border-title-align: left; }
         #inputrow:focus-within { border: round #a8a8a8; }
         /* 常驻提示符 ❯:独立 widget,输入/清空都在,placeholder 消失它也不走(像 claude code)。
@@ -2777,7 +2780,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 yield OptionList(id="slashlist")
                 yield Label("", id="slash_hint")
             # 输入区 = 一个整体圆角框(方案 A):工作目录标题嵌在上边框(border_title,
-            # 点击标题/上边框弹菜单),框内只有 📎 / ❯ / 输入框一行,不再多占一行。
+            # 点击标题/上边框弹菜单);框内顶部留 1 行呼吸空间(见 CSS padding-top),
+            # 下面才是 📎 / ❯ / 输入框一行,避免标题图标与 📎 上下贴太近。
             with InputFrame(id="inputrow"):
                 with Horizontal(id="inputline"):
                     yield PlusButton("📎", id="plusbtn")
