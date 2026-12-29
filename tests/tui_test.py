@@ -2926,8 +2926,8 @@ async def _closex_check():
             except Exception:
                 return False
 
-        # 4) 工作目录菜单:直接点开 → 点 × 应关闭(不跳文件管理器/不换目录)
-        await pilot.click("#workdirbar")
+        # 4) 工作目录菜单:点输入框上边框标题 → 点 × 应关闭(不跳文件管理器/不换目录)
+        await pilot.click("#inputrow", offset=(3, 0))
         await pilot.pause()
         ck("WorkdirMenuModal 弹出", app.screen.__class__.__name__ == "WorkdirMenuModal",
            app.screen.__class__.__name__)

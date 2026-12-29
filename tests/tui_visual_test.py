@@ -496,48 +496,55 @@ async def run_workdir_checks():
         app = _t.make_app(lambda *a: None, banner="")
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            print("=== 9. 工作目录栏:显示 / 贴输入框上方 / 点击弹菜单 / 三动作 ===")
-            bar = app.query_one("#workdirbar")
+            print("=== 9. 工作目录标题:嵌在输入框上边框 / 点击弹菜单 / 三动作 ===")
             inp = app.query_one("#inputrow")
             cont = app.query_one("#content", VerticalScroll)
             W = app.screen.size.width
             _full = os.path.realpath(_wd)
+            _bt = app._workdir_bar_text()
+            _txt = getattr(_bt, "plain", str(_bt))
+            _title = str(getattr(inp, "border_title", "") or "").replace("\xa0", " ")
 
-            ck("有工作目录栏(#workdirbar,1 个)", len(app.query("#workdirbar")) == 1)
-            _txt = str(getattr(bar, "content", ""))
-            ck("工作目录栏文本含 📁 图标", "📁" in _txt, repr(_txt))
+            ck("工作目录标题用 border_title 嵌在输入框上边框(不再有额外子行)",
+               "📁" in _txt and "📁" in _title and len(app.query("#workdirbar")) == 0,
+               repr((_txt, _title)))
+            ck("工作目录标题文本含 📁 图标", "📁" in _title, repr(_title))
             # home 下 → 折叠成 ~ 开头(不显示完整 /Users/...)
-            ck("home 下的路径折叠成 ~ 开头", _txt.replace("\xa0", " ").find("~") != -1
-               and "/Users/" not in _txt and _wd.split(os.sep)[-1] in _txt, repr(_txt))
+            ck("home 下的路径折叠成 ~ 开头", _title.find("~") != -1
+               and "/Users/" not in _title and _wd.split(os.sep)[-1] in _title, repr(_title))
 
-            # 布局(方案 A):工作目录栏是输入框圆角框内的第一行(标题栏),
-            # 下面是 📎/❯/输入框行;两行共用一个边框。
+            # 布局(方案 A 第一种):工作目录标题占上边框一行,框内只有输入行。
             line = inp.query_one("#inputline")
-            ck("工作目录栏在输入框圆角框内(左右对齐内容区)",
-               bar.region.x == inp.region.x + 3
-               and bar.region.right == inp.region.right - 3
-               and bar.region.width == inp.region.width - 6,
-               "bar=%r input=%r" % (bar.region, inp.region))
-            ck("工作目录栏是输入框内第一行、在输入行上方",
-               bar.region.y == inp.region.y + 1 and bar.region.bottom <= line.region.y,
-               "bar=%r line=%r inp=%r" % (bar.region, line.region, inp.region))
-            ck("工作目录栏在内容区之下(栏顶 ≥ 内容区底)", bar.region.y >= cont.region.bottom,
-               "bar.y=%d content.bottom=%d" % (bar.region.y, cont.region.bottom))
-            ck("工作目录栏高度 == 1(常驻可见)", bar.region.height == 1, repr(bar.region))
+            ck("输入框仍为 3 行整体框(上边框标题 / 输入行 / 下边框),标题不额外占行",
+               inp.region.height == 3 and line.region.y == inp.region.y + 1,
+               "inp=%r line=%r" % (inp.region, line.region))
+            ck("输入框在内容区之下(框顶 ≥ 内容区底)", inp.region.y >= cont.region.bottom,
+               "inp.y=%d content.bottom=%d" % (inp.region.y, cont.region.bottom))
 
-            # auto 关:状态区仍折叠为 0(本栏不占用状态区)
+            # auto 关:状态区仍折叠为 0(标题在上边框,不占状态区高度)
             app._last_marker = "__force__"
             app._refresh_status()
             await pilot.pause()
-            ck("auto 关:状态区仍折叠为 0(工作目录栏不占状态区高度)",
+            ck("auto 关:状态区仍折叠为 0(工作目录标题不占状态区高度)",
                app.query_one("#status").region.height == 0)
 
-            # 点击 → 弹菜单
+            # 标题 hover 变紫;点击框内输入行不误弹菜单;点击上边框标题弹菜单
+            await pilot.hover("#inputrow", offset=(4, 0)); await pilot.pause()
+            ck("鼠标移到上边框标题 → 标题变紫",
+               "189" in str(inp.styles.border_title_color),
+               repr(inp.styles.border_title_color))
+            await pilot.hover("#inputrow", offset=(4, 1)); await pilot.pause()
+            ck("鼠标移到输入行 → 标题恢复默认灰",
+               "138" in str(inp.styles.border_title_color),
+               repr(inp.styles.border_title_color))
+            await pilot.click("#inputrow", offset=(2, 1)); await pilot.pause()
+            ck("点击框内输入行不会误弹工作目录菜单",
+               len(app.screen_stack) == 1, repr([type(s).__name__ for s in app.screen_stack]))
             ck("点击前无弹窗(仅 1 层 screen)", len(app.screen_stack) == 1)
-            await pilot.click("#workdirbar")
+            await pilot.click("#inputrow", offset=(3, 0))
             await pilot.pause()
             _tops = [type(s).__name__ for s in app.screen_stack]
-            ck("点击工作目录栏 → 弹出 WorkdirMenuModal", len(app.screen_stack) == 2
+            ck("点击上边框工作目录标题 → 弹出 WorkdirMenuModal", len(app.screen_stack) == 2
                and "WorkdirMenuModal" in _tops, repr(_tops))
 
             # 菜单只有两项:在文件管理器打开 / 更换工作目录;且不再有 复制路径/显示完整路径
@@ -553,7 +560,7 @@ async def run_workdir_checks():
             ck("「在文件管理器打开」后弹窗关闭", len(app.screen_stack) == 1, repr(_tops))
 
             # Esc:打开后 Esc 关闭
-            await pilot.click("#workdirbar")
+            await pilot.click("#inputrow", offset=(3, 0))
             await pilot.pause()
             await pilot.press("escape")
             await pilot.pause()
@@ -611,14 +618,14 @@ async def run_workdir_switch_checks():
                           on_workdir_change=lambda r: _changed.append(r))
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            bar = app.query_one("#workdirbar")
+            frame = app.query_one("#inputrow")
 
             # ② auto 下禁止
             print("=== 11. auto 下禁止更换工作目录 ===")
             os.environ["AUTO_MODE"] = "full"
             os.environ["WCHAT_AUTO_MODE"] = "full"
             _changed.clear()
-            await pilot.click("#workdirbar"); await pilot.pause()
+            await pilot.click("#inputrow", offset=(3, 0)); await pilot.pause()
             await pilot.click("#change"); await pilot.pause()
             ck("auto 下切换被拦:WORK_ROOT 未变", os.environ.get("WORK_ROOT") == _origin,
                os.environ.get("WORK_ROOT"))
@@ -635,16 +642,17 @@ async def run_workdir_switch_checks():
             print("=== 12. 非 auto:切换工作目录(菜单→选择器) ===")
             _changed.clear()
             _picked["v"] = _tgt
-            await pilot.click("#workdirbar"); await pilot.pause()
+            await pilot.click("#inputrow", offset=(3, 0)); await pilot.pause()
             await pilot.click("#change"); await pilot.pause()
             ck("切换后 cwd 变为目标", os.getcwd() == os.path.realpath(_tgt), os.getcwd())
             ck("切换后 WORK_ROOT 变为目标", os.environ.get("WORK_ROOT") == os.path.realpath(_tgt),
                os.environ.get("WORK_ROOT"))
             ck("切换后调用 on_workdir_change 回调",
                _changed and _changed[-1] == os.path.realpath(_tgt), repr(_changed))
-            ck("切换后工作目录栏显示新目录",
-               _t._pretty_path(os.path.realpath(_tgt)) in str(getattr(bar, "content", "")),
-               repr(str(getattr(bar, "content", ""))))
+            _new_title = str(getattr(frame, "border_title", "") or "").replace("\xa0", " ")
+            ck("切换后工作目录标题显示新目录",
+               _t._pretty_path(os.path.realpath(_tgt)) in _new_title,
+               repr(_new_title))
 
             # ④ /cd <路径> 直接切
             print("=== 13. /cd <路径> 直接切换 ===")
@@ -842,17 +850,20 @@ async def run_git_branch_checks():
         app = _t.make_app(lambda *a: None, banner="")
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            bar = app.query_one("#workdirbar")
-            _txt = getattr(bar, "content", "")
+            frame = app.query_one("#inputrow")
+            _txt = app._workdir_bar_text()
             _plain = getattr(_txt, "plain", str(_txt))
-            ck("工作目录栏显示 git:<分支>",
-               "git:feature/abc/efg" in _plain and "git(" not in _plain, repr(_plain))
+            _title = str(getattr(frame, "border_title", "") or "").replace("\xa0", " ")
+            ck("工作目录标题显示 git:<分支>",
+               "git:feature/abc/efg" in _plain and "git:feature/abc/efg" in _title
+               and "git(" not in _plain, repr((_plain, _title)))
             _spans = list(getattr(_txt, "spans", []) or [])
             _red = ["%s|%s" % (_plain[sp.start:sp.end], sp.style) for sp in _spans
                     if "red" in str(sp.style).lower()]
             ck("分支名不再用红色抢视觉焦点(整行统一灰,hover 才变紫)",
                not _red, repr(_red or _plain))
-            ck("分支显示后工作目录栏仍 1 行高", bar.region.height == 1, repr(bar.region))
+            ck("分支显示后输入框仍 3 行(标题在上边框不另占行)",
+               frame.region.height == 3, repr(frame.region))
             # 外部切换分支 → 轮询动态刷新
             _g("checkout", "-q", "-b", "feature/next/branch")
             got = ""
@@ -860,8 +871,7 @@ async def run_git_branch_checks():
                 app._git_poll_tick()
                 await asyncio.sleep(0.05)
                 await pilot.pause()
-                got = getattr(bar, "content", None)
-                got = getattr(got, "plain", str(got))
+                got = str(getattr(frame, "border_title", "") or "").replace("\xa0", " ")
                 if "git:feature/next/branch" in got:
                     break
             ck("git checkout 后工作目录栏分支动态变为新分支",
@@ -875,8 +885,7 @@ async def run_git_branch_checks():
                 app._git_poll_tick()
                 await asyncio.sleep(0.05)
                 await pilot.pause()
-                got2 = getattr(bar, "content", None)
-                got2 = getattr(got2, "plain", str(got2))
+                got2 = str(getattr(frame, "border_title", "") or "").replace("\xa0", " ")
                 if ("git:%s" % sha) in got2:
                     break
             ck("detached HEAD 显示 git:<短commit>", bool(sha) and ("git:%s" % sha) in got2,
@@ -887,8 +896,7 @@ async def run_git_branch_checks():
                 os.environ["WORK_ROOT"] = tmp2
                 app._refresh_workdir()
                 await pilot.pause()
-                _plain2 = getattr(bar, "content", "")
-                _plain2 = getattr(_plain2, "plain", str(_plain2))
+                _plain2 = str(getattr(frame, "border_title", "") or "").replace("\xa0", " ")
                 ck("非 git 仓库不显示 git:", "git:" not in _plain2, repr(_plain2))
             finally:
                 _sh.rmtree(tmp2, ignore_errors=True)
@@ -1050,12 +1058,12 @@ async def run_visual_hierarchy_checks():
         async with app.run_test(size=(160, 32)) as pilot:
             await pilot.pause()
             box = app.query_one("#inputrow")
-            wb = app.query_one("#workdirbar")
             line = app.query_one("#inputline")
-            ck("输入区方案A:工作目录栏在输入框圆角框内(与输入行同一框)",
-               wb.parent is box and line.parent is box
-               and wb.region.bottom <= line.region.y,
-               "wb=%r line=%r box=%r" % (wb.region, line.region, box.region))
+            _bt5 = str(getattr(box, "border_title", "") or "")
+            ck("输入区方案A:工作目录标题嵌在上边框(border_title),框内仅输入行",
+               "📁" in _bt5 and box.region.height == 3
+               and line.parent is box and line.region.y == box.region.y + 1,
+               "title=%r line=%r box=%r" % (_bt5, line.region, box.region))
 
             await pilot.click("#dirrail")
             await pilot.pause()

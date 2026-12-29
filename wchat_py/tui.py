@@ -1684,17 +1684,38 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
-    class WorkdirBar(Static):
-        """输入框上方常驻的工作目录栏(可点)。点击 → 弹 WorkdirMenuModal。
-        用独立控件(而非 App.on_click 判 id)是因为 event 由目标控件自己接住最可靠。"""
+    class InputFrame(Vertical):
+        """输入区整体圆角框(方案 A):工作目录标题用 border_title 嵌在上边框
+        (`╭─ 📁 path · git:branch ▾ ───╮`),不再额外占一行。
+
+        边框属于本控件自身,点击顶边框(标题区,y==0)稳定命中本控件 → 弹工作目录菜单;
+        子控件(📎 / ❯ / 输入框)的点击仍由各自处理,互不影响。"""
 
         def on_click(self, event):
             try:
+                if getattr(event, "widget", None) is not self:
+                    return
+                # 只有最多顶部边框行可点开工作目录菜单(下面是输入行/子控件区域)
+                if int(getattr(event, "y", -1)) != 0:
+                    return
                 event.stop()
+                self.app._open_workdir_menu()
             except Exception:
                 pass
+
+        def on_mouse_move(self, event):
+            """鼠标移到顶边框(标题所在行)时标题变紫,移开恢复默认灰。"""
             try:
-                self.app._open_workdir_menu()
+                if getattr(event, "widget", None) is not self:
+                    return
+                self.styles.border_title_color = (
+                    "#bd93f9" if int(getattr(event, "y", -1)) == 0 else None)
+            except Exception:
+                pass
+
+        def on_leave(self, event):
+            try:
+                self.styles.border_title_color = None
             except Exception:
                 pass
 
@@ -2498,12 +2519,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         /* 与输入框 placeholder 同一灰 + 斜体(#6a6a6a italic),深色终端上也看得清。
            旧值是 #666666:auto 标记又被 \033[2m(dim) 压暗成 ~#494949,几乎看不见。 */
         #status.on { height: auto; max-height: 6; padding: 0 1; color: #6a6a6a; text-style: italic; }
-        /* 输入区整体圆角框(方案 A):第一行常驻工作目录标题栏(可点 → 弹菜单),
-           第二行是 📎 / ❯ / 输入框。目录栏不再游离在框外,而是框内标题行;
-           与 placeholder/状态行同一档灰,hover 变紫提示可点(与 / 菜单选中色一致)。 */
-        #workdirbar { height: 1; width: 100%; padding: 0; color: #6a6a6a;
-                      text-wrap: nowrap; text-overflow: ellipsis; pointer: pointer; }
-        #workdirbar:hover { color: #bd93f9; }
+        /* 输入区整体圆角框(方案 A):工作目录标题嵌在上边框(border_title),
+           框内只留 📎 / ❯ / 输入框一行。标题默认 #8a8a8a,鼠标移到上边框变紫
+           (InputFrame.on_mouse_move);窄屏由 Textual 的 border title 自动截断省略。 */
         #inputline { height: auto; width: 100%; align-vertical: top; }
         /* 所有弹窗统一:同一 `round #6a6a6a` 灰边框(用户认可的那条灰线),背景遮罩加深到 70%
            让弹窗从背景里更"浮"出来、显得独立。注:Textual 8.x 无 box-shadow,试过用单边
@@ -2551,8 +2569,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #slash_hint { height: auto; color: #6a6a6a; text-style: italic; padding: 0; }
         /* 输入框是主操作区:比其余信息框稍亮一档(默认 #8a8a8a,聚焦 #a8a8a8),
            内边距从 1 提到 2 格,让 📎 / ❯ / 正文之间不贴边;不加大块底色。 */
-        #inputrow { height: auto; max-height: 15; border: round #8a8a8a;
-                    background: transparent; padding: 0 2; }
+        #inputrow { height: auto; max-height: 14; border: round #8a8a8a;
+                    background: transparent; padding: 0 2;
+                    border-title-color: #8a8a8a; border-title-align: left; }
         #inputrow:focus-within { border: round #a8a8a8; }
         /* 常驻提示符 ❯:独立 widget,输入/清空都在,placeholder 消失它也不走(像 claude code)。
            宽度 2 给字符后留一格;height:auto 让多行输入时它停在第一行顶部。 */
@@ -2757,10 +2776,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 yield Label("", id="slash_title")
                 yield OptionList(id="slashlist")
                 yield Label("", id="slash_hint")
-            # 输入区 = 一个整体圆角框(方案 A):第一行是常驻工作目录标题栏(可点弹菜单),
-            # 第二行才是 📎 / ❯ / 输入框。两行共用一个边框,不再像上下漂浮的两层控件。
-            with Vertical(id="inputrow"):
-                yield WorkdirBar(self._workdir_bar_text(), id="workdirbar")
+            # 输入区 = 一个整体圆角框(方案 A):工作目录标题嵌在上边框(border_title,
+            # 点击标题/上边框弹菜单),框内只有 📎 / ❯ / 输入框一行,不再多占一行。
+            with InputFrame(id="inputrow"):
                 with Horizontal(id="inputline"):
                     yield PlusButton("📎", id="plusbtn")
                     yield Static("❯", id="prompt")
@@ -4930,7 +4948,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._busy = True
             self._run_meta("reasoning_effort", act)
 
-        # ---- 输入区顶部工作目录栏:渲染 / 刷新 / 点击菜单 ----
+        # ---- 输入区上边框工作目录标题:渲染 / 刷新 / 点击菜单 ----
         def _dir_title_text(self):
             """目录栏页签头(两行):第 1 行 `▾ 目录`,第 2 行当前根目录名(弱灰)。
             目录头与预览页签头统一为 2 行高、左对齐、同档灰;聚焦时由 CSS 提亮为紫色。"""
@@ -4943,9 +4961,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             return t
 
         def _workdir_bar_text(self):
-            """工作目录栏文本:`📁 <路径>  ·  git:<分支>  ▾`;折叠态用 `~` 缩家目录。
-            整栏统一灰色(分支不再用红色抢注意力),hover 变紫提示可点;
-            非 git 仓库只显示路径;尾部 `▾` 提示可点开菜单。"""
+            """工作目录标题文本:`📁 <路径>  ·  git:<分支>  ▾`;折叠态用 `~` 缩家目录。
+            渲染在输入框上边框(border_title),整段统一灰色;非 git 仓库只显示路径;
+            尾部 `▾` 提示点击标题/上边框可打开菜单。"""
             full = getattr(self, "_workdir_full", "") or os.path.realpath(
                 os.environ.get("WORK_ROOT") or os.getcwd())
             disp = full if getattr(self, "_workdir_expanded", False) else _pretty_path(full)
@@ -4971,9 +4989,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     self._git_branch = _collect_git_branch(self._workdir_full)
                 if expand is not None:
                     self._workdir_expanded = bool(expand)
-                bar = self.query_one("#workdirbar", Static)
-                bar.update(self._workdir_bar_text())
-                bar.set_class(self._workdir_expanded, "full")
+                frame = self.query_one("#inputrow")
+                frame.border_title = self._workdir_bar_text()
+                frame.set_class(self._workdir_expanded, "full")
                 # 目录栏页签头的第二行(根目录名)跟随工作目录
                 try:
                     self.query_one("#dirtitle", Static).update(self._dir_title_text())
@@ -4993,7 +5011,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._refresh_workdir(expand=flag)
 
         def _open_workdir_menu(self):
-            """点击工作目录栏:弹出小菜单(在文件管理器打开 / 更换工作目录)。"""
+            """点击输入框上边框的工作目录标题:弹出小菜单(在文件管理器打开 / 更换工作目录)。"""
             full = getattr(self, "_workdir_full", "") or os.path.realpath(
                 os.environ.get("WORK_ROOT") or os.getcwd())
             try:
