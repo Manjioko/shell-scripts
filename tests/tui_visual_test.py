@@ -1147,6 +1147,10 @@ async def run_visual_hierarchy_checks():
             ck("分隔线是细字符 │(透明底,不再是整格实心色块)",
                str(s1w.content) == "│" and s1w.styles.background.a == 0,
                repr((str(s1w.content), s1w.styles.background)))
+            ck("深色主题分隔线可见(#4a4a4a,不再近黑不可见)",
+               "74, 74, 74" in str(s1w.styles.color)
+               and ".dlgdivider { height: 1; width: 100%; color: #4a4a4a;" in app.CSS,
+               repr(s1w.styles.color))
 
             app.on_directory_tree_file_selected(type("E", (), {"path": py})())
             await pilot.pause()

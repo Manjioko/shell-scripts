@@ -328,6 +328,8 @@ _LIGHT_CSS_EXTRA = """
         ConfirmModal .btns Button:focus { color: #111827; border: round #6d28d9; }
         ConfirmModal .btns Button:focus .button--label { color: #111827; }
         #plusbtn { color: #374151; }
+        .split { color: #cbd5e1; }
+        .dlgdivider { color: #d1d5db; }
         #input .text-area--selection, Screen > .screen--selection {
             background: #2563eb; color: #ffffff; }
 """
@@ -2784,7 +2786,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                          border-left: solid #bd93f9; text-style: bold; }
         /* 分隔线:1 格宽已是终端最小单位(无法更细),靠调暗贴近背景避免"粗"的观感;
            hover 提亮(兼作不支持 Kitty 指针协议时的降级提示)。 */
-        .split { width: 1; height: 1fr; background: transparent; color: #383838;
+        .split { width: 1; height: 1fr; background: transparent; color: #4a4a4a;
                  content-align: center middle; pointer: ew-resize; }
         .split:hover { color: #8a8a8a; }
         .split.hidden { display: none; }
@@ -2933,7 +2935,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         .closex { width: 5; height: 2; color: #b8b8b8; content-align: right top;
                   text-style: bold; pointer: pointer; }
         .closex:hover { color: #bd93f9; }
-        .dlgdivider { height: 1; width: 100%; color: #303030; text-wrap: nowrap;
+        .dlgdivider { height: 1; width: 100%; color: #4a4a4a; text-wrap: nowrap;
                       text-overflow: clip; overflow: hidden; }
         .dlgdesc { width: 1fr; color: #808080; margin-top: 0; margin-bottom: 0; }
         .dlgfoot { width: 1fr; color: #6a6a6a; margin-top: 1; }
