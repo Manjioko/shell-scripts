@@ -435,7 +435,7 @@ _pl = [ANSI.sub("", x) for x in text_lines(_s)]
 ck("确认块 2 行:标题(含命中)+提问", len(_pl) == 2, repr(_pl))
 ck("确认块每行都用统一前缀 └─", all(x.startswith(R4.STATUS_PREFIX) for x in _pl), repr(_pl))
 ck("标题是红的(只染标题词)", "\x1b[1;31m高危命令(规则 H5)\x1b[0m" in _s, repr(_s)[:160])
-ck("命中片段挂在标题行", "命中: cp" in _pl[0], repr(_pl[0]))
+ck("目标片段挂在标题行(人话标签:触发内容)", "触发内容: cp" in _pl[0], repr(_pl[0]))
 ck("确认块不再回显命令正文", "命令:" not in _s, repr(_s)[:200])
 ck("严格档如实写'必须逐字 yes'(不写成 y 或 yes)", "必须逐字 yes" in _s, repr(_pl[-1]))
 ck("严格档 y 不算批准", _confirm_out("t")[0] and
@@ -468,7 +468,8 @@ ck("超长路径不折行(否则 └─ 会被顶到第 0 列)",
 _ok2, _s2 = _confirm_out("需要人工确认", strict=False)
 ck("普通档接受 y", _confirm_out("t", strict=False, ans="y")[0], "")
 ck("普通档提示写 y 或 yes", "y 或 yes" in _s2, repr(_s2)[:160])
-ck("普通档没有命中时不拼空',命中:'", "命中" not in _s2, repr(_s2)[:160])
+ck("普通档没有目标信息时不拼空标签", "命中" not in _s2 and "触发内容" not in _s2
+   and "详情" not in _s2, repr(_s2)[:160])
 
 
 class _InKb:
@@ -516,7 +517,7 @@ finally:
 _s10 = _buf10.getvalue()
 _pl10 = [ANSI.sub("", x) for x in text_lines(_s10)]
 ck("auto 拒绝给出规则号", any("H5" in x for x in _pl10), repr(_pl10))
-ck("auto 拒绝给出命中片段", any("命中: cp" in x for x in _pl10), repr(_pl10))
+ck("auto 拒绝给出目标片段(触发内容: cp)", any("触发内容: cp" in x for x in _pl10), repr(_pl10))
 ck("auto 拒绝不上屏处置话术(它给模型看)", "替代" not in _s10 and "不可回滚" not in _s10,
    repr(_s10)[:300])
 ck("auto 拒绝不回显命令正文", "/tmp/a" not in _s10, repr(_s10)[:300])
@@ -524,6 +525,15 @@ ck("auto 拒绝用统一前缀且是灰的", R3.STATUS_PREFIX in _s10 and GREY i
    repr(_s10)[:200])
 ck("auto 拒绝仍把话术交给模型(替代建议没丢)", "替代" in _ret10, repr(_ret10)[:200])
 ck("auto 拒绝只有一行(不摊成两段)", len(_pl10) == 1, repr(_pl10))
+
+ck("人话标签:路径确认 → 访问路径",
+   R4.mark_label_for("工作目录外 · 读取", "~/Desktop") == "访问路径"
+   and R4.mark_label_for("高危路径 · 写入", "/etc/hosts") == "访问路径")
+ck("人话标签:命令/人工确认/技能/MCP 各得其所(不再一律命中)",
+   R4.mark_label_for("高危命令(规则 H5)", "cp") == "触发内容"
+   and R4.mark_label_for("需要人工确认", "写入工作目录之外") == "触发原因"
+   and R4.mark_label_for("保存该技能", "技能 foo") == "操作对象"
+   and R4.mark_label_for("首次使用 MCP server「github」", "调用 ...") == "调用详情")
 
 print("=== 10b. 命中片段:常见权限弹窗必须给出『命中什么』(H5 重定向 / H14 普通安装) ===")
 # 用户实报:"有些权限弹窗依旧没有命中信息"。根因是两个规则的话术没拼 (命中: …):
@@ -580,7 +590,7 @@ _VERBS = {
     "skill_tool.py": ('ask="是否安装"', 'ask="是否覆盖"', 'ask="是否删除"'),
     "mcp_cmd.py": ('ask="是否添加"', 'ask="是否写入"'),
     "mcp_manage.py": ('ask="是否安装"', 'ask="是否删除"'),
-    "approve.py": ('ask="是否放行"',),
+    "approve.py": ('ask="是否允许%s此路径"',),
 }
 for _f, _want in _VERBS.items():
     _src = open(os.path.join(REPO, "wchat_py", _f), encoding="utf-8").read()

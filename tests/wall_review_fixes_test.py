@@ -123,7 +123,7 @@ try:
         _restore()
     ck("非 auto 写 /etc/hosts 走严格确认(标题高危路径,不再走普通工作目录外确认)",
        isinstance(_r4, str) and _got and _got[0][0] == "高危路径 · 写入"
-       and _got[0][2] == "是否放行", repr((_r4, _got)))
+       and _got[0][2] == "是否允许写入此路径", repr((_r4, _got)))
 
     # 非 auto 人工批准过的越界写要能记账(旧 _grant_path 用 auto_mode=full 被 P3 拒,记不上)
     _tw = os.path.join(_home, "Documents", "grant_mem.txt")

@@ -453,9 +453,38 @@ def mark_of(text):
     return m.group(1).strip() if m else ""
 
 
-def _titled_line(title, mark=""):
-    """`   └─ <红标题>[,命中: <片段>]` —— 拒绝提示与确认块的标题行共用。
+def mark_label_for(title, mark=""):
+    """给确认/拒绝块里的 mark 选一个人话标签(不再一律叫“命中”)。
 
+    命中是规则引擎术语;用户需要看到的是“访问路径 / 触发内容 / 触发原因 /
+    操作对象”。这里按标题 + mark 形态归一,调用方无需改钩子协议。
+    """
+    t = str(title or "")
+    m = str(mark or "")
+    if any(k in t for k in ("工作目录外", "高危路径")):
+        return "访问路径"
+    if "高危命令" in t:
+        return "触发内容"
+    if "需要人工确认" in t:
+        return "触发原因"
+    if "首次使用 MCP" in t:
+        return "调用详情"
+    if "清单" in t and "写入" in t:
+        return "清单路径"
+    if any(k in t for k in ("技能", "MCP", "server", "环境变量")) \
+            or any(k in m for k in ("技能 ", "server「")):
+        return "操作对象"
+    if any(k in t for k in ("越界", "硬墙", "拒绝")):
+        return "触发内容" if not m.startswith(("/", "~/")) else "访问路径"
+    if m.startswith(("/", "~/")):
+        return "访问路径"
+    return "详情"
+
+
+def _titled_line(title, mark="", mark_label=None):
+    """`   └─ <红标题>[,<标签>: <片段>]` —— 拒绝提示与确认块的标题行共用。
+
+    `mark_label` 不传时按 `mark_label_for(title, mark)` 自动选人话标签。
     `mark` 超宽时按**实测**剩余宽度截断:折行会把 `└─` 顶到第 0 列,
     看起来像从上一段输出里漏出来的(路径类 mark 很容易超宽)。
     """
@@ -463,7 +492,8 @@ def _titled_line(title, mark=""):
     head = "%s%s%s%s%s" % (GREY, STATUS_PREFIX, RED, title, ZERO)
     if not mark:
         return head
-    seg = ",命中: "
+    label = mark_label or mark_label_for(title, mark)
+    seg = ",%s: " % label
     avail = max(8, term_cols() - display_width(STATUS_PREFIX)
                 - display_width(title) - display_width(seg) - 1)
     if display_width(mark) > avail:
@@ -471,14 +501,14 @@ def _titled_line(title, mark=""):
     return head + "%s%s%s%s" % (GREY, seg, mark, ZERO)
 
 
-def reject_line(title, mark=""):
+def reject_line(title, mark="", mark_label=None):
     """打一行拒绝提示(**没有提问**,程序已直接拒,不等人回答)。
 
     auto 档的硬墙拒绝、路径越界拒绝走这里。形状与 `confirm_block` 的标题行
     完全一样 —— 用户无论在人机对话还是无人值守下,看到的是同一种提示。
     **不印处置建议**:那是给模型的,走工具返回值。
     """
-    sys.stdout.write("\033[2K" + _titled_line(title, mark) + "\n")
+    sys.stdout.write("\033[2K" + _titled_line(title, mark, mark_label) + "\n")
     sys.stdout.flush()
 
 
@@ -546,7 +576,7 @@ def read_line(question="", choices=None):
 
 
 def confirm_block(title, mark="", strict=False, ask="是否执行",
-                  default_yes=False, no_word="拒绝"):
+                  default_yes=False, no_word="拒绝", mark_label=None):
     """打印一条交互确认块并读入答案,返回是否批准。
 
     **所有 yes/no 提问都走这一份**(普通审批 / 硬墙升级 / read 档转人工 /
@@ -566,7 +596,7 @@ def confirm_block(title, mark="", strict=False, ask="是否执行",
     `no_word` 只是把"否"换个更贴切的说法(取消 / 不保存),不改判定。
     """
     mark = " ".join(str(mark or "").split())
-    sys.stdout.write("\033[2K" + _titled_line(title, mark) + "\n")
+    sys.stdout.write("\033[2K" + _titled_line(title, mark, mark_label) + "\n")
 
     if strict:
         tail = "(必须逐字 yes,n/回车 = %s): " % no_word

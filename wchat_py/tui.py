@@ -1628,8 +1628,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
 
+    def _confirm_button_labels(title, question=""):
+        """权限类弹窗按钮用动作词(允许/拒绝/授权),普通确认保留 是/否。"""
+        t = str(title or "")
+        q = str(question or "")
+        if any(k in t for k in ("工作目录外", "高危路径", "高危命令", "需要人工确认")):
+            return "允许 (y/Enter)", "拒绝 (n/Esc)"
+        if "授权" in t or "首次使用 MCP" in t or "授权" in q:
+            return "授权 (y/Enter)", "拒绝 (n/Esc)"
+        return "是 (y/Enter)", "否 (n/Esc)"
+
     class ConfirmModal(ModalScreen):
-        """小弹窗(类 window/mac 的小确认框):标题 + 问题 + 是/否。"""
+        """小弹窗(类 window/mac 的小确认框):标题 + 目标信息 + 问题 + 是/否。"""
         BINDINGS = [("y", "yes", "是"), ("n", "no", "否"),
                     ("escape", "no", "否"), ("enter", "yes", "是")]
 
@@ -1649,14 +1659,22 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     yield CloseX("✕", classes="closex")
                 yield _dialog_divider()
                 if self._mark:
-                    yield Label(Text("命中: " + self._mark), classes="mark")
+                    try:
+                        from wchat_py.render import mark_label_for as _mark_label_for
+                        _mlabel = _mark_label_for(self._title, self._mark)
+                    except Exception:
+                        _mlabel = "详情"
+                    with Vertical(classes="markbox"):
+                        yield Label(Text(_mlabel), classes="marklabel")
+                        yield Label(Text(self._mark), classes="markvalue")
                 with Horizontal(classes="row"):
                     _q = self._question or ""
                     _q = _q if _q.endswith(("?", "？")) else (_q + "?")
                     yield Label(Text(_q), classes="ask")
+                    _yes_lbl, _no_lbl = _confirm_button_labels(self._title, _q)
                     with Horizontal(classes="btns"):
-                        yield Button("是 (y/Enter)", variant="success", id="yes")
-                        yield Button("否 (n/Esc)", variant="error", id="no")
+                        yield Button(_yes_lbl, variant="success", id="yes")
+                        yield Button(_no_lbl, variant="error", id="no")
 
         def on_button_pressed(self, event):
             self.dismiss(event.button.id == "yes")
@@ -3151,11 +3169,16 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #input .text-area--selection { background: #3a6df0; color: #ffffff; }
         Screen > .screen--selection { background: #3a6df0; color: #ffffff; }
         ConfirmModal { align: center middle; background: $background 80%; }
-        /* 三段式布局:标题 / 命中 / 底行(提问 + 两个按钮)。 */
+        /* 三段式布局:标题 / 目标信息块 / 底行(提问 + 两个按钮)。 */
         ConfirmModal .dialog { width: 78; height: auto; max-height: 18; border: round #9a9a9a;
                                background: #262a31; padding: 1 2; }
         ConfirmModal .title { width: 1fr; text-style: bold; color: $text; }
-        ConfirmModal .mark { width: 1fr; color: #808080; margin-top: 1; }
+        /* 目标信息:弱灰标签 + 主文字加粗值,左侧一条细竖线形成独立信息块 */
+        ConfirmModal .markbox { width: 1fr; height: auto; margin-top: 1; padding-left: 1;
+                                border-left: solid #4a4a4a; }
+        ConfirmModal .marklabel { width: 1fr; height: 1; color: #808080; }
+        ConfirmModal .markvalue { width: 1fr; height: auto; color: #e6e6e6;
+                                  text-style: bold; }
         ConfirmModal .row { height: auto; margin-top: 1; }
         ConfirmModal .ask { width: 1fr; height: 3; content-align: left middle; color: $text; }
         ConfirmModal .btns { width: auto; height: auto; }

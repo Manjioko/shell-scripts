@@ -197,7 +197,7 @@ def _path_guard(path, mode, purpose=""):
                     "换方案继续,不要改写路径重试同一目标。" % (_act, _rule, _why))
         # 非 auto:P1/P2/LINK 与凭据/系统路径同一档,必须逐字 yes
         if not confirm_block("高危路径 · %s" % _act_word, mark=_show,
-                             strict=True, ask="是否放行"):
+                             strict=True, ask="是否允许%s此路径" % _act_word):
             _audit_decision(_rule, "human_deny")
             return "用户拒绝访问: %s" % path
         _audit_decision(_rule, "human_allow")
@@ -223,7 +223,7 @@ def _path_guard(path, mode, purpose=""):
             if under(p, _base):
                 return None
     if not confirm_block("工作目录外 · %s" % _act_word, mark=_show,
-                         strict=False, ask="是否放行"):
+                         strict=False, ask="是否允许%s此路径" % _act_word):
         reject_line("⛔ 用户拒绝%s" % _act, mark=_show)
         _audit_decision("OUT", "human_deny")
         return "用户拒绝访问工作目录外文件: %s" % path

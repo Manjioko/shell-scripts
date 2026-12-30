@@ -1462,6 +1462,92 @@ async def run_theme_checks():
             pass
 
 
+async def run_confirm_dialog_checks():
+    """权限确认弹窗:人话标签(访问路径/触发内容/触发原因...)、值高亮、提问/按钮语义化。"""
+    import threading
+    _fix_env()
+    print("=== 22. 权限确认弹窗:去『命中』术语 + 标签/值层级 + 语义化按钮 ===")
+
+    async def _open_and_inspect(title, mark, question, expect_label):
+        app = tui.make_app(lambda *a: None, banner="")
+        res = {}
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            th = threading.Thread(
+                target=lambda: res.__setitem__("v", app._confirm_blocking(title, mark, question)),
+                daemon=True)
+            th.start()
+            for _ in range(80):
+                await pilot.pause()
+                await asyncio.sleep(0.03)
+                if app.screen.__class__.__name__ == "ConfirmModal":
+                    break
+            sc = app.screen
+            _lt = sc.query_one(".marklabel").content
+            _lv = sc.query_one(".markvalue").content
+            _ltxt = getattr(_lt, "plain", str(_lt))
+            _lvtx = getattr(_lv, "plain", str(_lv))
+            _svg = app.export_screenshot()
+            ck("%s: 信息块标签=%s,值=%s(不再是 命中:)" % (title, expect_label, mark),
+               _ltxt == expect_label and _lvtx == mark and "命中" not in _svg,
+               repr((_ltxt, _lvtx, "命中" in _svg)))
+            _vst = sc.query_one(".markvalue").styles
+            ck("%s: 值用主文字色加粗、标签用弱灰(层级清楚)" % title,
+               "240, 240, 240" in str(_vst.color) and bool(_vst.text_style.bold)
+               and "144, 144, 144" in str(sc.query_one(".marklabel").styles.color),
+               repr((_vst.color, _vst.text_style,
+                     sc.query_one(".marklabel").styles.color)))
+            _btns = list(sc.query(".btns Button"))
+            ck("%s: 按钮语义化(允许/拒绝)且带快捷键" % title,
+               len(_btns) == 2
+               and any("允许" in str(b.label) and "Enter" in str(b.label) for b in _btns)
+               and any("拒绝" in str(b.label) and "Esc" in str(b.label) for b in _btns),
+               repr([str(b.label) for b in _btns]))
+            ck("%s: 明确问句(是否允许读取此路径?)" % title,
+               "是否允许读取此路径" in _svg, repr(question))
+            await pilot.press("n")
+            for _ in range(80):
+                await pilot.pause()
+                await asyncio.sleep(0.02)
+                if not th.is_alive():
+                    break
+            th.join(timeout=2)
+            ck("%s: 拒绝后返回 False" % title, res.get("v") is False, repr(res.get("v")))
+
+    await _open_and_inspect("工作目录外 · 读取", "~/Desktop", "是否允许读取此路径", "访问路径")
+
+    # 非权限弹窗保持 是/否,但同样不用『命中』
+    app = tui.make_app(lambda *a: None, banner="")
+    res = {}
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        th = threading.Thread(
+            target=lambda: res.__setitem__("v", app._confirm_blocking("保存该技能", "技能 foo", "是否保存")),
+            daemon=True)
+        th.start()
+        for _ in range(80):
+            await pilot.pause()
+            await asyncio.sleep(0.03)
+            if app.screen.__class__.__name__ == "ConfirmModal":
+                break
+        sc = app.screen
+        _lt = sc.query_one(".marklabel").content
+        _ltxt = getattr(_lt, "plain", str(_lt))
+        _btns = list(sc.query(".btns Button"))
+        ck("非权限弹窗:标签=操作对象,按钮仍是/否(语义贴合)",
+           _ltxt == "操作对象"
+           and any("是" in str(b.label) for b in _btns)
+           and any("否" in str(b.label) for b in _btns),
+           repr((_ltxt, [str(b.label) for b in _btns])))
+        await pilot.press("n")
+        for _ in range(80):
+            await pilot.pause()
+            await asyncio.sleep(0.02)
+            if not th.is_alive():
+                break
+        th.join(timeout=2)
+
+
 def main():
     try:
         asyncio.run(run_checks())
@@ -1535,6 +1621,12 @@ def main():
         import traceback
         traceback.print_exc()
         ck("深浅主题检查跑通(无异常)", False, repr(e))
+    try:
+        asyncio.run(run_confirm_dialog_checks())
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        ck("权限确认弹窗检查跑通(无异常)", False, repr(e))
     print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
     return 0 if F == 0 else 1
 
