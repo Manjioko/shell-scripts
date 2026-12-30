@@ -907,12 +907,14 @@ async def run_plus_button_checks():
                 await pilot.pause(); await asyncio.sleep(0.01)
             _t1 = inp.text
             _atts1 = list(app._attachments or [])
-            ck("点击 + 保留图片文本占位行并同步缩略图 tile",
-               len(_atts1) == 1 and _ph_img in _t1
+            _v1 = _t1.replace("\u200b", "")
+            ck("点击 + 图片显示短占位📋 [图1] 文件名(路径隐藏)并同步缩略图 tile",
+               len(_atts1) == 1 and "📋 [图1] a.png" in _v1
+               and _img not in _t1 and _img not in _v1
                and len(app.query(".att-tile")) == 1, repr((_atts1, _t1)))
             ck("点击 + 插入文本占位行(非图片文件保持原逻辑)", _ph_txt in _t1, repr(_t1))
-            ck("同批重复图片去重(占位行/附件列表各 1 条)",
-               len(_atts1) == 1 and _t1.count(_img) == 1, repr((_atts1, _t1)))
+            ck("同批重复图片去重(短占位/附件列表各 1 条)",
+               len(_atts1) == 1 and _v1.count("a.png") == 1, repr((_atts1, _t1)))
             ck("插完回焦输入框", inp.has_focus, "focused=%r" % (getattr(app.focused, "id", None),))
 
             # ③再点一次(同一批)→ 图片与文本都已存在 → 不新增
@@ -935,8 +937,10 @@ async def run_plus_button_checks():
             for _ in range(20):
                 await pilot.pause(); await asyncio.sleep(0.01)
             _t2 = inp.text
-            ck("Ctrl-F 多选:图片保留文本占位并同步缩略图",
-               len(app._attachments) == 1 and _ph_img in _t2
+            _v2 = _t2.replace("\u200b", "")
+            ck("Ctrl-F 多选:图片显示短占位📋 [图1] a.png(路径隐藏)并同步缩略图",
+               len(app._attachments) == 1 and "📋 [图1] a.png" in _v2
+               and _img not in _v2 and _img not in _t2
                and len(app.query(".att-tile")) == 1, repr((app._attachments, _t2)))
             ck("Ctrl-F 多选:文本占位插入", _ph_txt in _t2, repr(_t2))
     finally:

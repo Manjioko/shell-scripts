@@ -1292,6 +1292,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             # 上下已输入的内容被顶走,故折叠。
             self._pastes = {}
             self._paste_seq = 0
+            # 图片短占位映射: hidden_mark(\u200b*N) -> {path,name,source}
+            # 输入框只显示 📋 [图N] / 📋 [图N] abc.png;真实路径不外露,提交前原地还原为
+            # 旧的 📋 [图片] <路径> 占位行(parse_placeholders_full 协议不变)。
+            self._img_tokens = {}
+            self._img_seq = 0
+            self._syncing_img = False
 
         async def _on_key(self, event):
             """`/` 菜单打开时把 ↑↓/Esc/Tab 抢过来(焦点始终留在输入框,绝不让 OptionList 抢焦点)。
@@ -1410,8 +1416,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
                 return
-            text = self._restore_pastes(text)     # 粘贴占位 → 全文(在清空前、投递前换回)
+            text = self._expand_img_tokens(text)   # 短图片占位 → 旧 📋 [图片] path(原位、保序)
+            text = self._restore_pastes(text)      # 粘贴占位 → 全文(在清空前、投递前换回)
             self._pastes.clear()                   # 已提交:不再长期占用内存保存大段粘贴全文
+            self._img_tokens.clear()
+            self._img_seq = 0
             self.text = ""
             try:
                 app = getattr(self, "app", None)
@@ -1492,19 +1501,238 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     return self._delete_row(row + 1)
             return False
 
+        @staticmethod
+        def _short_display_name(name, limit=24):
+            name = str(name or "?")
+            try:
+                from wchat_py.render import display_width as _dw, ellipsis as _ell
+            except Exception:
+                _dw = lambda t: len(str(t or "")); _ell = lambda t, n: str(t or "")[:max(0, int(n))]
+            if _dw(name) <= limit:
+                return name
+            root, ext = os.path.splitext(name)
+            if _dw(ext) + 1 >= limit:
+                return _ell(name, limit)
+            return _ell(root, max(1, limit - _dw(ext))) + ext
+
+        def _img_line_info(self, line):
+            """识别新短占位行: 可见前缀 + 隐藏零宽标记(​*N) -> {mark, info}。"""
+            try:
+                s = str(line or "")
+                m = re.match(r"^([^\u200b]*)(\u200b+)$", s)
+                if not m:
+                    return None
+                vis, mark = m.group(1), m.group(2)
+                if not re.match(r"^📋 \[图\d+\](?: .*)?$", vis):
+                    return None
+                info = self._img_tokens.get(mark)
+                if info is None:
+                    return None
+                return {"mark": mark, "visible": vis, "info": info}
+            except Exception:
+                return None
+
+        def _img_display(self, index, info):
+            """第 index 个图片的可见短占位(不含隐藏标记):剪贴板图不露随机文件名。"""
+            if info.get("source") == "clip":
+                return "📋 [图%d]" % (index + 1)
+            name = info.get("name") or os.path.basename(str(info.get("path") or ""))
+            return "📋 [图%d] %s" % (index + 1, self._short_display_name(name))
+
+        def _current_img_entries(self):
+            out = []
+            for i, ln in enumerate(self.text.split("\n")):
+                d = self._img_line_info(ln)
+                if d is not None:
+                    out.append((i, d))
+            return out
+
+        def _prune_img_tokens(self):
+            live = {d["mark"] for _, d in self._current_img_entries()}
+            for k in list(self._img_tokens):
+                if k not in live:
+                    self._img_tokens.pop(k, None)
+            if not self._img_tokens:
+                self._img_seq = 0
+
+        def _renumber_img_placeholders(self):
+            """按文本中出现顺序重排短占位里的 图N 编号(增删/移动后与缩略图/【图N】一致)。"""
+            if getattr(self, "_syncing_img", False):
+                return
+            try:
+                lines = self.text.split("\n")
+                entries = []
+                for i, ln in enumerate(lines):
+                    d = self._img_line_info(ln)
+                    if d is not None:
+                        entries.append((i, d))
+                changed = False
+                for idx, (li, d) in enumerate(entries):
+                    new_line = self._img_display(idx, d["info"]) + d["mark"]
+                    if lines[li] != new_line:
+                        lines[li] = new_line
+                        changed = True
+                if changed:
+                    self._syncing_img = True
+                    try:
+                        row, col = self.cursor_location
+                        self.text = "\n".join(lines)
+                        try:
+                            self.cursor_location = (min(row, max(0, len(lines) - 1)), col)
+                        except Exception:
+                            pass
+                    finally:
+                        self._syncing_img = False
+            except Exception:
+                pass
+
+        def _sync_img_tokens_after_change(self):
+            if getattr(self, "_syncing_img", False):
+                return
+            self._prune_img_tokens()
+            self._renumber_img_placeholders()
+
+        def _image_paths_from_text(self, text=None):
+            """按文本顺序返回图片真实路径(新短占位 + 兼容旧 📋 [图片] path 行)。"""
+            txt = self.text if text is None else str(text)
+            try:
+                from wchat_py import repl as _repl
+                pre = _repl._PLACE_IMG
+            except Exception:
+                _repl = None
+                pre = "📋 [图片] "
+            paths = []
+            for ln in txt.split("\n"):
+                d = self._img_line_info(ln)
+                if d is not None:
+                    p = d["info"].get("path")
+                    if p:
+                        paths.append(p)
+                    continue
+                if ln.rstrip("\u200b").startswith(pre):
+                    try:
+                        p = (_repl._placeholder_path(ln, pre) if _repl is not None
+                             else ln.rstrip("\u200b")[len(pre):].strip())
+                    except Exception:
+                        p = ln.rstrip("\u200b")[len(pre):].strip()
+                    if p:
+                        paths.append(p)
+            return paths
+
+        def _image_line_rows(self):
+            rows = []
+            try:
+                from wchat_py import repl as _repl
+                pre = _repl._PLACE_IMG
+            except Exception:
+                pre = "📋 [图片] "
+            for i, ln in enumerate(self.text.split("\n")):
+                if self._img_line_info(ln) is not None or ln.rstrip("\u200b").startswith(pre):
+                    rows.append(i)
+            return rows
+
+        def add_image_placeholder(self, path, source="file", name=None):
+            """插入短图片占位(📋 [图N] / 📋 [图N] abc.png),真实路径只存隐藏映射表。"""
+            try:
+                path = os.path.abspath(os.path.expanduser(str(path)))
+            except Exception:
+                return False
+            if not path:
+                return False
+            self._prune_img_tokens()
+            for p in self._image_paths_from_text():
+                try:
+                    if os.path.abspath(os.path.expanduser(p)) == path:
+                        return False
+                except Exception:
+                    if p == path:
+                        return False
+            self._img_seq += 1
+            mark = self._PH_MARK * self._img_seq
+            info = {"path": path,
+                    "name": os.path.basename(path) or path,
+                    "source": source}
+            self._img_tokens[mark] = info
+            display = self._img_display(len(self._current_img_entries()), info)
+            try:
+                self._insert_placeholder_line(display + mark)
+            except Exception:
+                self._img_tokens.pop(mark, None)
+                return False
+            self._renumber_img_placeholders()
+            return True
+
+        def _expand_img_tokens(self, text):
+            """提交前把短占位还原成旧的 📋 [图片] <路径> 占位行(保持位置/顺序/解析协议不变)。"""
+            try:
+                from wchat_py import repl as _repl
+                pre = _repl._PLACE_IMG
+            except Exception:
+                pre = "📋 [图片] "
+            out = []
+            for ln in str(text or "").split("\n"):
+                d = self._img_line_info(ln)
+                if d is not None:
+                    out.append(pre + str(d["info"].get("path") or "") + self._PH_MARK)
+                else:
+                    out.append(ln)
+            return "\n".join(out)
+
+        def remove_image_placeholder(self, idx):
+            """删除第 idx 个图片占位行(新短占位或旧路径占位兼容),并重排编号。"""
+            rows = self._image_line_rows()
+            if not (0 <= idx < len(rows)):
+                return False
+            ok = self._delete_row(rows[idx])
+            if ok:
+                self._prune_img_tokens()
+                self._renumber_img_placeholders()
+            return bool(ok)
+
+        def clear_image_placeholders(self):
+            """清空所有图片占位行与隐藏映射(测试/重置用)。"""
+            keep = []
+            changed = False
+            for ln in self.text.split("\n"):
+                if self._img_line_info(ln) is not None:
+                    changed = True
+                    continue
+                keep.append(ln)
+            # 兼容旧路径占位
+            try:
+                from wchat_py import repl as _repl
+                pre = _repl._PLACE_IMG
+            except Exception:
+                pre = "📋 [图片] "
+            keep2 = []
+            for ln in keep:
+                if ln.rstrip("\u200b").startswith(pre):
+                    changed = True
+                    continue
+                keep2.append(ln)
+            if changed:
+                self.text = "\n".join(keep2)
+            self._img_tokens.clear()
+            self._img_seq = 0
+
         def _attach_paths(self, paths):
-            """把选/拖进来的路径各插一行占位(图片也保留文本占位,缩略图栏由它派生)。
-            去重基准覆盖已有文本占位行与缩略图附件,重复选同一路径不重复添加。"""
+            """把选/拖进来的路径各插一行占位:图片用短占位(📋 [图N] 名字,路径隐藏),
+            其他文件仍用文本占位行。去重覆盖新短占位、旧路径占位和已有附件。"""
             try:
                 from wchat_py import repl as _repl
             except Exception:
                 return
             seen = set()
             for ln in self.text.split("\n"):
-                _plain = ln.replace(self._PH_MARK, "")
+                _plain = ln.replace(self._PH_MARK, "").replace("\u2060", "")
                 for pre in (_repl._PLACE_IMG, _repl._PLACE_FILE, _repl._PLACE_SKIP):
                     if _plain.startswith(pre):
-                        seen.add(_plain[len(pre):].strip())
+                        _v = _plain[len(pre):].strip()
+                        try:
+                            _v = os.path.abspath(os.path.expanduser(_v))
+                        except Exception:
+                            pass
+                        seen.add(_v)
             for p in paths:
                 try:
                     p = os.path.abspath(os.path.expanduser(str(p)))
@@ -1514,7 +1742,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     continue
                 seen.add(p)
                 try:
-                    self._insert_placeholder_line(_repl._file_placeholder(p))
+                    if _repl._is_image(p):
+                        self.add_image_placeholder(p, source="file")
+                    else:
+                        self._insert_placeholder_line(_repl._file_placeholder(p))
                 except Exception:
                     pass
 
@@ -1572,8 +1803,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 path = None
             if path:
                 try:
-                    # 与 Ctrl-F 一致带零宽标记:整行原子删除;文本占位保留,缩略图栏从占位行进生
-                    self._insert_placeholder_line(_repl._PLACE_IMG + path)
+                    # 剪贴板截图用无文件名短占位(📋 [图N]);路径存隐藏映射表
+                    self.add_image_placeholder(path, source="clip")
                 except Exception:
                     pass
             else:
@@ -3790,22 +4021,23 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     text = ""
             try:
-                from wchat_py import repl as _repl
-                prefix = _repl._PLACE_IMG
+                inp = self.query_one("#input", ChatInput)
+                paths = inp._image_paths_from_text(text)
             except Exception:
-                prefix = "📋 [图片] "
-            paths = []
-            for ln in str(text or "").split("\n"):
                 try:
-                    if ln.rstrip("\u200b").startswith(prefix):
-                        try:
-                            p = _repl._placeholder_path(ln, prefix)
-                        except Exception:
-                            p = ln.rstrip("\u200b")[len(prefix):].strip()
-                        if p:
-                            paths.append(p)
+                    from wchat_py import repl as _repl
+                    prefix = _repl._PLACE_IMG
                 except Exception:
-                    continue
+                    prefix = "📋 [图片] "
+                paths = []
+                for ln in str(text or "").split("\n"):
+                    try:
+                        if ln.rstrip("\u200b").startswith(prefix):
+                            p = _repl._placeholder_path(ln, prefix)
+                            if p:
+                                paths.append(p)
+                    except Exception:
+                        continue
             prev_paths = [a.get("path") for a in self._attachments]
             if paths == prev_paths:
                 return
@@ -3823,8 +4055,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._refresh_attachments()
 
         def _add_image_attachment(self, path):
-            """在输入框当前光标处插入一行图片占位(与粘贴/选图同一条路径)。
-            去重后返回是否新增;占位行会触发缩略图栏同步显示。"""
+            """在输入框当前光标处插入一行短图片占位(📋 [图N] / 📋 [图N] 名字)。
+            去重后返回是否新增;显示占位同步驱动缩略图栏,真实路径留在隐藏映射。"""
             try:
                 path = os.path.abspath(os.path.expanduser(str(path)))
             except Exception:
@@ -3832,21 +4064,17 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if not path:
                 return False
             try:
-                from wchat_py import repl as _repl
                 inp = self.query_one("#input", ChatInput)
-            except Exception:
-                return False
-            try:
-                prefix = _repl._PLACE_IMG
-                if any(ln.rstrip("\u200b") == (prefix + path).rstrip("\u200b")
-                       for ln in inp.text.split("\n")):
-                    self._sync_attachments_from_text(inp.text)
-                    return False
-                inp._insert_placeholder_line(prefix + path)
+                added = inp.add_image_placeholder(path, source="file")
                 self._sync_attachments_from_text(inp.text)
-                if self._attachments:
+                if added and self._attachments:
                     self._select_attachment(len(self._attachments) - 1)
-                return True
+                elif not added:
+                    for i, a in enumerate(self._attachments):
+                        if a.get("path") == path:
+                            self._select_attachment(i)
+                            break
+                return bool(added)
             except Exception:
                 return False
 
@@ -3861,23 +4089,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     pass
 
         def _remove_attachment(self, idx):
-            """删除第 idx 个缩略图 = 删除输入框里对应的 `📋 [图片]` 占位行。"""
+            """删除第 idx 个缩略图 = 删除输入框里对应的图片占位行(短占位/旧路径占位均可)。"""
             if not (0 <= idx < len(self._attachments)):
                 return
             try:
-                from wchat_py import repl as _repl
                 inp = self.query_one("#input", ChatInput)
-                lines = inp.text.split("\n")
-                occ = [i for i, ln in enumerate(lines)
-                       if ln.rstrip("\u200b").startswith(_repl._PLACE_IMG)]
-                if 0 <= idx < len(occ):
-                    li = occ[idx]
-                    if not inp._delete_row(li):
-                        inp.text = "\n".join(lines[:li] + lines[li + 1:])
-            except Exception:
-                pass
-            try:
-                inp = self.query_one("#input", ChatInput)
+                inp.remove_image_placeholder(idx)
                 self._sync_attachments_from_text(inp.text)
                 inp.focus()
             except Exception:
@@ -3886,11 +4103,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def _clear_attachments(self):
             """清掉输入框里所有图片占位行并同步缩略图栏(测试/重置用)。"""
             try:
-                from wchat_py import repl as _repl
                 inp = self.query_one("#input", ChatInput)
-                lines = [ln for ln in inp.text.split("\n")
-                         if not ln.rstrip("\u200b").startswith(_repl._PLACE_IMG)]
-                inp.text = "\n".join(lines)
+                inp.clear_image_placeholders()
                 self._sync_attachments_from_text(inp.text)
             except Exception:
                 self._attachments = []
@@ -5303,9 +5517,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if ta is None or getattr(ta, "id", None) != "input":
                 return
             try:
-                self._sync_attachments_from_text(ta.text)
+                inp = self.query_one("#input", ChatInput)
+                inp._sync_img_tokens_after_change()
+                self._sync_attachments_from_text(inp.text)
             except Exception:
-                pass
+                try:
+                    self._sync_attachments_from_text(ta.text)
+                except Exception:
+                    pass
             # 二级菜单期间不因文本事件把用户踢回一级(用户应在选项间导航);只有文本被清空才收起。
             if getattr(self, "_slash_level", 1) == 2:
                 if not (ta.text or "").strip():
