@@ -1411,15 +1411,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     pass
                 return
             text = self._restore_pastes(text)     # 粘贴占位 → 全文(在清空前、投递前换回)
-            # 图片附件栏 → 拼回原有占位行(保持 parse_placeholders_full / 非 TUI 管线不变)
-            app = getattr(self, "app", None)
-            if app is not None and hasattr(app, "_serialize_attachments"):
-                try:
-                    text = app._serialize_attachments(text)
-                except Exception:
-                    pass
             self._pastes.clear()                   # 已提交:不再长期占用内存保存大段粘贴全文
             self.text = ""
+            try:
+                app = getattr(self, "app", None)
+                if app is not None and hasattr(app, "_sync_attachments_from_text"):
+                    app._sync_attachments_from_text("")
+            except Exception:
+                pass
             try:
                 self.cursor_location = (0, 0)
             except Exception:
@@ -1494,8 +1493,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             return False
 
         def _attach_paths(self, paths):
-            """把选/拖进来的路径分流:图片进缩略图栏,其他文件仍插入文本占位行(原子删除)。
-            去重基准同时覆盖文本占位行和已有图片附件,重复选同一路径不重复添加。"""
+            """把选/拖进来的路径各插一行占位(图片也保留文本占位,缩略图栏由它派生)。
+            去重基准覆盖已有文本占位行与缩略图附件,重复选同一路径不重复添加。"""
             try:
                 from wchat_py import repl as _repl
             except Exception:
@@ -1506,13 +1505,6 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 for pre in (_repl._PLACE_IMG, _repl._PLACE_FILE, _repl._PLACE_SKIP):
                     if _plain.startswith(pre):
                         seen.add(_plain[len(pre):].strip())
-            app = getattr(self, "app", None)
-            if app is not None:
-                for att in (getattr(app, "_attachments", None) or []):
-                    try:
-                        seen.add(att.get("path"))
-                    except Exception:
-                        pass
             for p in paths:
                 try:
                     p = os.path.abspath(os.path.expanduser(str(p)))
@@ -1522,24 +1514,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     continue
                 seen.add(p)
                 try:
-                    if _repl._is_image(p) and app is not None and hasattr(app, "_add_image_attachment"):
-                        app._add_image_attachment(p)
-                    else:
-                        self._insert_placeholder_line(_repl._file_placeholder(p))
+                    self._insert_placeholder_line(_repl._file_placeholder(p))
                 except Exception:
                     pass
 
         def action_delete_left(self):
-            """退格:文本为空且无选区时优先撤掉最后一张图片附件;文本占位行仍整行删。"""
-            if not self.read_only and not self.text and self.selection.is_empty:
-                app = getattr(self, "app", None)
-                atts = getattr(app, "_attachments", None) if app is not None else None
-                if atts:
-                    try:
-                        app._remove_attachment(len(atts) - 1)
-                        return
-                    except Exception:
-                        pass
+            """退格:占位行整段删除(一次性)。默认行为逐字符删,用户实测删一张图要按几十下。"""
             if not self.read_only and self._atomic_delete(forward=False):
                 return
             super().action_delete_left()
@@ -1592,12 +1572,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 path = None
             if path:
                 try:
-                    app = getattr(self, "app", None)
-                    if app is not None and hasattr(app, "_add_image_attachment"):
-                        app._add_image_attachment(path)
-                    else:
-                        # 兜底:没有 App 挂载时仍走旧占位行
-                        self._insert_placeholder_line(_repl._PLACE_IMG + path)
+                    # 与 Ctrl-F 一致带零宽标记:整行原子删除;文本占位保留,缩略图栏从占位行进生
+                    self._insert_placeholder_line(_repl._PLACE_IMG + path)
                 except Exception:
                     pass
             else:
@@ -3617,6 +3593,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._attachments = []
             self._att_sel = -1
             self._att_tiles = []
+            self._att_cache = {}          # path -> 解码/缩略图缓存(按占位行顺序派生显示)
 
         # ---- 输入框图片附件:缩略图生成 / 栏刷新 / 预览 / 提交序列化 ----
         def _load_attachment_thumb(self, att):
@@ -3664,6 +3641,17 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception as e:
                 att["error"] = str(e) or "decode failed"
 
+        def _attachment_for_path(self, path):
+            """按路径取附件信息(含 9×3 缩略图),结果缓存在 self._att_cache。"""
+            cache = self._att_cache
+            if path in cache:
+                return cache[path]
+            att = {"path": path, "name": os.path.basename(path) or path,
+                   "w": 0, "h": 0, "thumb": None, "error": ""}
+            self._load_attachment_thumb(att)
+            cache[path] = att
+            return att
+
         def _refresh_attachments(self):
             """按 self._attachments 重建缩略图栏;无附件时折叠隐藏不占布局高度。"""
             try:
@@ -3693,25 +3681,74 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
+        def _sync_attachments_from_text(self, text=None):
+            """从输入框文本里的 `📋 [图片]` 占位行派生缩略图栏(文本是唯一真相源:
+            保留占位行位置/顺序、提交解析与原子删除完全沿用旧管线;缩略图只是可视化)。"""
+            if text is None:
+                try:
+                    text = self.query_one("#input", ChatInput).text
+                except Exception:
+                    text = ""
+            try:
+                from wchat_py import repl as _repl
+                prefix = _repl._PLACE_IMG
+            except Exception:
+                prefix = "📋 [图片] "
+            paths = []
+            for ln in str(text or "").split("\n"):
+                try:
+                    if ln.rstrip("\u200b").startswith(prefix):
+                        try:
+                            p = _repl._placeholder_path(ln, prefix)
+                        except Exception:
+                            p = ln.rstrip("\u200b")[len(prefix):].strip()
+                        if p:
+                            paths.append(p)
+                except Exception:
+                    continue
+            prev_paths = [a.get("path") for a in self._attachments]
+            if paths == prev_paths:
+                return
+            prev_n = len(prev_paths)
+            new_atts = [self._attachment_for_path(p) for p in paths]
+            self._attachments = new_atts
+            if not new_atts:
+                self._att_sel = -1
+            elif prev_n == 0 or len(new_atts) > prev_n:
+                self._att_sel = len(new_atts) - 1
+            elif self._att_sel >= len(new_atts):
+                self._att_sel = len(new_atts) - 1
+            elif self._att_sel < 0:
+                self._att_sel = 0
+            self._refresh_attachments()
+
         def _add_image_attachment(self, path):
-            """添加图片附件(去重);自动生成缩略图并选中新附件。返回是否新增。"""
+            """在输入框当前光标处插入一行图片占位(与粘贴/选图同一条路径)。
+            去重后返回是否新增;占位行会触发缩略图栏同步显示。"""
             try:
                 path = os.path.abspath(os.path.expanduser(str(path)))
             except Exception:
                 return False
             if not path:
                 return False
-            for i, a in enumerate(self._attachments):
-                if a.get("path") == path:
-                    self._select_attachment(i)
+            try:
+                from wchat_py import repl as _repl
+                inp = self.query_one("#input", ChatInput)
+            except Exception:
+                return False
+            try:
+                prefix = _repl._PLACE_IMG
+                if any(ln.rstrip("\u200b") == (prefix + path).rstrip("\u200b")
+                       for ln in inp.text.split("\n")):
+                    self._sync_attachments_from_text(inp.text)
                     return False
-            att = {"path": path, "name": os.path.basename(path) or path,
-                   "w": 0, "h": 0, "thumb": None, "error": ""}
-            self._load_attachment_thumb(att)
-            self._attachments.append(att)
-            self._att_sel = len(self._attachments) - 1
-            self._refresh_attachments()
-            return True
+                inp._insert_placeholder_line(prefix + path)
+                self._sync_attachments_from_text(inp.text)
+                if self._attachments:
+                    self._select_attachment(len(self._attachments) - 1)
+                return True
+            except Exception:
+                return False
 
         def _select_attachment(self, idx):
             if not (0 <= idx < len(self._attachments)):
@@ -3724,26 +3761,41 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     pass
 
         def _remove_attachment(self, idx):
+            """删除第 idx 个缩略图 = 删除输入框里对应的 `📋 [图片]` 占位行。"""
             if not (0 <= idx < len(self._attachments)):
                 return
             try:
-                self._attachments.pop(idx)
+                from wchat_py import repl as _repl
+                inp = self.query_one("#input", ChatInput)
+                lines = inp.text.split("\n")
+                occ = [i for i, ln in enumerate(lines)
+                       if ln.rstrip("\u200b").startswith(_repl._PLACE_IMG)]
+                if 0 <= idx < len(occ):
+                    li = occ[idx]
+                    if not inp._delete_row(li):
+                        inp.text = "\n".join(lines[:li] + lines[li + 1:])
             except Exception:
-                return
-            if self._att_sel >= len(self._attachments):
-                self._att_sel = len(self._attachments) - 1
-            if self._att_sel < 0:
-                self._att_sel = 0
-            self._refresh_attachments()
+                pass
             try:
-                self.query_one("#input", ChatInput).focus()
+                inp = self.query_one("#input", ChatInput)
+                self._sync_attachments_from_text(inp.text)
+                inp.focus()
             except Exception:
                 pass
 
         def _clear_attachments(self):
-            self._attachments = []
-            self._att_sel = -1
-            self._refresh_attachments()
+            """清掉输入框里所有图片占位行并同步缩略图栏(测试/重置用)。"""
+            try:
+                from wchat_py import repl as _repl
+                inp = self.query_one("#input", ChatInput)
+                lines = [ln for ln in inp.text.split("\n")
+                         if not ln.rstrip("\u200b").startswith(_repl._PLACE_IMG)]
+                inp.text = "\n".join(lines)
+                self._sync_attachments_from_text(inp.text)
+            except Exception:
+                self._attachments = []
+                self._att_sel = -1
+                self._refresh_attachments()
 
         def _open_image_preview(self, idx):
             if not (0 <= idx < len(self._attachments)):
@@ -3754,25 +3806,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
         def _serialize_attachments(self, text):
-            """提交前把缩略图附件拼回原有 `📋 [图片] <路径>\u200b` 占位行并清空附件栏。
-            这样 parse_placeholders_full / 非 TUI / 历史与图片输入管线完全不变。"""
-            if not self._attachments:
-                return text
-            try:
-                from wchat_py import repl as _repl
-                ph = _repl._PLACE_IMG
-            except Exception:
-                ph = "📋 [图片] "
-            mark = getattr(ChatInput, "_PH_MARK", "\u200b")
-            lines = [ph + str(a.get("path") or "") + mark for a in self._attachments]
-            prefix = str(text or "")
-            if prefix and not prefix.endswith("\n"):
-                prefix += "\n"
-            out = prefix + "\n".join(lines) + "\n"
-            self._attachments = []
-            self._att_sel = -1
-            self._refresh_attachments()
-            return out
+            """兼容旧调用:图片占位行始终保留在输入框文本里,提交时无需再拼接。"""
+            return text
 
         def compose(self) -> ComposeResult:
             # 三栏并置(左:目录 / 中:文件预览 / 右:#contentbox 内容区)。
@@ -5075,13 +5110,17 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._slash_accept_at(event.option_index)
 
         def on_text_area_changed(self, event):
-            """输入框内容变化 → 刷新 `/` 菜单。只有主输入框(#input)才触发(弹窗里的 Input 不是 TextArea)。"""
+            """输入框内容变化 → 同步缩略图栏 + 刷新 `/` 菜单。只有主输入框(#input)才触发。"""
             try:
                 ta = event.text_area
             except Exception:
                 ta = None
             if ta is None or getattr(ta, "id", None) != "input":
                 return
+            try:
+                self._sync_attachments_from_text(ta.text)
+            except Exception:
+                pass
             # 二级菜单期间不因文本事件把用户踢回一级(用户应在选项间导航);只有文本被清空才收起。
             if getattr(self, "_slash_level", 1) == 2:
                 if not (ta.text or "").strip():

@@ -900,18 +900,19 @@ async def run_plus_button_checks():
             ck("#plusbtn 保留固定 3 格点击热区(emoji 宽度差异由热区兜底)",
                plus.region.width == 3, repr(plus.region))
 
-            # ②③④ 点击 + → 图片进缩略图栏、文本仍插占位行;重复路径去重;回焦输入框
+            # ②③④ 点击 + → 图片保留文本占位 + 同步缩略图栏;文本仍插占位行;去重;回焦
             inp.text = ""
             await pilot.click("#plusbtn")
             for _ in range(20):
                 await pilot.pause(); await asyncio.sleep(0.01)
             _t1 = inp.text
             _atts1 = list(app._attachments or [])
-            ck("点击 + 把图片放进缩略图栏(文本不出现图片占位)",
-               len(_atts1) == 1 and _ph_img not in _t1 and _img not in _t1
+            ck("点击 + 保留图片文本占位行并同步缩略图 tile",
+               len(_atts1) == 1 and _ph_img in _t1
                and len(app.query(".att-tile")) == 1, repr((_atts1, _t1)))
             ck("点击 + 插入文本占位行(非图片文件保持原逻辑)", _ph_txt in _t1, repr(_t1))
-            ck("同批重复图片去重(附件列表只有 1 条)", len(_atts1) == 1, repr(_atts1))
+            ck("同批重复图片去重(占位行/附件列表各 1 条)",
+               len(_atts1) == 1 and _t1.count(_img) == 1, repr((_atts1, _t1)))
             ck("插完回焦输入框", inp.has_focus, "focused=%r" % (getattr(app.focused, "id", None),))
 
             # ③再点一次(同一批)→ 图片与文本都已存在 → 不新增
@@ -934,8 +935,8 @@ async def run_plus_button_checks():
             for _ in range(20):
                 await pilot.pause(); await asyncio.sleep(0.01)
             _t2 = inp.text
-            ck("Ctrl-F 多选:图片进缩略图栏(不写文本占位)",
-               len(app._attachments) == 1 and _ph_img not in _t2
+            ck("Ctrl-F 多选:图片保留文本占位并同步缩略图",
+               len(app._attachments) == 1 and _ph_img in _t2
                and len(app.query(".att-tile")) == 1, repr((app._attachments, _t2)))
             ck("Ctrl-F 多选:文本占位插入", _ph_txt in _t2, repr(_t2))
     finally:

@@ -481,9 +481,11 @@ async def _meta_path_check():
                 inp.action_paste_image()
                 await pilot.pause(); await pilot.pause()
                 _atts = list(getattr(app, "_attachments", []) or [])
-                ck("Ctrl+V 粘贴图片进入缩略图栏(不再插文本占位行)",
-                   len(_atts) == 1 and inp.text == ""
-                   and _atts[0].get("path", "").endswith("probe_img.png"), repr((_atts, inp.text)))
+                ck("Ctrl+V 粘贴图片:保留文本占位行并同步缩略图栏",
+                   len(_atts) == 1
+                   and "📋 [图片] /tmp/probe_img.png" in inp.text
+                   and _atts[0].get("path", "").endswith("probe_img.png"),
+                   repr((_atts, inp.text)))
                 ck("不可解码/无效图片在缩略图栏降级为文字 chip",
                    len(app.query(".att-fallback")) >= 1
                    and "[图1]" in str(app.query_one(".att-fallback").content), repr(app.query(".att-fallback")))
@@ -1041,33 +1043,38 @@ async def _atomic_del_check():
         _o_pick = _repl._pick_files
         _repl._pick_files = lambda: [_img]
         try:
-            # 场景 1:空输入选图 → 进入缩略图栏;文本为空时退格撤掉最后一张附件
+            # 场景 1:空输入选图 → 文本占位行保留 + 缩略图栏同步;退格整行删且缩略图消失
             inp.text = ""
             inp.action_pick_file()
             await pilot.pause(); await pilot.pause()
-            ck("选图后进入缩略图栏(不写文本占位行)",
-               len(app._attachments) == 1 and inp.text == ""
-               and len(app.query(".att-tile")) == 1, repr((app._attachments, inp.text)))
-            ck("选图后焦点/光标仍留在输入框", inp.cursor_location == (0, 0), repr(inp.cursor_location))
+            _ph = _repl._file_placeholder(_img)
+            ck("选图后占位行进入输入框(文本占位保留)", _ph in inp.text, repr(inp.text))
+            ck("占位行带零宽原子标记", "\u200b" in inp.text, repr(inp.text))
+            ck("选图后光标落在占位行下一行行首", inp.cursor_location == (1, 0), repr(inp.cursor_location))
+            ck("选图后同步出现 1 个缩略图 tile",
+               len(app._attachments) == 1 and len(app.query(".att-tile")) == 1,
+               repr((app._attachments, len(app.query(".att-tile")))))
             await pilot.press("backspace")
             await pilot.pause(); await pilot.pause()
-            ck("空输入退格一次撤掉最后一张图片附件", not app._attachments
-               and len(app.query(".att-tile")) == 0 and inp.text == "", repr((app._attachments, inp.text)))
+            ck("退格一次整行删掉选中图片(不留残字)", inp.text.strip("\n") == "", repr(inp.text))
+            ck("整行删除后缩略图栏同步清空", not app._attachments
+               and len(app.query(".att-tile")) == 0, repr(app._attachments))
+            ck("整行删除后光标回到 (0,0)", inp.cursor_location == (0, 0), repr(inp.cursor_location))
 
-            # 场景 2:已有正文 + 选图 → 图进缩略图栏,正文不动;点「× 删除」只删附件
+            # 场景 2:占位行前已有正文 → 只删占位行,正文保留;缩略图同步移除
             inp.text = "hi"
             inp.move_cursor((0, 2))
             inp.action_pick_file()
             await pilot.pause(); await pilot.pause()
-            ck("正文+缩略图同时存在(正文不混入图片占位)",
-               inp.text == "hi" and len(app._attachments) == 1
-               and len(app.query(".att-tile")) == 1, repr((inp.text, app._attachments)))
-            await pilot.click(".att-del")
+            ck("正文+占位行同时存在", "hi" in inp.text and _ph in inp.text, repr(inp.text))
+            ck("正文+占位行同时有 1 个缩略图 tile",
+               len(app._attachments) == 1 and len(app.query(".att-tile")) == 1,
+               repr((app._attachments, len(app.query(".att-tile")))))
+            await pilot.press("backspace")
             await pilot.pause(); await pilot.pause()
-            ck("点「× 删除」只删附件、正文保留(hi)",
-               inp.text == "hi" and not app._attachments
-               and len(app.query(".att-tile")) == 0, repr((inp.text, app._attachments)))
-            inp.text = ""
+            ck("退格只删占位行、保留正文(hi)", inp.text.strip("\n") == "hi", repr(inp.text))
+            ck("占位行删除后缩略图同步消失", not app._attachments
+               and len(app.query(".att-tile")) == 0, repr(app._attachments))
         finally:
             _repl._pick_files = _o_pick
 
@@ -1086,20 +1093,22 @@ async def _atomic_del_check():
         await pilot.pause()
         ck("Delete 键在占位行首 → 整行删除", inp.text == "", repr(inp.text))
 
-        # 场景 5:Ctrl+V 粘贴图片 → 缩略图栏;空输入退格撤掉
+        # 场景 5:Ctrl+V 粘贴图片:文本占位行 + 缩略图栏同步;退格整行删
         _oc = _ibo._clip_image_file
         _ibo._clip_image_file = lambda d: "/tmp/probe_img2.png"
         try:
             inp.text = ""
             inp.action_paste_image()
             await pilot.pause(); await pilot.pause()
-            ck("粘贴图片进入缩略图栏(文本保持为空)",
-               len(app._attachments) == 1 and inp.text == "",
-               repr((app._attachments, inp.text)))
+            ck("粘贴图片插入占位行(带零宽标记)+ 缩略图栏同步",
+               "📋 [图片] /tmp/probe_img2.png" in inp.text and "\u200b" in inp.text
+               and len(app._attachments) == 1 and len(app.query(".att-tile")) == 1,
+               repr((inp.text, app._attachments)))
             await pilot.press("backspace")
             await pilot.pause(); await pilot.pause()
-            ck("粘贴图片后空输入一次退格撤掉", not app._attachments and inp.text == "",
-               repr((app._attachments, inp.text)))
+            ck("粘贴图片一次退格整行删掉且缩略图同步清空",
+               inp.text.strip("\n") == "" and not app._attachments
+               and len(app.query(".att-tile")) == 0, repr((inp.text, app._attachments)))
         finally:
             _ibo._clip_image_file = _oc
             app._clear_attachments()
@@ -1583,8 +1592,9 @@ async def _input_paste_confirm_check():
             for _ in range(30):
                 await pilot.pause()
                 await asyncio.sleep(0.01)
-            ck("T4 空粘贴触发剪贴板图片抓取(进缩略图栏)",
-               len(app._attachments) == 1 and inp.text == ""
+            ck("T4 空粘贴触发剪贴板图片抓取(占位行 + 缩略图同步)",
+               len(app._attachments) == 1
+               and "📋 [图片] /tmp/probe_img.png" in inp.text
                and app._attachments[0].get("path", "").endswith("probe_img.png"),
                repr((app._attachments, inp.text)))
             _ibo._clip_image_file = lambda d: None
@@ -1690,8 +1700,9 @@ async def _app_paste_check():
             app.post_message(_ev21.Paste(_fp))
             for _ in range(20):
                 await pilot.pause()
-            ck("21 粘贴现存图片路径 → 进入缩略图栏(不再写文本占位)",
-               len(app._attachments) == 1 and inp.text == ""
+            ck("21 粘贴现存图片路径 → 保留文本占位并同步缩略图栏",
+               len(app._attachments) == 1
+               and ("📋 [图片] " + _fp) in inp.text
                and os.path.abspath(_fp) == app._attachments[0].get("path"),
                repr((app._attachments, inp.text)))
         finally:
@@ -3539,12 +3550,13 @@ async def _attachment_strip_check():
             await _settle()
             atts = list(app._attachments)
             _ph_txt = _repl._file_placeholder(txt)
-            ck("32 选图/文本分流:2 张图片进缩略图栏(去重),txt 仍插文本占位行",
+            ck("32 选图/文本:图片保留文本占位行(按序、去重)并同步 2 个缩略图,txt 仍插占位行",
                len(atts) == 2
                and [a.get("path") for a in atts] == [os.path.abspath(p1), os.path.abspath(p2)]
                and _ph_txt in inp.text
-               and _repl._PLACE_IMG not in inp.text
-               and os.path.abspath(p1) not in inp.text,
+               and inp.text.count(_repl._PLACE_IMG) == 2
+               and inp.text.count(os.path.abspath(p1)) == 1
+               and inp.text.find(os.path.abspath(p1)) < inp.text.find(os.path.abspath(p2)),
                repr((atts, inp.text)))
             ck("32 图片尺寸解码正确(120×80 / 60×90)",
                [(a.get("w"), a.get("h")) for a in atts] == [(120, 80), (60, 90)],
@@ -3648,25 +3660,41 @@ async def _attachment_strip_check():
             # 点第 3 个「× 删除」删除坏图 → 剩余 2 张并重新编号/选中
             list(app.query(".att-del"))[2].on_click(_Ev(1))
             await _settle()
-            ck("32 点「× 删除」移除对应附件并重新编号",
+            ck("32 点「× 删除」移除对应附件/占位行并重新编号",
                len(app._attachments) == 2
                and [a.get("path") for a in app._attachments]
                    == [os.path.abspath(p1), os.path.abspath(p2)]
-               and len(app.query(".att-tile")) == 2,
-               repr(app._attachments))
+               and len(app.query(".att-tile")) == 2
+               and bad not in inp.text and inp.text.count(_repl._PLACE_IMG) == 2,
+               repr((app._attachments, inp.text)))
 
-            # 提交:缩略图栏序列化回原有占位行,parse_placeholders_full 能还原 2 张图
-            inp.text = "看看这个"
+            # 按用户真实场景:文字里引用两张图的位置(占位行保留在文本中 -> 可任意排布引用)
+            _ph_lines = [ln for ln in inp.text.split("\n")
+                         if ln.rstrip("\u200b").startswith(_repl._PLACE_IMG)]
+            ck("32 两张图占位行保留在输入框中(可引用/排布)",
+               len(_ph_lines) == 2
+               and os.path.abspath(p1) in _ph_lines[0]
+               and os.path.abspath(p2) in _ph_lines[1],
+               repr(_ph_lines))
+            inp.text = ("请帮我看下这张图的内容\n" + _ph_lines[0]
+                        + "\n然后根据\n" + _ph_lines[1] + "\n来写后续代码")
+            await _settle()
+            ck("32 调整正文位置后缩略图仍同步 2 张",
+               len(app._attachments) == 2 and len(app.query(".att-tile")) == 2,
+               repr((len(app._attachments), len(app.query(".att-tile")))))
             await pilot.press("enter")
             await _settle(6)
             _sent = seen[-1] if seen else ""
             _parsed_text, _parsed_imgs, _parsed_warns = _repl.parse_placeholders_full(_sent)
-            ck("32 提交时序列化回 📋 [图片] 占位行并保留正文",
-               "看看这个" in _sent
+            ck("32 提交保留占位符位置:正文三句完整,parse 后图片按占位顺序还原",
+               "请帮我看下这张图的内容" in _sent
+               and "然后根据" in _sent and "来写后续代码" in _sent
                and _sent.count(_repl._PLACE_IMG) == 2
+               and _sent.find(os.path.abspath(p1)) < _sent.find(os.path.abspath(p2))
                and [os.path.abspath(x) for x in _parsed_imgs]
                    == [os.path.abspath(p1), os.path.abspath(p2)]
-               and "看看这个" in _parsed_text,
+               and "请帮我看下这张图的内容" in _parsed_text
+               and "然后根据" in _parsed_text and "来写后续代码" in _parsed_text,
                repr((_sent, _parsed_imgs, _parsed_text)))
             ck("32 提交后附件栏清空并收起(输入框恢复 4 行)",
                not app._attachments and len(app.query(".att-tile")) == 0
@@ -3681,12 +3709,14 @@ async def _attachment_strip_check():
             await _settle()
             list(app.query(".att-del"))[0].on_click(_Ev(1))
             await _settle()
-            ck("32 删除第 1 张后只剩 pic2 且编号/选中重排为 ▍1",
+            ck("32 删除第 1 张后只剩 pic2 占位行与缩略图,编号重排为 ▍1",
                len(app._attachments) == 1
                and app._attachments[0].get("path") == os.path.abspath(p2)
                and len(app.query(".att-tile")) == 1
-               and _plain(app.query_one(".att-idx")) == "▍1",
-               repr((app._attachments, _plain(app.query_one(".att-idx")) if app.query(".att-idx") else None)))
+               and _plain(app.query_one(".att-idx")) == "▍1"
+               and os.path.abspath(p1) not in inp.text
+               and os.path.abspath(p2) in inp.text,
+               repr((app._attachments, inp.text, _plain(app.query_one(".att-idx")) if app.query(".att-idx") else None)))
             _t = app.query_one(".att-tile")
             try:
                 _t.focus()
@@ -3695,11 +3725,13 @@ async def _attachment_strip_check():
             await pilot.pause()
             await pilot.press("backspace")
             await _settle()
-            ck("32 聚焦缩略图按 Backspace 删除附件,栏隐藏、输入框恢复 4 行",
+            ck("32 聚焦缩略图按 Backspace 删除附件及占位行,栏隐藏、输入框恢复 4 行",
                not app._attachments and len(app.query(".att-tile")) == 0
+               and _repl._PLACE_IMG not in inp.text
                and str(bar.styles.display) == "none"
                and app.query_one("#inputrow").region.height == 4,
-               repr((app._attachments, bar.styles.display, app.query_one("#inputrow").region)))
+               repr((app._attachments, inp.text, bar.styles.display,
+                     app.query_one("#inputrow").region)))
     finally:
         _repl._pick_files = _orig_pick
         try:
