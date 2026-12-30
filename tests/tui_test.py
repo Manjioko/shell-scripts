@@ -275,7 +275,7 @@ async def run_app_checks():
                and "l / n" not in page_txt, repr(page_txt))
             ck("底栏说明键盘操作(选择/翻页/加载/删除/取消)",
                "↑↓ 选择" in foot_txt and "←→ 翻页" in foot_txt
-               and "Enter 加载" in foot_txt and "Del 删除" in foot_txt
+               and "Enter 加载" in foot_txt and "⌫/Del 删除" in foot_txt
                and "Esc 取消" in foot_txt, repr(foot_txt))
             ck("首项默认紫 ▍ 选中", list_txt.startswith("▍ 1. 对话-00.json"), repr(list_txt[:20]))
             for k in keypresses:
@@ -284,9 +284,10 @@ async def run_app_checks():
                 await asyncio.sleep(0.02)
             if "down" in keypresses:
                 sel_txt = str(getattr(sc.query_one("#hist_list"), "content", ""))
-                ck("↓ 选中第 3 条(紫 ▍ 跟随,仅选中行显示 ×)",
+                ck("↓ 选中第 3 条(紫 ▍ 跟随,仅选中行显示「× 删除」按钮)",
                    "▍ 3. 对话-02.json" in sel_txt
-                   and sum(1 for l in sel_txt.split("\n") if l.endswith("×")) == 1,
+                   and "× 删除" in sel_txt
+                   and sum(1 for l in sel_txt.split("\n") if "× 删除" in l) == 1,
                    repr(sel_txt[:120]))
             if "right" in keypresses or "n" in keypresses:
                 list_txt2 = str(getattr(sc.query_one("#hist_list"), "content", ""))
@@ -3140,7 +3141,7 @@ async def _history_delete_check():
                "加载历史" in _ht and "▍" in _ht and _hc == "共 12 条"
                and len(m.query(".dlgdivider")) >= 1
                and "↑↓ 选择" in _hf and "Enter 加载" in _hf
-               and "Del 删除" in _hf and "Esc 取消" in _hf,
+               and "⌫/Del 删除" in _hf and "Esc 取消" in _hf,
                repr((_ht, _hc, _hf)))
             ck("30 历史弹窗:不再有常驻输入框与重复说明行",
                len(m.query("#imput")) == 0 and len(m.query(".dlgdesc")) == 0,
@@ -3153,17 +3154,18 @@ async def _history_delete_check():
             _spans = list(getattr(hl.content, "spans", []) or [])
             _lines = _txt.split("\n")
             _list_w = int(hl.content_size.width)
-            ck("30 首屏 10 行;首行紫 ▍ 选中,仅选中行显示行尾 ×",
+            ck("30 首屏 10 行;首行紫 ▍ 选中,仅选中行显示「× 删除」宽按钮",
                len(_lines) == 10 and _lines[0].startswith("▍ 1. h-00.json")
-               and _lines[0].endswith("×")
-               and sum(1 for l in _lines if l.endswith("×")) == 1
+               and _lines[0].endswith("× 删除")
+               and sum(1 for l in _lines if "× 删除" in l) == 1
                and "2. h-01.json" in _lines[1], repr(_lines[:2]))
             ck("30 列表每行等宽对齐到最右列",
                len({_sw(l) for l in _lines}) == 1
                and all(_sw(l) == _list_w for l in _lines)
                and len({x for _, x in m._row_meta}) == 1
-               and m._row_meta[0][1] == _list_w - 1,
-               repr(([_sw(l) for l in _lines], _list_w, m._row_meta[:2])))
+               and m._row_meta[0][1] == _list_w - m.DEL_W
+               and m.DEL_W >= 6,
+               repr(([_sw(l) for l in _lines], _list_w, m._row_meta[:2], m.DEL_W)))
             _styles = [str(sp.style).lower() for sp in _spans]
             ck("30 选中行紫 ▍ + 紫色加粗文件名,未选中行弱灰/主文字色",
                any("#bd93f9" in x and "bold" in x for x in _styles)
@@ -3176,21 +3178,22 @@ async def _history_delete_check():
             _sp_h = list(getattr(hl.content, "spans", []) or [])
             _hstyles = [str(sp.style).lower() for sp in _sp_h]
             _htxt = _plain(hl).split("\n")
-            ck("30 hover 行:文件名变蓝(#61afef)、该行 × 变红;仅一行显示 ×",
+            ck("30 hover 行:文件名变蓝(#61afef)、该行「× 删除」变红;仅一行显示按钮",
                sum(1 for x in _hstyles if "#61afef" in x) == 1
                and sum(1 for x in _hstyles if "#e06c75" in x) == 1
-               and sum(1 for l in _htxt if l.endswith("×")) == 1
-               and _htxt[1].endswith("×") and _htxt[0].startswith("▍ 1. h-00.json"),
+               and sum(1 for l in _htxt if "× 删除" in l) == 1
+               and _htxt[1].endswith("× 删除")
+               and _htxt[0].startswith("▍ 1. h-00.json"),
                repr([x for x in _hstyles if "61afef" in x or "e06c75" in x]))
             await pilot.hover(".title"); await pilot.pause()
-            ck("30 鼠标移开后 × 回到选中行(hover 态清除)",
-               m._hover_row == -1 and _plain(hl).split("\n")[0].endswith("×")
-               and not _plain(hl).split("\n")[1].endswith("×"),
+            ck("30 鼠标移开后「× 删除」回到选中行(hover 态清除)",
+               m._hover_row == -1 and _plain(hl).split("\n")[0].endswith("× 删除")
+               and "× 删除" not in _plain(hl).split("\n")[1],
                repr((m._hover_row, _plain(hl).split("\n")[:2])))
 
             # 点第 2 行 × → h-01.json 移入 .trash,列表序号顺延
             idx, xc = m._row_meta[1]
-            await pilot.click("#hist_list", offset=(xc, 1))
+            await pilot.click("#hist_list", offset=(xc + 2, 1))
             await pilot.pause(); await asyncio.sleep(0.05); await pilot.pause()
             _trash = os.path.join(td, ".trash")
             _trash_files = os.listdir(_trash) if os.path.isdir(_trash) else []
@@ -3214,7 +3217,7 @@ async def _history_delete_check():
             # 当前正在使用的历史(h-00)禁止删除:提示且仍在
             os.environ["WCHAT_CHAT_TITLE"] = "h-00.json"
             idx0, xc0 = m._row_meta[0]
-            await pilot.click("#hist_list", offset=(xc0, 0))
+            await pilot.click("#hist_list", offset=(xc0 + 2, 0))
             await pilot.pause(); await asyncio.sleep(0.03); await pilot.pause()
             _hint3 = _plain(m.query_one("#hist_page"))
             ck("30 当前正在使用的历史禁止删除(文件仍在)",
@@ -3230,7 +3233,7 @@ async def _history_delete_check():
             ck("30 l/n 翻页仍可用(第 2 / 2 页)", "第 2 / 2 页" in _hint4 and len(m._row_meta) == 1,
                repr((_hint4, m._row_meta)))
             idx_last, xc_last = m._row_meta[0]
-            await pilot.click("#hist_list", offset=(xc_last, 0))
+            await pilot.click("#hist_list", offset=(xc_last + 2, 0))
             await pilot.pause(); await asyncio.sleep(0.05); await pilot.pause()
             _hint5 = _plain(m.query_one("#hist_page"))
             ck("30 删空尾页自动回退第 1 页(第 1 / 1 页)",
@@ -3265,24 +3268,33 @@ async def _history_delete_check():
                and app.screen.__class__.__name__ != "HistoryPickModal",
                repr((res_click.get("v"), app.screen.__class__.__name__)))
 
-            # Del 键删除选中项(移入 .trash,弹窗不关闭;Esc 仍可取消)
-            for _kn in ("k-00.json", "k-01.json"):
+            # ⌫(macOS delete 键)/Del 都能删除选中项(移入 .trash,弹窗不关闭)
+            for _kn in ("k-00.json", "k-01.json", "k-02.json"):
                 with open(os.path.join(td, _kn), "w", encoding="utf-8") as f:
                     f.write("[]")
-            th_del, res_del = await _open(["k-00.json", "k-01.json"])
+            th_del, res_del = await _open(["k-00.json", "k-01.json", "k-02.json"])
             md = app.screen
             await pilot.press("down"); await pilot.pause()
+            await pilot.press("backspace"); await pilot.pause()
+            await asyncio.sleep(0.05); await pilot.pause()
+            ck("30 Backspace(⌫,macOS delete 键)可删除选中项(移入 .trash,弹窗保留)",
+               not os.path.exists(os.path.join(td, "k-01.json"))
+               and md._choices == ["k-00.json", "k-02.json"]
+               and app.screen.__class__.__name__ == "HistoryPickModal",
+               repr((md._choices, os.path.exists(os.path.join(td, "k-01.json")))))
+            # 删除后选中项顺延到原第 3 条(k-02),再用 Del(前向删除)删掉
             await pilot.press("delete"); await pilot.pause()
             await asyncio.sleep(0.05); await pilot.pause()
             _del_hint = _plain(md.query_one("#hist_page"))
-            ck("30 Del 键删除选中项(移入 .trash,弹窗保留)",
-               not os.path.exists(os.path.join(td, "k-01.json"))
+            ck("30 Del 键同样可删除选中项(最终只剩 k-00 且回退选中)",
+               not os.path.exists(os.path.join(td, "k-02.json"))
                and md._choices == ["k-00.json"]
-               and "已移到 .trash: k-01.json" in _del_hint
+               and "已移到 .trash: k-02.json" in _del_hint
+               and md._sel == 0
                and app.screen.__class__.__name__ == "HistoryPickModal",
-               repr((md._choices, _del_hint, os.path.exists(os.path.join(td, "k-01.json")))))
+               repr((md._choices, md._sel, _del_hint, os.path.exists(os.path.join(td, "k-02.json")))))
             await _finish(th_del, res_del, key="escape")
-            ck("30 Del 后 Esc 取消仍返回 None", res_del.get("v") is None, repr(res_del.get("v")))
+            ck("30 ⌫/Del 后 Esc 取消仍返回 None", res_del.get("v") is None, repr(res_del.get("v")))
 
             # 超长/宽字符文件名:按显示宽度截断(…),× 仍固定最右且不换行
             _long = "后台启动三个两分钟占时任务测试harness" * 4 + ".json"
@@ -3292,9 +3304,10 @@ async def _history_delete_check():
             _t3 = _plain(hl3)
             _l3 = _t3.split("\n")
             _w3 = int(hl3.content_size.width)
-            ck("30 超长/宽字符文件名截断为一行,× 仍固定在列表最右列",
-               len(_l3) == 1 and _l3[0].startswith("▍ 1. ") and _l3[0].endswith("×")
-               and "…" in _l3[0] and _sw(_l3[0]) == _w3 and m3._row_meta[0][1] == _w3 - 1,
+            ck("30 超长/宽字符文件名截断为一行,「× 删除」仍固定在最右列",
+               len(_l3) == 1 and _l3[0].startswith("▍ 1. ") and _l3[0].endswith("× 删除")
+               and "…" in _l3[0] and _sw(_l3[0]) == _w3
+               and m3._row_meta[0][1] == _w3 - m3.DEL_W,
                repr((_sw(_l3[0]) if _l3 else None, _w3, _l3[0][:100])))
             await _finish(th3, res3, key="escape")
     finally:

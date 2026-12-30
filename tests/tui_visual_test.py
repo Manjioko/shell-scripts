@@ -1579,9 +1579,9 @@ async def run_history_picker_checks():
                 _txt = getattr(getattr(hl, "content", None), "plain", "")
                 _spans = [str(sp.style).lower()
                           for sp in (getattr(hl.content, "spans", []) or [])]
-                ck("%s 历史选择器:无常驻输入框,首行紫 ▍ 选中,仅选中行有 ×" % mode,
+                ck("%s 历史选择器:无常驻输入框,首行紫 ▍ 选中,仅选中行有「× 删除」宽按钮" % mode,
                    len(sc.query("#imput")) == 0 and _txt.startswith("▍ 1. a.json")
-                   and sum(1 for l in _txt.split("\n") if l.endswith("×")) == 1,
+                   and sum(1 for l in _txt.split("\n") if "× 删除" in l) == 1,
                    repr(_txt[:80]))
                 ck("%s 历史选择器:选中项文件名用当前主题强调色(%s)且加粗" % (mode, expect_rgb),
                    any(expect_rgb in x and "bold" in x for x in _spans), repr(_spans[:3]))
@@ -1589,7 +1589,7 @@ async def run_history_picker_checks():
                 ck("%s 历史选择器:标题栏「共 3 条」+ 底栏操作提示齐全" % mode,
                    "共 3 条" in getattr(_hc.content, "plain", "")
                    and all(k in getattr(sc.query_one(".dlgfoot").content, "plain", "")
-                           for k in ("↑↓ 选择", "Enter 加载", "Del 删除", "Esc 取消")),
+                           for k in ("↑↓ 选择", "Enter 加载", "⌫/Del 删除", "Esc 取消")),
                    repr(getattr(_hc.content, "plain", "")))
                 await pilot.press("escape")
                 for _ in range(60):

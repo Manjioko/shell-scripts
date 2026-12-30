@@ -1793,8 +1793,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             ("pagedown", "page_next", "下一页"),
             ("enter", "load", "加载"),
             ("delete", "delete_sel", "删除"),
+            # macOS 键盘上的 delete 实际发送 Backspace(⌫),必须一并接管
+            ("backspace", "delete_sel", "删除"),
         ]
         PER = 10
+        DEL_W = 7          # 行尾删除按钮区宽度:「 × 删除」(宽松的鼠标命中区)
 
         def __init__(self, question, choices):
             super().__init__()
@@ -1823,7 +1826,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 yield _dialog_divider()
                 yield _HistList(self, id="hist_list")
                 yield _HistPageBar(self, id="hist_page")
-                yield Label(Text("↑↓ 选择 · ←→ 翻页 · Enter 加载 · Del 删除 · Esc 取消"),
+                yield Label(Text("↑↓ 选择 · ←→ 翻页 · Enter 加载 · ⌫/Del 删除 · Esc 取消"),
                             classes="dlgfoot")
 
         def on_mount(self):
@@ -1938,8 +1941,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 is_hover = (local == self._hover_row)
                 marker = "▍ " if is_sel else "  "
                 prefix = marker + "%d. %s" % (i + 1, name[:80])   # 1 基(与 list_history 解析一致)
-                # 右侧固定留出「1 列 ×」:长文件名仅截断名称部分(防 CJK/长名把 × 顶走)
-                max_prefix = max(2, W - 2)
+                # 右侧固定留出 DEL_W 列的「× 删除」按钮区:长文件名只截断名称部分,
+                # 同时给鼠标一个足够宽的点击目标(不再只有 1 个字符的 ×)
+                max_prefix = max(2, W - self.DEL_W)
                 if _dw(prefix) > max_prefix:
                     head = marker + "%d. " % (i + 1)
                     room = max(1, max_prefix - _dw(head))
@@ -1960,17 +1964,22 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                         out.append(_rest, style=name_style)
                 else:
                     out.append(prefix, style=name_style)
-                pad = max(0, W - 1 - _dw(prefix))
+                pad = max(0, W - self.DEL_W - _dw(prefix))
                 if pad:
                     out.append(" " * pad)
-                xclose = max(0, W - 1)
-                # 删除 × 只在 hover 行(或未 hover 时的选中行)出现,避免整列 × 噪音
+                xdel = max(0, W - self.DEL_W)
+                # 删除按钮只在 hover 行(或未 hover 时的选中行)出现,避免整列噪音;
+                # 宽度包含图标+文字,整块 DEL_W 列都可点击,鼠标不用精确瞄准单字符
                 show_x = is_hover if self._hover_row >= 0 else is_sel
                 if show_x:
-                    out.append("×", style=(_pal["red"] if is_hover else _pal["hist_del"]))
+                    lbl = " × 删除"
+                    _lw = _dw(lbl)
+                    if _lw < self.DEL_W:
+                        lbl = " " * (self.DEL_W - _lw) + lbl
+                    out.append(lbl, style=(_pal["red"] if is_hover else _pal["hist_del"]))
                 else:
-                    out.append(" ")
-                meta.append((i, xclose))
+                    out.append(" " * self.DEL_W)
+                meta.append((i, xdel))
             self._row_meta = meta
             try:
                 self.query_one("#hist_list", Static).update(out if meta else Text("（无历史）"))
@@ -2038,8 +2047,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def _click_row(self, y, x):
             if not (0 <= y < len(self._row_meta)):
                 return False
-            idx, xclose = self._row_meta[y]
-            if x >= xclose:
+            idx, xdel = self._row_meta[y]
+            if x >= xdel:
                 self._delete_index(idx)
                 return True
             # 点击行文本 = 选中并加载该行
