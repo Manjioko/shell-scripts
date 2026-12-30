@@ -178,8 +178,9 @@ try:
     _lsegs, _lraw = _segments("前 `代码` 后\n\n> 引用\n", light=True)
     _lcode = [st for tx, st in _lsegs if tx.strip() == "代码"]
     _lquote = [st for tx, st in _lsegs if tx.strip() == "引用"]
-    ck("浅色:行内代码用深灰 #374151(不是白底看不见的 grey85)",
-       bool(_lcode) and "#374151" in _lcode[0], repr(_lcode[:1]))
+    ck("浅色:行内代码用更冷深灰并稍加粗(#2f3744,不是白底看不见的 grey85)",
+       bool(_lcode) and "#2f3744" in _lcode[0] and "bold" in _lcode[0],
+       repr(_lcode[:1]))
     ck("浅色:引用文字用深灰 #4b5563(不是 grey54)",
        bool(_lquote) and "#4b5563" in _lquote[0], repr(_lquote[:1]))
 except Exception as e:
@@ -196,6 +197,8 @@ try:
     _allst = " ".join(st for _, st in _ksegs)
     ck("浅色:代码块语法高亮用深色低饱和色板(关键字紫/数字橙)",
        "#6d28d9" in _allst and "#c2410c" in _allst, repr(_ksegs[:8]))
+    ck("代码块左侧加弱灰竖线 │ + 1 格缩进(白底上也有明确块边界)",
+       "│ " in _kraw and "│ def f():" in _kraw.replace("  ", " "), repr(_kraw[:120]))
 except Exception as e:
     ck("浅色 markdown 代码块", False, repr(e))
 

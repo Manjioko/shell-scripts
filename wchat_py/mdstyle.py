@@ -24,15 +24,15 @@ import os
 # 其余仍回退到 rich 默认主题,不会把控制台里其它样式搞坏。
 _STYLES_DARK = {
     "markdown.h1": "bold",
-    "markdown.h1.border": "grey42",
+    "markdown.h1.border": "#6a6a6a",
     "markdown.h2": "bold",
-    "markdown.h3": "bold",
-    "markdown.h4": "bold",
+    "markdown.h3": "bold #d0d0d0",
+    "markdown.h4": "bold #b8b8b8",
     "markdown.h5": "dim",
     "markdown.h6": "dim italic",
     "markdown.h7": "dim italic",
     "markdown.code": "grey85",        # 行内代码:淡灰(深色底上克制)
-    "markdown.code_block": "",
+    "markdown.code_block": "#4a4a4a", # 代码块左侧竖线颜色(透明底)
     "markdown.block_quote": "grey54",
     "markdown.list": "",
     "markdown.item.bullet": "grey62",
@@ -40,7 +40,7 @@ _STYLES_DARK = {
     "markdown.link": "blue",
     "markdown.link_url": "blue underline",
     "markdown.table.border": "grey42",
-    "markdown.table.header": "bold",
+    "markdown.table.header": "bold #e6e6e6",
     "markdown.hr": "grey42",
     "markdown.strong": "bold",
     "markdown.em": "italic",
@@ -55,15 +55,15 @@ _STYLES_DARK = {
 # 用浅灰而不是 grey42(白底上会变成很重的黑线);链接用深蓝。
 _STYLES_LIGHT = {
     "markdown.h1": "bold",
-    "markdown.h1.border": "#cbd5e1",
-    "markdown.h2": "bold",
-    "markdown.h3": "bold",
-    "markdown.h4": "bold",
+    "markdown.h1.border": "#b8c0cc",
+    "markdown.h2": "bold #111827",
+    "markdown.h3": "bold #1f2937",
+    "markdown.h4": "bold #374151",
     "markdown.h5": "#57606f",
     "markdown.h6": "italic #57606f",
     "markdown.h7": "italic #57606f",
-    "markdown.code": "#374151",       # 行内代码:深灰,可清晰看见但弱于正文
-    "markdown.code_block": "",
+    "markdown.code": "bold #2f3744",  # 行内代码:更冷的深灰并稍加粗,白底上更清晰
+    "markdown.code_block": "#b8c0cc", # 代码块左侧竖线颜色(透明底)
     "markdown.block_quote": "#4b5563",
     "markdown.list": "",
     "markdown.item.bullet": "#4b5563",
@@ -71,7 +71,7 @@ _STYLES_LIGHT = {
     "markdown.link": "#1d4ed8",
     "markdown.link_url": "#1d4ed8 underline",
     "markdown.table.border": "#b8c0cc",
-    "markdown.table.header": "bold",
+    "markdown.table.header": "bold #111827",
     "markdown.hr": "#cbd5e1",
     "markdown.strong": "bold",
     "markdown.em": "italic",
@@ -178,7 +178,7 @@ def _build_markdown_class():
             self.text.justify = "left"
             if self.tag == "h1":
                 yield self.text
-                style = console.get_style("markdown.hr", default="grey50")
+                style = console.get_style("markdown.h1.border", default="grey50")
                 yield Rule(style=style, characters="─")
             else:
                 if self.tag == "h2":
@@ -201,9 +201,25 @@ def _build_markdown_class():
 
         def __rich_console__(self, console, options):
             from rich.syntax import Syntax
+            from rich.segment import Segment
             code = str(self.text).rstrip()
-            yield Syntax(code, self.lexer_name, theme=self.theme,
-                         word_wrap=True, padding=1, background_color="default")
+            syn = Syntax(code, self.lexer_name, theme=self.theme,
+                         word_wrap=True, padding=0, background_color="default")
+            bar_style = console.get_style("markdown.code_block", default="grey50")
+            try:
+                max_w = int(getattr(options, "max_width", 80) or 80)
+                opts = options.update(max_width=max(10, max_w - 2))
+                lines = list(console.render_lines(syn, opts, pad=False))
+                # render_lines 末尾常带一个空行(代码块后的换行);去掉它避免拖尾空行
+                while len(lines) > 1 and not any(seg.text.strip() for seg in lines[-1]):
+                    lines.pop()
+                for i, line in enumerate(lines):
+                    if i:
+                        yield Segment("\n")
+                    yield Segment("│ ", style=bar_style)
+                    yield from line
+            except Exception:
+                yield syn
 
     class _WchatMarkdown(_Markdown):
         elements = dict(_Markdown.elements)

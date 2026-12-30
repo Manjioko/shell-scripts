@@ -493,6 +493,31 @@ async def run_hint_style_checks():
            "hint=%r reason=%r" % (_hint_rule, _reason_rule))
         ck("提示行斜体(思考内容本身不强制斜体,提示行加斜体)", "italic" in _hint_rule, repr(_hint_rule))
 
+    # c) 连续 ✓ 确认类提示折叠:折叠显示最新一条 + 另 N 条;点击展开看全部
+    app2 = tui.make_app(lambda *a: None, banner="")
+    async with app2.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        for _ln in ("✅ 已切换到 pro 模型 (x)",
+                    "✅ 已关闭思考模式 (off)",
+                    "✅ 思考强度已设为 max"):
+            app2._q.put(("log", "\x1b[2m│\x1b[0m " + _ln, None))
+        app2._drain()
+        await pilot.pause()
+        await pilot.pause()
+        _gtxt = _content_text(app2)
+        ck("连续 ✓ 系统提示折叠成最新一条 + 另 N 条",
+           "思考强度已设为 max" in _gtxt and "另 2 条" in _gtxt
+           and "已切换到 pro 模型" not in _gtxt, repr(_gtxt[-120:]))
+        _grp = app2.query_one(".hintgroup")
+        ck("多条提示的摘要控件可点击(.hintgroup.multi)", _grp.has_class("multi"))
+        await pilot.click(".hintgroup")
+        await pilot.pause()
+        _gtxt2 = _content_text(app2)
+        ck("点摘要展开后显示全部 3 条提示与标题",
+           "系统提示 · 3 条" in _gtxt2 and "已切换到 pro 模型" in _gtxt2
+           and "已关闭思考模式" in _gtxt2 and "思考强度已设为 max" in _gtxt2,
+           repr(_gtxt2[-180:]))
+
 
 async def run_workdir_checks():
     """输入框上方「工作目录栏」:常驻可见、贴输入框上方、可点击弹三选项菜单(复制路径 /
@@ -560,8 +585,8 @@ async def run_workdir_checks():
                "189" in str(inp.styles.border_title_color),
                repr(inp.styles.border_title_color))
             await pilot.hover("#inputrow", offset=(4, 2)); await pilot.pause()
-            ck("鼠标移到输入行 → 标题恢复默认灰",
-               "138" in str(inp.styles.border_title_color),
+            ck("鼠标移到输入行 → 标题恢复默认亮灰(#a8a8a8)",
+               "168" in str(inp.styles.border_title_color),
                repr(inp.styles.border_title_color))
             await pilot.click("#inputrow", offset=(2, 2)); await pilot.pause()
             ck("点击框内输入行不会误弹工作目录菜单",
@@ -752,8 +777,9 @@ def run_modal_style_checks():
     for m in modals:
         _mm = _re.search(r"%s\s+\.dialog\s*\{([^}]*)\}" % m, css)
         _body = _mm.group(1) if _mm else ""
-        ck("%s .dialog 用更亮的卡片边框 round #9a9a9a" % m,
-           "border: round #9a9a9a" in _body and "padding: 1 2" in _body, repr(_body[:160]))
+        ck("%s .dialog 用更亮的卡片边框 round #9a9a9a + 深色浮面 #23262b" % m,
+           "border: round #9a9a9a" in _body and "padding: 1 2" in _body
+           and "background: #23262b" in _body, repr(_body[:200]))
         _back = _re.search(r"%s\s*\{([^}]*)\}" % m, css)
         _bb = _back.group(1) if _back else ""
         ck("%s 背幕遮罩加深到 80%%" % m, "background: $background 80%" in _bb, repr(_bb[:100]))
@@ -1120,14 +1146,25 @@ async def run_visual_hierarchy_checks():
             ck("输入提示符 ❯ 用品牌紫 #bd93f9(placeholder 保持弱灰)",
                "189" in str(app.query_one("#prompt").styles.color),
                repr(app.query_one("#prompt").styles.color))
+            ck("主内容区顶部留 1 行呼吸空间(不再贴窗口顶边)",
+               app.query_one("#content").styles.padding.top == 1,
+               repr(app.query_one("#content").styles.padding))
+            _wbt = app._workdir_bar_text()
+            _wspans = [str(sp.style) for sp in (getattr(_wbt, "spans", []) or [])]
+            ck("工作目录标题分级:路径加粗主色,git 分支/箭头弱灰",
+               _wspans and "bold" in _wspans[0].lower()
+               and any(("#57606f" in x.lower() or "#6a6a6a" in x.lower()) for x in _wspans[1:]),
+               repr(_wspans))
 
             await pilot.click("#dirrail")
             await pilot.pause()
             tree = app.query_one("#dirtree")
             title = app.query_one("#dirtitle")
             _tt = getattr(title.content, "plain", str(title.content))
-            ck("目录页签头 2 行且含当前根目录名",
-               title.region.height == 2 and "目录" in _tt and os.path.basename(REPO) in _tt,
+            ck("目录页签头 2 行且含当前根目录名(标题加粗,根名次级灰)",
+               title.region.height == 2 and "目录" in _tt and os.path.basename(REPO) in _tt
+               and any("bold" in str(sp.style).lower()
+                       for sp in (getattr(title.content, "spans", []) or [])),
                repr((title.region, _tt)))
             tree.focus()
             await pilot.pause()
@@ -1241,10 +1278,10 @@ async def run_visual_hierarchy_checks():
             ck("目录聚焦滚动条改柔和紫 #7c5fbf(不再亮紫大柱抢眼)",
                "#dirbar.active #dirtree { scrollbar-color: #7c5fbf;" in app.CSS,
                repr([l for l in app.CSS.splitlines() if "dirbar.active #dirtree" in l][:1]))
-            ck("底部标签压暗(#6a6a6a)、值提亮(#a8a8a8,继承控件色)",
+            ck("底部标签压暗(#6a6a6a)、model 值更亮(#c8c8c8)强调当前模型",
                any(t.startswith("model:") and ("#6a6a6a" in st.lower() or "106,106,106" in st)
                    for t, st in _fsp)
-               and "168, 168, 168" in str(app.query_one("#foot_model").styles.color),
+               and "200, 200, 200" in str(app.query_one("#foot_model").styles.color),
                repr((_fsp, app.query_one("#foot_model").styles.color)))
     finally:
         try:
@@ -1359,16 +1396,18 @@ async def run_theme_checks():
         py.write_text('def hello():\n    return "world"\n', encoding="utf-8")
         async with app.run_test(size=(120, 32)) as pilot:
             await pilot.pause()
-            ck("亮色:输入框聚焦边框深紫",
-               "109, 40, 217" in str(app.query_one("#inputrow").styles.border_top),
-               repr(app.query_one("#inputrow").styles.border_top))
+            ck("亮色:输入框聚焦边框深紫 + 极浅输入面 #fcfcfd",
+               "109, 40, 217" in str(app.query_one("#inputrow").styles.border_top)
+               and "252, 252, 253" in str(app.query_one("#inputrow").styles.background),
+               repr((app.query_one("#inputrow").styles.border_top,
+                     app.query_one("#inputrow").styles.background)))
             ck("亮色:提示符深紫", "109, 40, 217" in str(app.query_one("#prompt").styles.color),
                repr(app.query_one("#prompt").styles.color))
-            ck("亮色:底栏值深灰 #374151",
-               "55, 65, 81" in str(app.query_one("#foot_model").styles.color),
+            ck("亮色:底部 model 值深色强调 #1f2937",
+               "31, 41, 55" in str(app.query_one("#foot_model").styles.color),
                repr(app.query_one("#foot_model").styles.color))
-            ck("亮色:面板分隔线浅灰 #cbd5e1",
-               "203, 213, 225" in str(app.query_one("#split1").styles.color),
+            ck("亮色:面板分隔线 #b8c0cc(更清楚但仍轻)",
+               "184, 192, 204" in str(app.query_one("#split1").styles.color),
                repr(app.query_one("#split1").styles.color))
             _wt = app._welcome_text()
             _wst = [str(sp.style) for sp in (getattr(_wt, "spans", []) or [])]

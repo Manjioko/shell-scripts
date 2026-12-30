@@ -316,8 +316,12 @@ _LIGHT_CSS_EXTRA = """
             border: round #b8c0cc; }
         InputModal #imput, HistoryPickModal #imput { border: round #b8c0cc; }
         InputModal #imput:focus, HistoryPickModal #imput:focus { border: round #7c5cc4; }
-        #inputrow { border: round #b8c0cc; border-title-color: #4b5563; }
+        #inputrow { border: round #b8c0cc; border-title-color: #374151;
+                    background: #fcfcfd; }
         #inputrow:focus-within { border: round #6d28d9; }
+        #foot_model { color: #1f2937; }
+        #dirtree, #fpbody, #content { scrollbar-color: #8a94a6;
+            scrollbar-color-hover: #57606f; scrollbar-color-active: #4b5563; }
         ConfirmModal .btns Button,
         ConfirmModal .btns Button.-style-default,
         ConfirmModal .btns Button.-style-primary,
@@ -330,7 +334,7 @@ _LIGHT_CSS_EXTRA = """
         ConfirmModal .btns Button:focus { color: #111827; border: round #6d28d9; }
         ConfirmModal .btns Button:focus .button--label { color: #111827; }
         #plusbtn { color: #374151; }
-        .split { color: #cbd5e1; }
+        .split { color: #b8c0cc; }
         .dlgdivider { color: #d1d5db; }
         #input .text-area--selection, Screen > .screen--selection {
             background: #2563eb; color: #ffffff; }
@@ -1135,6 +1139,51 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                         self._detail_scroll.scroll_home(animate=False)
                     except Exception:
                         pass
+
+    class HintGroup(Static):
+        """连续多条 ✓ 系统提示的折叠摘要:
+        · 单条:原样显示一行弱灰斜体;
+        · 多条:折叠成「最新一条 · 另 N 条」,点击展开查看全部条;
+        · 不打断正文阅读节奏,同时保留最新反馈。"""
+        def __init__(self, lines, **kw):
+            self._lines = list(lines or [])
+            self._expanded = False
+            super().__init__("", **kw)
+            self._refresh()
+
+        def set_lines(self, lines):
+            self._lines = list(lines or [])
+            self._refresh()
+
+        def _refresh(self):
+            t = Text()
+            base = "italic " + _pal["faint"]
+            if len(self._lines) <= 1:
+                t.append(self._lines[0] if self._lines else "", style=base)
+                self.set_class(False, "multi")
+            elif self._expanded:
+                t.append("▾ 系统提示 · %d 条" % len(self._lines), style=_pal["faint"])
+                for ln in self._lines:
+                    t.append("\n  " + ln, style=base)
+                self.set_class(True, "multi")
+            else:
+                t.append("▸ " + self._lines[-1], style=base)
+                t.append("  · 另 %d 条" % (len(self._lines) - 1), style=_pal["faint"])
+                self.set_class(True, "multi")
+            try:
+                self.update(t)
+            except Exception:
+                pass
+
+        def on_click(self, event):
+            if len(self._lines) <= 1:
+                return
+            try:
+                event.stop()
+            except Exception:
+                pass
+            self._expanded = not self._expanded
+            self._refresh()
 
     # handle_line 是否接受第 5 个参数(poll_pending):据此决定要不要把轮内补充消息的取件器传进去。
     # 保持向后兼容——旧的 4 参 handle_line(tests 里那种)照旧调用,不会 TypeError。
@@ -2870,7 +2919,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         /* 空态:藏起 #content、亮出 #welcome(由 _set_welcome 切 #contentbox 的 .empty 类) */
         #contentbox.empty #content { display: none; }
         #contentbox.empty #welcome { display: block; }
-        #content { height: 1fr; padding: 0 2; margin: 0; border: none;
+        #content { height: 1fr; padding: 1 2 0 2; margin: 0; border: none;
                    scrollbar-size-vertical: 1;
                    scrollbar-color: #4a4a4a;
                    scrollbar-color-hover: #666666;
@@ -2890,6 +2939,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            用 margin-top 而不是插空 Static:空 Static 会被"无纯空白子件"的闸门判红,
            且会污染消息列表。continuation(工具块的框线/状态行)不加 .blk。 */
         #content .blk { margin-top: 1; }
+        /* 用户消息作为新一轮起点:除块间距外再多留一行,并让正文保持主文字亮度 */
+        #content .userecho.blk { margin-top: 2; }
+        #content .hintgroup { width: 100%; max-width: 120; height: auto; }
+        #content .hintgroup.multi { pointer: pointer; }
         /* -simplest 活动折叠块:头行【处理中/处理完成】在框外,只有展开的明细在 stream box 里。
            头行 always 无框;展开态明细框圆角灰框 + 内边距,内容最多 14 行(加边框总高 16),
            超出在明细区原生竖向滚动,滚动条用强调紫与内容区灰色整体滚动条区分。 */
@@ -2945,7 +2998,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         .modalaction:hover { color: #bd93f9; }
         WorkdirMenuModal { align: center middle; background: $background 80%; }
         WorkdirMenuModal .dialog { width: 60; height: auto; max-height: 18; border: round #9a9a9a;
-                                   background: $surface; padding: 1 2; }
+                                   background: #23262b; padding: 1 2; }
         WorkdirMenuModal .title { width: 1fr; text-style: bold; color: $text; }
         WorkdirMenuModal .path { width: 1fr; color: #d0d0d0; text-style: bold; margin-top: 1; }
         WorkdirMenuModal .pathmeta { width: 1fr; color: #808080; }
@@ -2974,7 +3027,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            标题与输入行之间留出一行呼吸空间;max-height 开大 1 行保持多行输入高度。 */
         #inputrow { height: auto; max-height: 15; border: round #8a8a8a;
                     background: transparent; padding: 1 2 0 2;
-                    border-title-color: #8a8a8a; border-title-align: left; }
+                    border-title-color: #a8a8a8; border-title-align: left; }
         #inputrow:focus-within { border: round #a8a8a8; }
         /* 常驻提示符 ❯:独立 widget,输入/清空都在,placeholder 消失它也不走(像 claude code)。
            宽度 2 给字符后留一格;用品牌紫与用户消息前缀/选中态呼应,placeholder 保持弱灰。 */
@@ -2996,7 +3049,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         .footsep { width: 3; color: #4a4a4a; content-align: center middle; }
         #foot_vendor { width: auto; color: #a8a8a8; pointer: pointer; }
         #foot_vendor:hover { color: #bd93f9; }
-        #foot_model { width: auto; color: #a8a8a8; pointer: pointer; }
+        #foot_model { width: auto; color: #c8c8c8; pointer: pointer; }
         #foot_model:hover { color: #bd93f9; }
         #foot_think, #foot_effort { width: auto; color: #a8a8a8; padding: 0; pointer: pointer; }
         #foot_think:hover, #foot_effort:hover { color: #bd93f9; }
@@ -3004,7 +3057,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         /* 通用单选弹窗(换厂商 / 换模型共用):统一弹窗外壳 + 列表 + 提示。 */
         PickModal { align: center middle; background: $background 80%; }
         PickModal .dialog { width: 64; height: auto; max-height: 22; border: round #9a9a9a;
-                            background: $surface; padding: 1 2; }
+                            background: #23262b; padding: 1 2; }
         PickModal .title { width: 1fr; text-style: bold; color: $text; }
         PickModal .hint { width: 1fr; color: #6a6a6a; margin-top: 1; }
         PickModal #picklist { height: auto; max-height: 14; background: transparent; border: none;
@@ -3032,7 +3085,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         ConfirmModal { align: center middle; background: $background 80%; }
         /* 三段式布局:标题 / 命中 / 底行(提问 + 两个按钮)。 */
         ConfirmModal .dialog { width: 78; height: auto; max-height: 18; border: round #9a9a9a;
-                               background: $surface; padding: 1 2; }
+                               background: #23262b; padding: 1 2; }
         ConfirmModal .title { width: 1fr; text-style: bold; color: $text; }
         ConfirmModal .mark { width: 1fr; color: #808080; margin-top: 1; }
         ConfirmModal .row { height: auto; margin-top: 1; }
@@ -3053,7 +3106,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             background: transparent; color: #c8c8c8; border: round #6a6a6a; }
         InputModal { align: center middle; background: $background 80%; }
         InputModal .dialog { width: 66; height: auto; max-height: 14; border: round #9a9a9a;
-                             background: $surface; padding: 1 2; }
+                             background: #23262b; padding: 1 2; }
         InputModal .title { width: 1fr; text-style: bold; color: $text; }
         InputModal #imput { height: 3; border: round #5a5a5a; background: transparent;
                             padding: 0 1; margin-top: 1; }
@@ -3061,7 +3114,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         InputModal #imput > .input--placeholder { color: #6a6a6a; text-style: italic; }
         HistoryPickModal { align: center middle; background: $background 80%; }
         HistoryPickModal .dialog { width: 78; height: auto; max-height: 24; border: round #9a9a9a;
-                                   background: $surface; padding: 1 2 0 2; }
+                                   background: #23262b; padding: 1 2 0 2; }
         HistoryPickModal .dlgdesc { margin-bottom: 1; }
         HistoryPickModal .title { width: 1fr; text-style: bold; color: $text; }
         HistoryPickModal #hist_list { height: auto; max-height: 12; }
@@ -3148,6 +3201,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._foot_vendor = ""
             self._foot_last = None
             self._bg_last = None
+            self._hint_group = None
+            self._hint_lines = []
 
         def compose(self) -> ComposeResult:
             # 三栏并置(左:目录 / 中:文件预览 / 右:#contentbox 内容区)。
@@ -4865,7 +4920,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if not text or getattr(self, "_busy", False):
                 return
             self._bg_auto_notify_count = 0
-            self._mount(self._user_echo_text(text), force_scroll=True)
+            self._mount(self._user_echo_text(text), classes="userecho", force_scroll=True)
             self._busy = True
             self._simplest_begin()
             self._run_turn(text)
@@ -4920,10 +4975,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             return box.get("r")
 
         def _user_echo_text(self, text):
-            """用户输入回显:紫色 ❯ 前缀 + 正常正文;不再整段 reverse(长消息/系统通知会变成大白块)。"""
+            """用户输入回显:紫色 ❯ 前缀 + 主文字亮度正文(非反白、不整段加粗)。"""
             t = Text()
             t.append("❯ ", style="bold " + _pal["accent"])
-            t.append(str(text or ""))
+            t.append(str(text or ""), style=_pal["text_primary"])
             return t
 
         def _render_loaded_history(self, msgs, header=""):
@@ -4964,7 +5019,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 if kind == "bg_notify":
                     self._mount(Text(_repl.bg_notify_summary(content), style=_pal["faint"]))
                 elif kind == "user":
-                    self._mount(self._user_echo_text(content))
+                    self._mount(self._user_echo_text(content), classes="userecho")
                 else:   # assistant
                     try:
                         self._mount_markdown(content)
@@ -5450,7 +5505,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             root = getattr(self, "_workdir_full", "") or os.path.realpath(
                 os.environ.get("WORK_ROOT") or os.getcwd())
             name = os.path.basename(root.rstrip(os.sep)) or root
-            t = Text("▾ 目录")
+            t = Text()
+            t.append("▾ 目录", style="bold")
             t.append("\n")
             t.append(name, style=_pal["muted"])
             return t
@@ -5463,14 +5519,15 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             full = getattr(self, "_workdir_full", "") or os.path.realpath(
                 os.environ.get("WORK_ROOT") or os.getcwd())
             disp = full if getattr(self, "_workdir_expanded", False) else _pretty_path(full)
-            t = Text(disp)
+            t = Text()
+            # 路径主体:加粗 + 继承 border-title-color(暗/亮主题主级;hover 变强调紫)
+            t.append(disp, style="bold")
             br = getattr(self, "_git_branch", "") or ""
             if br:
-                # 降噪:不再用红色/括号把分支做成视觉焦点;整行同一档灰,
-                # 点击/hover 仍由整栏统一反馈(完整路径/分支见点击菜单)。
-                t.append("  ·  git:")
-                t.append(br)
-            t.append("  ▾")
+                # 分支/分隔符/箭头弱一档;点击整条标题仍由 InputFrame 统一反馈
+                t.append("  ·  git:" + br, style=_pal["faint"])
+            t.append("  ", style=_pal["faint"])
+            t.append("▾", style=_pal["faint"])
             return t
 
         def _refresh_workdir(self, expand=None):
@@ -5659,6 +5716,35 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                             hint = self._hint_text(t)
                             if not hint.plain.strip():
                                 continue          # 去前缀后是空行(如 helptext 里的空行)→ 不挂
+                            _hplain = hint.plain.replace("\n", " ").strip()
+                            if _hplain.startswith("✓"):
+                                # 连续 ✓ 确认类提示(切模型/思考强度/开关等)合并成可折叠摘要:
+                                # 第 1 条原样显示;第 2 条起显示「最新一条 · 另 N 条」,点击展开。
+                                try:
+                                    _cw = self._content()
+                                    _last = _cw.children[-1] if _cw.children else None
+                                except Exception:
+                                    _cw, _last = None, None
+                                if self._hint_group is not None and _last is self._hint_group:
+                                    self._hint_lines.append(_hplain)
+                                    self._hint_group.set_lines(self._hint_lines)
+                                    if self._content_at_bottom():
+                                        self._follow_scroll_end()
+                                    continue
+                                self._hint_lines = [_hplain]
+                                _hg = HintGroup(self._hint_lines, classes="hintgroup")
+                                self._hint_group = _hg
+                                try:
+                                    _follow = self._content_at_bottom()
+                                    self._set_welcome(False)
+                                    self._content().mount(_hg)
+                                    if _follow:
+                                        self._follow_scroll_end()
+                                except Exception:
+                                    pass
+                                continue
+                            self._hint_group = None
+                            self._hint_lines = []
                             self._mount(hint, sep=(not _cont))
                         else:
                             self._mount(Text(t, style=style) if style else Text.from_ansi(t),
