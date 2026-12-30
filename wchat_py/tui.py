@@ -35,6 +35,58 @@ def available():
         return False
 
 
+def _terminal_likely_supports_tgp():
+    """是否已知支持 Kitty Terminal Graphics Protocol(TGP)。
+
+    不能对所有终端都发 TGP 能力查询:Apple Terminal 等不支持 APC(ESC _ ... ST)
+    的终端会把查询原文打印出来,表现为退出后命令行残留
+    `Gi=1339225938,s=1,v=1,a=q,t=d,f=24;AAAA%`。只有已知 TGP 终端才保留查询;
+    其它终端仍保留 DA/Sixel/单元格尺寸探测。"""
+    try:
+        tp = (os.environ.get("TERM_PROGRAM") or "").strip().lower()
+        term = (os.environ.get("TERM") or "").strip().lower()
+        if os.environ.get("KITTY_WINDOW_ID") or os.environ.get("WEZTERM_EXECUTABLE"):
+            return True
+        if tp in ("wezterm", "ghostty", "kitty", "rio"):
+            return True
+        if any(x in term for x in ("kitty", "wezterm", "ghostty", "rio")):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _configure_textual_image_probe():
+    """在 import textual_image.widget 前屏蔽非 TGP 终端的 Kitty 图形查询。
+
+    textual_image import 时会自动 probe 终端;probe 的批量查询里含一条
+    `ESC_Gi=...,a=q,t=d,f=24;AAAA ESC\\`。不支持 APC 的终端会把它当普通文本
+    显示在屏幕/退出后的 shell 里。把 `_tgp_support_query` 换成返回空串即可:
+    DA/Sixel/尺寸查询继续工作,只是不向不支持 TGP 的终端发送那条 APC。"""
+    try:
+        from textual_image import _terminal as _ti_term
+        if not _terminal_likely_supports_tgp():
+            _ti_term._tgp_support_query = lambda: ""
+        return True
+    except Exception:
+        return False
+
+
+def _preheat_textual_image():
+    """在 Textual 接管 stdin 前预热 textual_image(避免首次图片预览阻塞)。
+
+    必须先屏蔽非 TGP 终端的 Kitty 图形查询,否则 Apple Terminal 会把查询打印成
+    `Gi=...,s=1,v=1,a=q,...` 残留在退出后的终端里。"""
+    try:
+        if sys.__stdout__ is None or not sys.__stdout__.isatty():
+            return False
+        _configure_textual_image_probe()
+        import textual_image.widget  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 # ---------- 终端应答过滤(TUI 输入侧) ----------
 # 现象:TUI 输入框(TextArea)里冒出 `^]11;rgb:0000/0000/0000`,回车后还会当正文发给模型。
 # 成因:子进程(gh / vim / mdcat / codex / opencode / tmux —— 本机 PATH 上多个可执行文件
@@ -505,15 +557,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
     # 终端应答过滤(见 _install_response_filter):在 driver 输入线程起来前装好。
     # 幂等、失败静默退回原行为,不影响 TUI 启动。
     _install_response_filter()
-    # 预热 textual_image:它 import 时 probe 终端能力(发查询序列等应答),某些终端(如 Ghostty)
-    # 应答慢 → import 会阻塞 10~20s。若等用户首次点图片/视频时才 import,就会"点一下卡死 10-20s,
-    # 之后不再卡"(用户实报,import 有缓存)。这里在 Textual run() 之前(main thread,未接管 stdin)
-    # 同步预热一次,把这笔一次性开销挪到启动期。失败静默(缺失时图片/视频预览降级)。
-    try:
-        if sys.__stdout__ is not None and sys.__stdout__.isatty():
-            import textual_image.widget  # noqa: F401
-    except Exception:
-        pass
+    # 预热 textual_image(在 Textual 接管 stdin 前):失败静默(缺失/非 tty 时图片预览降级)。
+    # 注意:内部会先屏蔽非 TGP 终端的 Kitty 图形查询,避免 Apple Terminal 残留 `Gi=...` 垃圾。
+    _preheat_textual_image()
     from textual.app import App, ComposeResult
     from textual.widgets import Static, Button, Label, TextArea, Input, OptionList, DirectoryTree as FilteredDirectoryTree
     from textual.widgets.option_list import Option
@@ -3773,6 +3819,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             底部放「打开所在目录」按钮(降级成字符画时也能用)。返回 True 表示已处理。"""
             try:
                 from PIL import Image as _PILImage
+                _configure_textual_image_probe()
                 from textual_image.widget import AutoImage
             except Exception:
                 return False
@@ -3895,6 +3942,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     return
                 try:
                     from PIL import Image as _PILImage
+                    _configure_textual_image_probe()
                     from textual_image.widget import AutoImage
                     im = _PILImage.open(frame)
                     im.load()

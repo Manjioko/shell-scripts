@@ -1364,6 +1364,7 @@ def _resp_filter_check():
         "OSC10前景色": b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\",
         "OSC4调色板": b"\x1b]4;11;rgb:2828/2c2c/3434\x1b\\",
         "DCS(XTVERSION)": b"\x1bP>| xterm-ghostty\x1b\\",
+        "APC(Kitty图形响应)": b"\x1b_Gi=123,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\",
     }.items():
         _t = _typed(_feed(pl))
         ck("%s 应答不漏成字面文本" % nm, _t == "", repr(_t))
@@ -1437,6 +1438,60 @@ except Exception as _e:
     import traceback
     traceback.print_exc()
     ck("终端应答过滤无异常", False, repr(_e))
+
+
+# ---- 23b) textual_image 预热:Apple Terminal 等非 TGP 终端不发 Kitty 图形查询 ----
+# 回归:默认终端启动/退出后残留 `Gi=1339225938,s=1,v=1,a=q,t=d,f=24;AAAA%`。
+# 根因:textual_image import 时 probe_terminal 发 APC(ESC_G...) 查询;Apple Terminal
+# 不支持 APC,把查询原文打印在屏幕上。这里锁住:非 TGP 终端查询被清空,已知 TGP 终端保留。
+print("=== 23b. textual_image 预热:非 TGP 终端不发 Kitty 图形查询(避免退出残留 Gi=... 垃圾) ===")
+
+
+def _tgp_preheat_guard_check():
+    try:
+        import textual_image._terminal as _ti_term
+    except Exception as _e:
+        ck("textual_image._terminal 可导入", False, repr(_e))
+        return
+    _keys = ("TERM_PROGRAM", "TERM", "KITTY_WINDOW_ID", "WEZTERM_EXECUTABLE")
+    _saved = {k: os.environ.get(k) for k in _keys}
+    _orig = _ti_term._tgp_support_query
+    try:
+        for _k in _keys:
+            os.environ.pop(_k, None)
+        os.environ["TERM_PROGRAM"] = "Apple_Terminal"
+        os.environ["TERM"] = "xterm-256color"
+        ck("Apple_Terminal 不判定为 TGP 终端",
+           tui._terminal_likely_supports_tgp() is False,
+           repr(tui._terminal_likely_supports_tgp()))
+        _ti_term._tgp_support_query = _orig
+        tui._configure_textual_image_probe()
+        ck("Apple_Terminal: textual_image 的 Kitty 图形查询被清空(不打印 Gi=...)",
+           _ti_term._tgp_support_query() == "", repr(_ti_term._tgp_support_query()))
+
+        os.environ["TERM_PROGRAM"] = "WezTerm"
+        os.environ["TERM"] = "xterm-256color"
+        ck("WezTerm 判定支持 TGP", tui._terminal_likely_supports_tgp() is True,
+           repr(tui._terminal_likely_supports_tgp()))
+        _ti_term._tgp_support_query = _orig
+        tui._configure_textual_image_probe()
+        ck("WezTerm: 保留 Kitty 图形查询",
+           "a=q" in _ti_term._tgp_support_query(), repr(_ti_term._tgp_support_query()[:40]))
+    finally:
+        _ti_term._tgp_support_query = _orig
+        for _k, _v in _saved.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
+
+
+try:
+    _tgp_preheat_guard_check()
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("textual_image 预热守卫无异常", False, repr(_e))
 
 
 # ---- 20) 三项:输入框 ❯ 常驻 / 多行粘贴折叠 / 授权弹窗显示命中 ----
