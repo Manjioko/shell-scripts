@@ -225,7 +225,12 @@ class _SimplestStdout:
 
     def write(self, s):
         if s:
-            self._app._q.put(("simplest_log", str(s), None))
+            s2 = str(s)
+            # 打断提示单独走事件:不改写活动块头/不新建空等待块,由 _on_turn_done 统一切成「任务中断」
+            if "⏹ 已中断" in s2 or "已中断。本轮已完成的部分已保留" in s2:
+                self._app._q.put(("simplest_abort", s2, None))
+            else:
+                self._app._q.put(("simplest_log", s2, None))
 
     def note_shell(self, phase, total=None):
         """前台 shell 起(start,带限时秒数)/止(end):投事件给 _drain 驱动倒计时覆盖。"""
@@ -975,7 +980,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
           思考每段只显示首个非空行(超宽截断/后续行丢弃并补 …)；
         - 头行【处理中/处理完成】在 stream box **外面**,只有展开的明细套圆角灰框:
           宽 100%、上限 96 列;明细框内容区最高 14 行(含边框总高 16,加头行共 17);
-          超出由明细区原生竖向滚动(滚轮/滚动条均可,滚动条紫色与内容区整体区分),
+          超出由明细区原生竖向滚动(滚轮/滚动条均可,滚动条用与内容区一致的中性灰),
           头行固定不动、始终可点收起；
         - 运行中展开时自动跟随到最底部;用户手动上滚后暂停跟随,滚回底部恢复;
           处理完成后首次展开从顶部看完整记录;
@@ -1000,6 +1005,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._has_detail = False
             self._needs_refresh = False
             self._live = True             # 创建即当前「正在处理中」块;flip_done 时 mark_done()
+            self._interrupted = False
             self._detail_scroll = None
             self._head_widget = Static(self._header_line(), classes="activity-head")
             self._body_widget = Static("", classes="activity-body")
@@ -1022,6 +1028,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def mark_done(self):
             """处理中 → 处理完成:后续不再自动跟随(展开旧块从顶部看)。"""
             self._live = False
+
+        def mark_interrupted(self):
+            """处理中 → 任务中断:停止自动跟随,语义上与正常完成区分。"""
+            self._live = False
+            self._interrupted = True
 
         def add_thought(self, s):
             if not s:
@@ -3634,8 +3645,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #content .activity > .activity-detail { display: none; height: auto; max-height: 16;
                             overflow-y: auto; overflow-x: hidden; padding: 0 1;
                             border: round #4a4a4a; background: transparent;
-                            scrollbar-size-vertical: 1; scrollbar-color: #bd93f9;
-                            scrollbar-color-hover: #d0b0ff; scrollbar-color-active: #e6c8ff;
+                            scrollbar-size-vertical: 1; scrollbar-color: #4a4a4a;
+                            scrollbar-color-hover: #666666; scrollbar-color-active: #808080;
                             scrollbar-background: transparent;
                             scrollbar-background-hover: transparent;
                             scrollbar-background-active: transparent; }
@@ -3920,6 +3931,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._bg_last = None
             self._hint_group = None
             self._hint_lines = []
+            # Ctrl+C 打断相关:abort_requested 标记本轮被用户取消;hint widget 结束后移除
+            self._abort_requested = False
+            self._abort_hint = None
+            self._abort_target_block = None
+            self._last_simplest_block = None
             # 输入框图片附件(缩略图栏):[{path,name,w,h,thumb,error}, ...]
             self._attachments = []
             self._att_sel = -1
@@ -5566,6 +5582,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             `sep=False`:工具块的续行(框线 `│`/状态 `└─`)→ 不加间距,紧跟上一个块。
             滚动:默认**仅在原本贴底时**跟随(用户上滚看旧内容时不强制拉回);
             `force_scroll=True` 用于用户显式动作(发消息/回显);`follow` 可显式指定是否跟随。"""
+            w = None
             try:
                 do_follow = bool(force_scroll) or (
                     self._content_at_bottom() if follow is None else bool(follow))
@@ -5581,6 +5598,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     self._follow_scroll_end()
             except Exception:
                 pass
+            return w
 
         def _mount_markdown(self, md_text, sep=True, force_scroll=False, follow=None):
             """把助手正文挂成一个**可选/可复制**的 markdown 块(见 _MarkdownStatic)。
@@ -5660,6 +5678,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 follow = self._content_at_bottom()
                 self._content().mount(w)
                 self._simplest_status = w
+                self._last_simplest_block = w
                 self._simplest_phase = 0
                 self._has_blocks = True
                 if follow:
@@ -5675,17 +5694,36 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 return
             self._simplest_show_waiting()
 
-        def _simplest_flip_done(self):
-            """把当前「正在处理中」状态行改成「处理完成」并停动画(正文一开始就调用)。"""
+        def _simplest_flip_done(self, interrupted=False):
+            """把当前「正在处理中」状态行改成「处理完成」/「任务中断」并停动画。
+            正文一开始调用时 interrupted=False;Ctrl+C 打断收尾时 interrupted=True
+            (若当前等待块已被正文翻成完成,则回退到最后一个活动块改标题)。"""
             w = getattr(self, "_simplest_status", None)
             self._simplest_status = None
             self._simplest_stop_timer()
-            if w is None:
+            if w is None and interrupted:
+                w = getattr(self, "_last_simplest_block", None)
+            targets = []
+            if w is not None:
+                targets.append(w)
+            if interrupted:
+                _tg = getattr(self, "_abort_target_block", None)
+                if _tg is not None and _tg not in targets:
+                    targets.append(_tg)
+            if not targets:
                 return
             try:
-                from wchat_py.simplest import DONE
-                w.mark_done()
-                w.set_header(Text(DONE, style="italic " + _pal["faint"]))
+                from wchat_py.simplest import DONE, INTERRUPTED
+                for _w in targets:
+                    if interrupted:
+                        try:
+                            _w.mark_interrupted()
+                        except Exception:
+                            _w.mark_done()
+                    else:
+                        _w.mark_done()
+                    _w.set_header(Text(INTERRUPTED if interrupted else DONE,
+                                       style="italic " + _pal["faint"]))
             except Exception:
                 pass
 
@@ -5804,9 +5842,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
 
-        def _simplest_done(self):
-            """-simplest:本轮结束,把仍在等待的状态行收成「处理完成」并停动画。"""
-            self._simplest_flip_done()
+        def _simplest_done(self, aborted=False):
+            """-simplest:本轮结束,把仍在等待的状态行收成「处理完成」或「任务中断」。"""
+            self._simplest_flip_done(interrupted=bool(aborted))
+            self._abort_target_block = None
 
         def _reflow_activity_blocks(self):
             """宽度变化后同步 term_cols 并重排已展开的活动块(避免按旧宽截断/折行)。"""
@@ -6683,6 +6722,18 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                         self._simplest_shell_start(ev[1]); continue
                     if ev[0] == "shell_countdown_end":
                         self._simplest_shell_end(); continue
+                    if ev[0] == "simplest_abort":
+                        # Ctrl+C 打断说明:收进当前/最近活动块明细,不触发 segment 新开等待块
+                        _at = str(ev[1] or "").strip()
+                        if _at:
+                            _wblk = (getattr(self, "_simplest_status", None)
+                                     or getattr(self, "_last_simplest_block", None))
+                            if _wblk is not None:
+                                try:
+                                    _wblk.add_log(_at)
+                                except Exception:
+                                    pass
+                        continue
                     if ev[0] == "simplest_log":
                         # -simplest:工具横幅/状态摘要不直接显示,收进当前活动块(展开可看);
                         # 同一条事件仍承担"工具轮边界"语义(收尾正文段 + 起新等待块)。
@@ -6912,18 +6963,33 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._set_welcome(True)           # 清屏/新对话后内容区空了 → 重新显示欢迎提示
 
         def _on_turn_done(self):
-            # 本轮结束:清掉取消标志(否则下一轮首个请求会被立刻取消)。
+            # 本轮结束:先判定是否被用户 Ctrl+C 中断(必须在清取消标志之前),再清标志。
+            _aborted = bool(getattr(self, "_abort_requested", False))
+            try:
+                from wchat_py import cancel as _cancel_mod
+                _aborted = _aborted or bool(_cancel_mod.cancelled())
+            except Exception:
+                pass
+            self._abort_requested = False
             try:
                 from wchat_py import cli as _cli
                 _cli.clear_llm_cancel()
             except Exception:
                 pass
+            # 去掉 Ctrl+C 时挂的「正在中断本轮…」临时提示(完成后不再残留)
+            _ah = getattr(self, "_abort_hint", None)
+            self._abort_hint = None
+            if _ah is not None:
+                try:
+                    _ah.remove()
+                except Exception:
+                    pass
             self._drain()
             self._finalize_live()
             self._busy = False
             self._foot_reload_vendor()   # 本轮可能切过厂商/模型 → 重读配置并重画底栏
             self._foot_refresh()
-            self._simplest_done()
+            self._simplest_done(aborted=_aborted)
             # M4 兜底:本轮结束若还有排队消息(纯问答/最后一个小轮之后才到的),作为**下一轮**发出。
             # (有工具轮的场合,它们一般已在 orchestrate 的小轮边界被并入本轮,这里队列已空。)
             try:
@@ -6973,13 +7039,26 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             历史上"连按两次强制退出 / 空闲直接退出"违背了 -h 里"Ctrl+C 不会退出"的约定,
             且导致误触关掉整个会话 —— 一并去掉。"""
             if self._busy:
+                self._abort_requested = True
+                try:
+                    self._abort_target_block = (getattr(self, "_simplest_status", None)
+                                                or getattr(self, "_last_simplest_block", None))
+                except Exception:
+                    self._abort_target_block = None
                 try:
                     from wchat_py import cli as _cli
                     _cli.request_llm_cancel()
                 except Exception:
                     pass
                 try:
-                    self._mount(Text("⏹ 正在中断本轮…(退出请用 /q)", style=_pal["faint"]), sep=False)
+                    _old = getattr(self, "_abort_hint", None)
+                    if _old is not None:
+                        try:
+                            _old.remove()
+                        except Exception:
+                            pass
+                    self._abort_hint = self._mount(
+                        Text("⏹ 正在中断本轮…(退出请用 /q)", style=_pal["faint"]), sep=False)
                 except Exception:
                     pass
                 return

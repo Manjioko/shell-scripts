@@ -801,8 +801,10 @@ try:
        repr((_hs.get("head_y"), _hs.get("detail_y"), _hs.get("detail_border_top"))))
     ck("限宽:展开态宽度上限 96 列(宽屏不铺满内容区)",
        _hs.get("expanded_w") == 96, repr(_hs.get("expanded_w")))
-    ck("滚动条:明细区用强调紫 #bd93f9(与内容区灰色整体滚动条区分)",
-       "189, 147, 249" in _hs.get("scroll_color", ""), repr(_hs.get("scroll_color")))
+    ck("滚动条:明细区用与内容区一致的中性灰(#4a4a4a),不再紫色抢眼",
+       "74, 74, 74" in _hs.get("scroll_color", "")
+       and "189, 147, 249" not in _hs.get("scroll_color", ""),
+       repr(_hs.get("scroll_color")))
     ck("限高:明细内容超出可视高度(可滚动)",
        _hs.get("detail_virtual_h", 0) > 14 and _hs.get("max_scroll", 0) > 0
        and _hs.get("logical_lines", 0) == 31,
@@ -947,6 +949,102 @@ except Exception as _e:
     import traceback
     traceback.print_exc()
     ck("实时自动滚底检查无异常", False, repr(_e))
+
+# ---- F. Ctrl+C 打断:活动块标题=「任务中断」,不残留「正在中断本轮…」 ----
+async def _interrupt_ui_check(stream_partial=False):
+    os.environ["WCHAT_TF"] = "0"
+    from wchat_py import cancel as _cmod
+    _cmod.clear()
+
+    def handle_line(text, emit, stream, reason):
+        sys.stdout.write("[工具] long-task\n")
+        sys.stdout.flush()
+        if stream_partial:
+            stream("PARTIAL-ANSWER")
+        for _ in range(300):
+            if _cmod.cancelled():
+                break
+            _time.sleep(0.02)
+        _time.sleep(0.25)          # 留出 UI 展示「正在中断本轮…」的采样窗口
+        sys.stdout.write("\n⏹ 已中断。本轮已完成的部分已保留 3 条,可直接补充后继续(-q 可退出)\n\n")
+        sys.stdout.flush()
+
+    app = tui.make_app(handle_line)
+    res = {}
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        inp = app.query_one("#input", TextArea)
+        inp.text = "hi"
+        await pilot.press("enter")
+        for _ in range(100):
+            await pilot.pause()
+            await asyncio.sleep(0.02)
+            if app._simplest_status is not None and (not stream_partial or "PARTIAL-ANSWER" in _content_text(app)):
+                break
+        await pilot.pause()
+        app.action_ctrl_c()
+        await pilot.pause()
+        await asyncio.sleep(0.05)
+        await pilot.pause()
+        res["during"] = _content_text(app)
+        for _ in range(150):
+            await pilot.pause()
+            await asyncio.sleep(0.02)
+            if not getattr(app, "_busy", False):
+                break
+        await pilot.pause()
+        await pilot.pause()
+        res["after"] = _content_text(app)
+        blocks = list(app.query(".activity"))
+        res["n_blocks"] = len(blocks)
+        if blocks:
+            blk = blocks[-1]
+            res["live_after"] = getattr(blk, "_live", None)
+            res["interrupted_flag"] = getattr(blk, "_interrupted", None)
+            try:
+                await pilot.click(blk, offset=(0, 0))
+                await pilot.pause(); await pilot.pause()
+            except Exception:
+                try:
+                    blk.on_click(type("Ev", (), {"stop": lambda s: None, "y": 0})())
+                except Exception:
+                    pass
+            res["expanded"] = _content_text(app)
+    _cmod.clear()
+    return res
+
+
+try:
+    _iu = asyncio.run(_interrupt_ui_check(stream_partial=False))
+    ck("中断:活动块状态头变「任务中断」,不再显示「处理完成」",
+       "任务中断" in _iu.get("after", "") and "处理完成" not in _iu.get("after", "")
+       and _iu.get("interrupted_flag") is True and _iu.get("live_after") is False,
+       repr((_iu.get("after", "")[-200:], _iu.get("interrupted_flag"), _iu.get("live_after"))))
+    ck("中断:内容区不再残留「正在中断本轮…」临时提示",
+       "正在中断本轮" in _iu.get("during", "")
+       and "正在中断本轮" not in _iu.get("after", ""),
+       repr((_iu.get("during", "")[-160:], _iu.get("after", "")[-160:])))
+    ck("中断:打断说明仍保留在活动明细中(展开可见『已中断』)",
+       "已中断" in _iu.get("expanded", ""), repr(_iu.get("expanded", "")[-240:]))
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("中断 UI 检查无异常", False, repr(_e))
+
+
+try:
+    _iup = asyncio.run(_interrupt_ui_check(stream_partial=True))
+    ck("流式正文已开始后中断:当前活动块仍改为「任务中断」(不误留处理完成)",
+       "PARTIAL-ANSWER" in _iup.get("after", "")
+       and "任务中断" in _iup.get("after", "")
+       and "处理完成" not in _iup.get("after", "")
+       and "正在中断本轮" not in _iup.get("after", ""),
+       repr(_iup.get("after", "")[-240:]))
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("流式正文中断 UI 检查无异常", False, repr(_e))
+
 
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)
