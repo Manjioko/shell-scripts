@@ -313,6 +313,7 @@ _TUI_PALETTES = {
         "dot_sep": "#707070", "welcome_title": "#e6e6e6",
         "welcome_body": "#a0a0a0", "welcome_key": "#c0c0c0",
         "dir_file": "#8a8a8a", "dir_folder": "#c0c0c0",
+        "thumb_bg": "#2a2e35",
         "hist_num": "#8a8a8a", "hist_num_hover": "#b0b0b0",
         "hist_name": "#d0d0d0", "hist_del": "#707070",
         "pager": "#d0d0d0", "pager_disabled": "#6a6a6a",
@@ -334,6 +335,7 @@ _TUI_PALETTES = {
         "dot_sep": "#9ca3af", "welcome_title": "#111827",
         "welcome_body": "#374151", "welcome_key": "#1f2937",
         "dir_file": "#6b7280", "dir_folder": "#374151",
+        "thumb_bg": "#e5e7eb",
         "hist_num": "#4b5563", "hist_num_hover": "#1f2937",
         "hist_name": "#1f2937", "hist_del": "#57606f",
         "pager": "#374151", "pager_disabled": "#8a94a6",
@@ -383,7 +385,7 @@ _DARK_CSS_MAP = {
 _LIGHT_CSS_EXTRA = """
         /* 浅色主题修正:边框与按钮状态需要独立亮度,不能直接跟随灰阶映射 */
         WorkdirMenuModal .dialog, PickModal .dialog, ConfirmModal .dialog,
-        InputModal .dialog, HistoryPickModal .dialog { border: round #8a94a6;
+        InputModal .dialog, HistoryPickModal .dialog, ImageModal .dialog { border: round #8a94a6;
             background: #f8fafc; }
         #slashpanel, #content .activity > .activity-detail, #bgbar > #bgbody {
             border: round #b8c0cc; }
@@ -585,7 +587,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
     from textual.app import App, ComposeResult
     from textual.widgets import Static, Button, Label, TextArea, Input, OptionList, DirectoryTree as FilteredDirectoryTree
     from textual.widgets.option_list import Option
-    from textual.containers import Vertical, Horizontal, Container, VerticalScroll
+    from textual.containers import Vertical, Horizontal, Container, VerticalScroll, HorizontalScroll
     from textual.screen import ModalScreen
     from textual.binding import Binding
     from textual.message import Message
@@ -1336,18 +1338,17 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
                 return
-            # 拖拽/复制进来的本地文件路径 → 真正插入文件/图片占位(不再只是普通文本)。
+            # 拖拽/复制进来的本地文件路径 → 图片走缩略图栏,其他文件仍插入占位行
             try:
                 from wchat_py import repl as _repl0
                 _paths = _repl0.paste_file_paths(data)
             except Exception:
                 _paths = []
             if _paths:
-                for _fp in _paths:
-                    try:
-                        self._insert_placeholder_line(_repl0._file_placeholder(_fp))
-                    except Exception:
-                        pass
+                try:
+                    self._attach_paths(_paths)
+                except Exception:
+                    pass
                 try:
                     self.focus()
                 except Exception:
@@ -1410,6 +1411,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     pass
                 return
             text = self._restore_pastes(text)     # 粘贴占位 → 全文(在清空前、投递前换回)
+            # 图片附件栏 → 拼回原有占位行(保持 parse_placeholders_full / 非 TUI 管线不变)
+            app = getattr(self, "app", None)
+            if app is not None and hasattr(app, "_serialize_attachments"):
+                try:
+                    text = app._serialize_attachments(text)
+                except Exception:
+                    pass
             self._pastes.clear()                   # 已提交:不再长期占用内存保存大段粘贴全文
             self.text = ""
             try:
@@ -1485,8 +1493,53 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     return self._delete_row(row + 1)
             return False
 
+        def _attach_paths(self, paths):
+            """把选/拖进来的路径分流:图片进缩略图栏,其他文件仍插入文本占位行(原子删除)。
+            去重基准同时覆盖文本占位行和已有图片附件,重复选同一路径不重复添加。"""
+            try:
+                from wchat_py import repl as _repl
+            except Exception:
+                return
+            seen = set()
+            for ln in self.text.split("\n"):
+                _plain = ln.replace(self._PH_MARK, "")
+                for pre in (_repl._PLACE_IMG, _repl._PLACE_FILE, _repl._PLACE_SKIP):
+                    if _plain.startswith(pre):
+                        seen.add(_plain[len(pre):].strip())
+            app = getattr(self, "app", None)
+            if app is not None:
+                for att in (getattr(app, "_attachments", None) or []):
+                    try:
+                        seen.add(att.get("path"))
+                    except Exception:
+                        pass
+            for p in paths:
+                try:
+                    p = os.path.abspath(os.path.expanduser(str(p)))
+                except Exception:
+                    continue
+                if not p or p in seen:
+                    continue
+                seen.add(p)
+                try:
+                    if _repl._is_image(p) and app is not None and hasattr(app, "_add_image_attachment"):
+                        app._add_image_attachment(p)
+                    else:
+                        self._insert_placeholder_line(_repl._file_placeholder(p))
+                except Exception:
+                    pass
+
         def action_delete_left(self):
-            """退格:占位行整段删除(一次性)。默认行为逐字符删,用户实测删一张图要按几十下。"""
+            """退格:文本为空且无选区时优先撤掉最后一张图片附件;文本占位行仍整行删。"""
+            if not self.read_only and not self.text and self.selection.is_empty:
+                app = getattr(self, "app", None)
+                atts = getattr(app, "_attachments", None) if app is not None else None
+                if atts:
+                    try:
+                        app._remove_attachment(len(atts) - 1)
+                        return
+                    except Exception:
+                        pass
             if not self.read_only and self._atomic_delete(forward=False):
                 return
             super().action_delete_left()
@@ -1498,11 +1551,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             super().action_delete_right()
 
         def action_pick_file(self):
-            """Ctrl-F / 输入框左侧「+」:弹原生**多选**文件框,把选中的每个文件各插一行占位。
-            去重:同一批次内相同路径只插一次,且已在输入框占位里的路径也不重复插。插完回焦输入框。"""
+            """Ctrl-F / 输入框左侧「+」:弹原生**多选**文件框。图片进缩略图栏,
+            其他文件按原逻辑插入占位行;去重后回焦输入框。"""
             try:
-                from wchat_py.repl import (_pick_files, _file_placeholder,
-                                           _PLACE_IMG, _PLACE_FILE, _PLACE_SKIP)
+                from wchat_py.repl import _pick_files
             except Exception:
                 return
             try:
@@ -1511,22 +1563,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 paths = []
             if not paths:
                 return
-            # 已在输入框占位行里的路径(去重基准)
-            seen = set()
-            for ln in self.text.split("\n"):
-                _plain = ln.replace(self._PH_MARK, "")
-                for pre in (_PLACE_IMG, _PLACE_FILE, _PLACE_SKIP):
-                    if _plain.startswith(pre):
-                        seen.add(_plain[len(pre):].strip())
-            for p in paths:
-                p = os.path.expanduser(p)
-                if p in seen:
-                    continue
-                seen.add(p)
-                try:
-                    self._insert_placeholder_line(_file_placeholder(p))
-                except Exception:
-                    pass
+            try:
+                self._attach_paths(paths)
+            except Exception:
+                pass
             try:
                 self.focus()
             except Exception:
@@ -1552,9 +1592,12 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 path = None
             if path:
                 try:
-                    # 与 Ctrl-F 一致带零宽标记:整行原子删除(否则退格要一个个删);
-                    # parse_placeholders 会先剥掉零宽再取路径,不会污染路径。
-                    self._insert_placeholder_line(_repl._PLACE_IMG + path)
+                    app = getattr(self, "app", None)
+                    if app is not None and hasattr(app, "_add_image_attachment"):
+                        app._add_image_attachment(path)
+                    else:
+                        # 兜底:没有 App 挂载时仍走旧占位行
+                        self._insert_placeholder_line(_repl._PLACE_IMG + path)
                 except Exception:
                     pass
             else:
@@ -1600,6 +1643,194 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
     def _dialog_divider():
         """弹窗内部分隔线:一条弱灰横线(由 CSS 裁到内容宽度)。"""
         return Static(Text("─" * 120), classes="dlgdivider")
+
+    class AttachmentDelete(Static):
+        """缩略图底栏「× 删除」宽按钮(6 列点击区);只删该附件,不冒泡到 tile。"""
+        def __init__(self, tile, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._tile = tile
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                self._tile.action_remove()
+            except Exception:
+                pass
+
+    class AttachmentTile(Vertical):
+        """输入框图片附件缩略图(9×3 格 + 底部编号/删除行)。
+        单击选中并聚焦;双击(Click.chain>=2)或 Enter/o 放大预览;Del/Backspace 删除。
+        缩略图不可用时降级为「[图N] 宽×高」文字 chip。"""
+        can_focus = True
+        BINDINGS = [
+            ("enter", "open_preview", "放大"),
+            ("o", "open_preview", "放大"),
+            ("delete", "remove", "删除"),
+            ("backspace", "remove", "删除"),
+        ]
+
+        def __init__(self, app, index, att, **kw):
+            super().__init__(**kw)
+            self._app_ref = app
+            self._index = index
+            self._att = att
+            if getattr(app, "_att_sel", -1) == index:
+                self.add_class("selected")
+
+        def compose(self):
+            att = self._att or {}
+            thumb = att.get("thumb")
+            yielded_img = False
+            if thumb is not None:
+                try:
+                    from textual_image.widget import AutoImage
+                    yield AutoImage(thumb, classes="att-thumb")
+                    yielded_img = True
+                except Exception:
+                    yielded_img = False
+            if not yielded_img:
+                yield Static(self._chip_text(), classes="att-fallback")
+            with Horizontal(classes="att-foot"):
+                yield Static(Text(self._idx_text()), classes="att-idx")
+                yield AttachmentDelete(self, "× 删除", classes="att-del")
+
+        def _idx_text(self):
+            sel = (getattr(self._app_ref, "_att_sel", -1) == self._index)
+            return ("▍" if sel else " ") + str(self._index + 1)
+
+        def _chip_text(self):
+            att = self._att or {}
+            w = int(att.get("w") or 0)
+            h = int(att.get("h") or 0)
+            line1 = "[图%d]" % (self._index + 1)
+            if w > 0 and h > 0:
+                line2 = "%d×%d" % (w, h)
+            else:
+                name = str(att.get("name") or "?")
+                try:
+                    from wchat_py.render import ellipsis as _ell
+                    line2 = _ell(name, 8)
+                except Exception:
+                    line2 = name[:8]
+            return Text(line1 + "\n" + line2)
+
+        def set_selected(self, flag):
+            try:
+                self.set_class(bool(flag), "selected")
+            except Exception:
+                pass
+            try:
+                self.query_one(".att-idx", Static).update(Text(self._idx_text()))
+            except Exception:
+                pass
+
+        def action_open_preview(self):
+            try:
+                self._app_ref._open_image_preview(self._index)
+            except Exception:
+                pass
+
+        def action_remove(self):
+            try:
+                self._app_ref._remove_attachment(self._index)
+            except Exception:
+                pass
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                self._app_ref._select_attachment(self._index)
+            except Exception:
+                pass
+            try:
+                self.focus()
+            except Exception:
+                pass
+            try:
+                if int(getattr(event, "chain", 1) or 1) >= 2:
+                    self._app_ref._open_image_preview(self._index)
+            except Exception:
+                pass
+
+    class ImageModal(ModalScreen):
+        """双击缩略图打开的大图预览:默认 Fit 到可用格数,复用 AutoImage 跨协议显示;
+        解码失败/终端不支持时给出明确说明;Esc / 右上角 ✕ 关闭。"""
+        BINDINGS = [("escape", "cancel", "关闭")]
+
+        def __init__(self, att):
+            super().__init__()
+            self._att = dict(att or {})
+
+        def compose(self):
+            att = self._att
+            name = str(att.get("name") or os.path.basename(str(att.get("path") or "")) or "图片")
+            w = int(att.get("w") or 0)
+            h = int(att.get("h") or 0)
+            meta = name + (("  ·  %d×%d" % (w, h)) if w > 0 and h > 0 else "")
+            with Container(classes="dialog imgdialog"):
+                with Horizontal(classes="dlghead"):
+                    yield Label(_dialog_title("图片预览"), classes="title")
+                    yield CloseX("✕", classes="closex")
+                yield _dialog_divider()
+                yield Label(Text(meta), classes="imgmeta")
+                with VerticalScroll(id="imgbody"):
+                    yield Static(Text("（正在加载图片…）", style=_pal["faint"]), id="imgph")
+                yield Label(Text("Esc 关闭"), classes="dlgfoot")
+
+        def on_mount(self):
+            try:
+                self.call_after_refresh(self._show_image)
+            except Exception:
+                self._show_image()
+
+        def _show_image(self):
+            try:
+                body = self.query_one("#imgbody", VerticalScroll)
+            except Exception:
+                return
+            try:
+                body.remove_children()
+            except Exception:
+                pass
+            path = str(self._att.get("path") or "")
+            try:
+                from PIL import Image as _PILImage
+                _configure_textual_image_probe()
+                from textual_image.widget import AutoImage
+                im = _PILImage.open(path)
+                im.load()
+                aw = max(8, int(body.size.width) - 2)
+                ah = max(4, int(body.size.height) - 2)
+                try:
+                    wc, hc = self.app._fit_image_cells(im, aw, ah)
+                except Exception:
+                    wc, hc = max(1, min(aw, im.width // 10)), max(1, min(ah, im.height // 20))
+                img = AutoImage(im)
+                img.styles.width = wc
+                img.styles.height = hc
+                try:
+                    aw_now = int(body.size.width)
+                    img.styles.margin = (1, 0, 0, max(0, (aw_now - wc) // 2))
+                except Exception:
+                    img.styles.margin = (1, 0, 0, 0)
+                img.add_class("pvimg")
+                body.mount(img)
+            except Exception as e:
+                try:
+                    body.mount(Static(Text(
+                        "无法预览此图片（文件损坏或当前终端不支持图片显示）\n%s" % str(e)[:120],
+                        style=_pal["muted"]), classes="imgfail"))
+                except Exception:
+                    pass
+
+        def action_cancel(self):
+            self.dismiss(None)
 
     class ModalAction(Static):
         """弹窗里的全宽动作行(替代并排小方框按钮):左侧 ▸ 动作,右侧快捷键,
@@ -3182,6 +3413,30 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #input { width: 1fr; height: auto; max-height: 12; background: transparent;
                  border: none; padding: 0; }
         #input:focus { background: transparent; }
+        /* 输入框图片附件缩略图栏(在文本输入行上方;无附件 display:none 不占高度):
+           每张 9×3 格缩略图 + 底部编号/「× 删除」宽按钮;多张横向滚动。
+           颜色全部走深浅主题映射,黑白终端一致可读。 */
+        #attachbar { display: none; height: auto; max-height: 5; width: 100%;
+                     padding: 0; margin: 0; background: transparent;
+                     overflow-x: auto; overflow-y: hidden;
+                     scrollbar-size-horizontal: 1; scrollbar-color: #4a4a4a;
+                     scrollbar-color-hover: #666666; scrollbar-color-active: #808080;
+                     scrollbar-background: transparent;
+                     scrollbar-background-hover: transparent;
+                     scrollbar-background-active: transparent; }
+        #attachbar.shown { display: block; }
+        .att-tile { width: 9; height: 4; padding: 0; margin: 0 1 0 0;
+                    background: transparent; }
+        .att-thumb { width: 9; height: 3; background: transparent; }
+        .att-fallback { width: 9; height: 3; content-align: center middle;
+                        text-align: center; color: #a8a8a8; background: transparent; }
+        .att-foot { width: 9; height: 1; }
+        .att-idx { width: 3; height: 1; color: #808080; }
+        .att-tile.selected .att-idx { color: #bd93f9; text-style: bold; }
+        .att-tile:focus .att-idx { color: #bd93f9; text-style: bold; }
+        .att-del { width: 6; height: 1; color: #808080; pointer: pointer;
+                   content-align: left middle; }
+        .att-del:hover { color: #e06c75; }
         /* 底部状态行(贴窗口最底,恒常驻 —— 极简模式也不隐藏):
            左一组「厂商 · model · think · effort」可点(中间统一 · 分隔),右侧留白后是 token。
            标签压暗为 #6a6a6a、值提亮为 #a8a8a8(由 _foot_styled 的 span 分层),
@@ -3269,6 +3524,17 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         HistoryPickModal #hist_page { height: auto; width: 100%; margin-top: 1; color: #a8a8a8;
                                       pointer: pointer; }
         HistoryPickModal .dlgfoot { margin-top: 1; }
+        ImageModal { align: center middle; background: $background 80%; }
+        ImageModal .dialog { width: 90%; height: 80%; max-width: 120; max-height: 40;
+                             border: round #9a9a9a; background: #262a31; padding: 1 2; }
+        ImageModal .title { width: 1fr; text-style: bold; color: $text; }
+        ImageModal .imgmeta { width: 1fr; height: 1; color: #a8a8a8; }
+        ImageModal #imgbody { width: 100%; height: 1fr; background: transparent; border: none;
+                              padding: 0; scrollbar-size-vertical: 1;
+                              scrollbar-color: #4a4a4a; scrollbar-color-hover: #666666;
+                              scrollbar-color-active: #808080;
+                              scrollbar-background: transparent; }
+        ImageModal .dlgfoot { margin-top: 1; }
         """
         # 复制/退出:mac 常规 cmd+c=super+c 复制选中(内容区或输入框);ctrl+c 有选中则复制、
         # 无选中则按原逻辑(空闲退出/生成中打断)。**priority=True** 让 App 优先于 TextArea 的
@@ -3347,6 +3613,166 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._bg_last = None
             self._hint_group = None
             self._hint_lines = []
+            # 输入框图片附件(缩略图栏):[{path,name,w,h,thumb,error}, ...]
+            self._attachments = []
+            self._att_sel = -1
+            self._att_tiles = []
+
+        # ---- 输入框图片附件:缩略图生成 / 栏刷新 / 预览 / 提交序列化 ----
+        def _load_attachment_thumb(self, att):
+            """把图片解码成 9×3 格缩略图(按当前主题底色做 contain 画布,不拉伸变形)。
+            失败时保留尺寸/文件名供文字 chip 降级显示。"""
+            try:
+                from PIL import Image as _PILImage, ImageOps as _ImageOps
+            except Exception as e:
+                att["error"] = str(e)
+                return
+            p = str(att.get("path") or "")
+            try:
+                with _PILImage.open(p) as _src:
+                    try:
+                        im = _ImageOps.exif_transpose(_src)
+                    except Exception:
+                        im = _src
+                    w, h = im.size
+                    att["w"], att["h"] = int(w), int(h)
+                    try:
+                        from textual_image.widget import get_cell_size
+                        cs = get_cell_size()
+                        cw = int(cs.width or 10)
+                        ch = int(cs.height or 20)
+                    except Exception:
+                        cw, ch = 10, 20
+                    cw = max(4, min(cw, 64))
+                    ch = max(8, min(ch, 128))
+                    tw, th = 9 * cw, 3 * ch
+                    bg_col = _pal.get("thumb_bg") or "#2a2e35"
+                    _has_alpha = (im.mode in ("RGBA", "LA")
+                                  or (im.mode == "P" and "transparency" in im.info))
+                    src = im.convert("RGBA" if _has_alpha else "RGB")
+                    src.thumbnail((tw, th), _PILImage.LANCZOS)
+                    if _has_alpha:
+                        bg = _PILImage.new("RGBA", (tw, th), bg_col)
+                        bg.alpha_composite(src, ((tw - src.width) // 2,
+                                                 (th - src.height) // 2))
+                        att["thumb"] = bg.convert("RGB")
+                    else:
+                        bg = _PILImage.new("RGB", (tw, th), bg_col)
+                        bg.paste(src, ((tw - src.width) // 2,
+                                       (th - src.height) // 2))
+                        att["thumb"] = bg
+            except Exception as e:
+                att["error"] = str(e) or "decode failed"
+
+        def _refresh_attachments(self):
+            """按 self._attachments 重建缩略图栏;无附件时折叠隐藏不占布局高度。"""
+            try:
+                bar = self.query_one("#attachbar", HorizontalScroll)
+            except Exception:
+                return
+            try:
+                bar.remove_children()
+            except Exception:
+                pass
+            self._att_tiles = []
+            if not self._attachments:
+                self._att_sel = -1
+                try:
+                    bar.remove_class("shown")
+                except Exception:
+                    pass
+                return
+            if self._att_sel < 0 or self._att_sel >= len(self._attachments):
+                self._att_sel = 0
+            tiles = [AttachmentTile(self, i, att, classes="att-tile")
+                     for i, att in enumerate(self._attachments)]
+            self._att_tiles = tiles
+            try:
+                bar.add_class("shown")
+                bar.mount_all(tiles)
+            except Exception:
+                pass
+
+        def _add_image_attachment(self, path):
+            """添加图片附件(去重);自动生成缩略图并选中新附件。返回是否新增。"""
+            try:
+                path = os.path.abspath(os.path.expanduser(str(path)))
+            except Exception:
+                return False
+            if not path:
+                return False
+            for i, a in enumerate(self._attachments):
+                if a.get("path") == path:
+                    self._select_attachment(i)
+                    return False
+            att = {"path": path, "name": os.path.basename(path) or path,
+                   "w": 0, "h": 0, "thumb": None, "error": ""}
+            self._load_attachment_thumb(att)
+            self._attachments.append(att)
+            self._att_sel = len(self._attachments) - 1
+            self._refresh_attachments()
+            return True
+
+        def _select_attachment(self, idx):
+            if not (0 <= idx < len(self._attachments)):
+                return
+            self._att_sel = idx
+            for i, t in enumerate(self._att_tiles or []):
+                try:
+                    t.set_selected(i == idx)
+                except Exception:
+                    pass
+
+        def _remove_attachment(self, idx):
+            if not (0 <= idx < len(self._attachments)):
+                return
+            try:
+                self._attachments.pop(idx)
+            except Exception:
+                return
+            if self._att_sel >= len(self._attachments):
+                self._att_sel = len(self._attachments) - 1
+            if self._att_sel < 0:
+                self._att_sel = 0
+            self._refresh_attachments()
+            try:
+                self.query_one("#input", ChatInput).focus()
+            except Exception:
+                pass
+
+        def _clear_attachments(self):
+            self._attachments = []
+            self._att_sel = -1
+            self._refresh_attachments()
+
+        def _open_image_preview(self, idx):
+            if not (0 <= idx < len(self._attachments)):
+                return
+            try:
+                self.push_screen(ImageModal(self._attachments[idx]))
+            except Exception:
+                pass
+
+        def _serialize_attachments(self, text):
+            """提交前把缩略图附件拼回原有 `📋 [图片] <路径>\u200b` 占位行并清空附件栏。
+            这样 parse_placeholders_full / 非 TUI / 历史与图片输入管线完全不变。"""
+            if not self._attachments:
+                return text
+            try:
+                from wchat_py import repl as _repl
+                ph = _repl._PLACE_IMG
+            except Exception:
+                ph = "📋 [图片] "
+            mark = getattr(ChatInput, "_PH_MARK", "\u200b")
+            lines = [ph + str(a.get("path") or "") + mark for a in self._attachments]
+            prefix = str(text or "")
+            if prefix and not prefix.endswith("\n"):
+                prefix += "\n"
+            out = prefix + "\n".join(lines) + "\n"
+            self._attachments = []
+            self._att_sel = -1
+            self._refresh_attachments()
+            return out
 
         def compose(self) -> ComposeResult:
             # 三栏并置(左:目录 / 中:文件预览 / 右:#contentbox 内容区)。
@@ -3395,6 +3821,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             # 点击标题/上边框弹菜单);框内顶部留 1 行呼吸空间(见 CSS padding-top),
             # 下面才是 ＋ / ❯ / 输入框一行,避免标题与按钮上下贴太近。
             with InputFrame(id="inputrow"):
+                yield HorizontalScroll(id="attachbar")
                 with Horizontal(id="inputline"):
                     yield PlusButton("+", id="plusbtn")
                     yield Static("❯", id="prompt")

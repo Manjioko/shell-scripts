@@ -900,33 +900,43 @@ async def run_plus_button_checks():
             ck("#plusbtn 保留固定 3 格点击热区(emoji 宽度差异由热区兜底)",
                plus.region.width == 3, repr(plus.region))
 
-            # ②③④ 点击 + → 多选插多个 + 去重 + 回焦
+            # ②③④ 点击 + → 图片进缩略图栏、文本仍插占位行;重复路径去重;回焦输入框
             inp.text = ""
             await pilot.click("#plusbtn")
             for _ in range(20):
                 await pilot.pause(); await asyncio.sleep(0.01)
             _t1 = inp.text
-            ck("点击 + 插入图片占位", _ph_img in _t1, repr(_t1))
-            ck("点击 + 插入文本占位", _ph_txt in _t1, repr(_t1))
-            ck("重复路径去重(图片路径只出现一次)", _t1.count(_img) == 1, repr(_t1))
+            _atts1 = list(app._attachments or [])
+            ck("点击 + 把图片放进缩略图栏(文本不出现图片占位)",
+               len(_atts1) == 1 and _ph_img not in _t1 and _img not in _t1
+               and len(app.query(".att-tile")) == 1, repr((_atts1, _t1)))
+            ck("点击 + 插入文本占位行(非图片文件保持原逻辑)", _ph_txt in _t1, repr(_t1))
+            ck("同批重复图片去重(附件列表只有 1 条)", len(_atts1) == 1, repr(_atts1))
             ck("插完回焦输入框", inp.has_focus, "focused=%r" % (getattr(app.focused, "id", None),))
 
-            # ③再点一次(同一批)→ 都已在输入框 → 不新增
+            # ③再点一次(同一批)→ 图片与文本都已存在 → 不新增
             _before = inp.text
+            _before_atts = len(app._attachments)
             await pilot.click("#plusbtn")
             for _ in range(20):
                 await pilot.pause(); await asyncio.sleep(0.01)
-            ck("已在输入框的路径不重复插(再点一次不新增)", inp.text == _before, repr(inp.text))
+            ck("已在输入框/附件栏的路径不重复插(再点一次不新增)",
+               inp.text == _before and len(app._attachments) == _before_atts,
+               repr((inp.text, app._attachments)))
 
-            # ⑤ Ctrl-F 同套多选
+            # ⑤ Ctrl-F 同套多选(先清掉附件栏验证重新添加)
             inp.text = ""
+            app._clear_attachments()
+            await pilot.pause()
             _repl._pick_files = lambda: [_img, _txt]
             inp.focus()
             await pilot.press("ctrl+f")
             for _ in range(20):
                 await pilot.pause(); await asyncio.sleep(0.01)
             _t2 = inp.text
-            ck("Ctrl-F 多选:图片占位插入", _ph_img in _t2, repr(_t2))
+            ck("Ctrl-F 多选:图片进缩略图栏(不写文本占位)",
+               len(app._attachments) == 1 and _ph_img not in _t2
+               and len(app.query(".att-tile")) == 1, repr((app._attachments, _t2)))
             ck("Ctrl-F 多选:文本占位插入", _ph_txt in _t2, repr(_t2))
     finally:
         _repl._pick_files = _orig
@@ -1653,6 +1663,82 @@ async def run_history_picker_checks():
             os.environ["COLORFGBG"] = _saved_fgbg
 
 
+async def run_attachment_theme_checks():
+    """输入框图片缩略图栏:深浅主题下选中/删除/降级文字颜色与预览弹窗浮面都适配黑白终端。"""
+    import shutil as _sh
+    import tempfile as _tf
+    from PIL import Image as _PILImage
+    _fix_env()
+    print("=== 24. 图片缩略图栏:深/浅主题配色与预览弹窗 ===")
+    _saved_theme = os.environ.get("WCHAT_THEME")
+    _saved_fgbg = os.environ.get("COLORFGBG")
+    td = _tf.mkdtemp(prefix="wchat_attvis_")
+    try:
+        good = os.path.join(td, "good.png")
+        bad = os.path.join(td, "bad.png")
+        _PILImage.new("RGB", (90, 60), (200, 100, 50)).save(good)
+        with open(bad, "wb") as f:
+            f.write(b"not-image")
+        for mode, idx_rgb, fallback_rgb, dialog_bg, dialog_bd in (
+                ("dark", "189, 147, 249", "184, 184, 184", "38, 42, 49", "168, 168, 168"),
+                ("light", "109, 40, 217", "55, 65, 81", "248, 250, 252", "138, 148, 166")):
+            os.environ["WCHAT_THEME"] = mode
+            os.environ.pop("COLORFGBG", None)
+            app = tui.make_app(lambda *a: None, banner="")
+            async with app.run_test(size=(96, 30)) as pilot:
+                await pilot.pause()
+                app._add_image_attachment(good)
+                app._add_image_attachment(bad)
+                for _ in range(8):
+                    await pilot.pause(); await asyncio.sleep(0.02)
+                app._select_attachment(0)
+                await pilot.pause()
+                tiles = list(app.query(".att-tile"))
+                ck("%s 缩略图栏:真图 AutoImage + 坏图文字 chip 并存" % mode,
+                   len(tiles) == 2
+                   and len(app.query(".att-thumb")) == 1
+                   and len(app.query(".att-fallback")) == 1,
+                   repr((len(tiles), len(app.query(".att-thumb")),
+                         len(app.query(".att-fallback")))))
+                ck("%s 缩略图选中编号强调色随主题(%s)" % (mode, idx_rgb),
+                   idx_rgb in str(tiles[0].query_one(".att-idx").styles.color),
+                   repr(tiles[0].query_one(".att-idx").styles.color))
+                ck("%s 降级 chip 与删除按钮用主题可读灰(黑白终端都不隐身)" % mode,
+                   fallback_rgb in str(tiles[1].query_one(".att-fallback").styles.color)
+                   and "75, 85, 99" not in str(tiles[1].query_one(".att-fallback").styles.color)
+                   if mode == "dark" else
+                   fallback_rgb in str(tiles[1].query_one(".att-fallback").styles.color),
+                   repr((tiles[1].query_one(".att-fallback").styles.color,
+                         tiles[1].query_one(".att-del").styles.color)))
+                app._open_image_preview(0)
+                for _ in range(30):
+                    await pilot.pause(); await asyncio.sleep(0.02)
+                    if app.screen.__class__.__name__ == "ImageModal":
+                        break
+                ck("%s 预览弹窗:ImageModal 浮面/边框适配主题" % mode,
+                   app.screen.__class__.__name__ == "ImageModal"
+                   and dialog_bg in str(app.screen.query_one(".dialog").styles.background)
+                   and dialog_bd in str(app.screen.query_one(".dialog").styles.border_top),
+                   repr((app.screen.__class__.__name__,
+                         app.screen.query_one(".dialog").styles.background
+                         if app.screen.__class__.__name__ == "ImageModal" else None)))
+                await pilot.press("escape")
+                await pilot.pause()
+    finally:
+        try:
+            _sh.rmtree(td, ignore_errors=True)
+        except Exception:
+            pass
+        if _saved_theme is None:
+            os.environ.pop("WCHAT_THEME", None)
+        else:
+            os.environ["WCHAT_THEME"] = _saved_theme
+        if _saved_fgbg is None:
+            os.environ.pop("COLORFGBG", None)
+        else:
+            os.environ["COLORFGBG"] = _saved_fgbg
+
+
 def main():
     try:
         asyncio.run(run_checks())
@@ -1738,6 +1824,12 @@ def main():
         import traceback
         traceback.print_exc()
         ck("历史选择器检查跑通(无异常)", False, repr(e))
+    try:
+        asyncio.run(run_attachment_theme_checks())
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        ck("图片缩略图栏主题检查跑通(无异常)", False, repr(e))
     print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
     return 0 if F == 0 else 1
 
