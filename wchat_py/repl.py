@@ -177,7 +177,7 @@ def _default_meta(action, arg, session=None):
             from wchat_py.render import read_line as _read_line
             # TUI 下 stdin 归事件循环,readline 不可用 → read_line 弹(可带列表的)输入框;
             # 非 TUI 退回 readline(列表已打到 stdout,choices 传 None 被忽略)。
-            _raw = _read_line("请输入要加载的历史编号(回车=1)",
+            _raw = _read_line("选择要加载的历史记录",
                               choices=(names if _tui else None))
         except KeyboardInterrupt:
             sys.stdout.write("\n"); sys.stdout.flush()

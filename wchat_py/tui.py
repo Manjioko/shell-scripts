@@ -387,8 +387,8 @@ _LIGHT_CSS_EXTRA = """
             background: #f8fafc; }
         #slashpanel, #content .activity > .activity-detail, #bgbar > #bgbody {
             border: round #b8c0cc; }
-        InputModal #imput, HistoryPickModal #imput { border: round #b8c0cc; }
-        InputModal #imput:focus, HistoryPickModal #imput:focus { border: round #7c5cc4; }
+        InputModal #imput { border: round #b8c0cc; }
+        InputModal #imput:focus { border: round #7c5cc4; }
         #inputrow { border: round #b8c0cc; border-title-color: #374151;
                     background: #fcfcfd; }
         #inputrow:focus-within { border: round #6d28d9; }
@@ -1720,33 +1720,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def action_cancel(self):
             self.dismiss(None)          # None = 取消(区别于回车提交的空串)
 
-    class _PageInput(Input):
-        """只收数字、把 l/← / n/→ 解释成翻页的输入框(用于历史编号选择)。
-        为什么覆写 _on_key 而不是用 Binding(priority=True):本版 Textual 里 ModalScreen 上的
-        priority 绑定压不过聚焦 Input 的字符处理(实测 'l','n' 被当正文输入)。在 Input.**自己**
-        的按键层拦截才可靠:l/n 调 owner.page_by() 翻页,其余交给原生 Input(数字照常输入)。
-        用直接回调而非 post_message:nested Message 的处理函数命名在本版不可靠(实测 on_page_input_page
-        没被调到),直连最稳。"""
-
-        def __init__(self, owner=None, **kw):
-            super().__init__(**kw)
-            self._owner = owner
-
-        async def _on_key(self, event):
-            if self._owner is not None and event.key in ("l", "left"):
-                self._owner.page_by(-1)
-                event.stop()
-                event.prevent_default()
-                return
-            if self._owner is not None and event.key in ("n", "right"):
-                self._owner.page_by(1)
-                event.stop()
-                event.prevent_default()
-                return
-            await super()._on_key(event)
-
     class _HistList(Static):
-        """历史候选列表(可点击每行尾的 × 删除;hover 行高亮、× 才变红)。"""
+        """历史候选列表(选中行紫 ▍ 高亮;点击行文本加载,点击行尾 × 删除;
+        hover 行变蓝、× 才变红)。"""
         def __init__(self, owner=None, *args, **kwargs):
             super().__init__("", *args, **kwargs)
             self._owner = owner
@@ -1782,7 +1758,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
     class _HistPageBar(Static):
-        """历史分页条:可点击 ‹ 上一页 / 下一页 ›,右侧 l / n 快捷键提示。"""
+        """历史分页条:可点击 ‹ 上一页 / 下一页 ›,中间只显示一次「第 x / y 页」。"""
         def __init__(self, owner=None, *args, **kwargs):
             super().__init__("", *args, **kwargs)
             self._owner = owner
@@ -1800,10 +1776,24 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
     class HistoryPickModal(ModalScreen):
-        """从编号列表里选一条(如加载历史):候选(每页 10 条)列在输入框上方,l/n 翻页,
-        右侧对齐的暗灰 × 可把该历史移到 .trash(hover 行才变红),底下仍可输入编号回车加载。
-        dismiss 输入的字符串(与 read_line 一致)。"""
-        BINDINGS = [("escape", "cancel", "取消")]
+        """从列表里选一条历史(每页 10 条):↑↓ 选中、←→(或 l/n)翻页、
+        Enter 加载、Del 或点击行尾 × 移到 .trash;点击行文本也能加载。
+        dismiss 选中项的 1 基编号字符串(与旧输入框协议一致);Esc 返回 None(取消)。"""
+        BINDINGS = [
+            ("escape", "cancel", "取消"),
+            ("up", "sel_prev", "上一条"),
+            ("down", "sel_next", "下一条"),
+            ("k", "sel_prev", "上一条"),
+            ("j", "sel_next", "下一条"),
+            ("left", "page_prev", "上一页"),
+            ("right", "page_next", "下一页"),
+            ("l", "page_prev", "上一页"),
+            ("n", "page_next", "下一页"),
+            ("pageup", "page_prev", "上一页"),
+            ("pagedown", "page_next", "下一页"),
+            ("enter", "load", "加载"),
+            ("delete", "delete_sel", "删除"),
+        ]
         PER = 10
 
         def __init__(self, question, choices):
@@ -1811,7 +1801,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._question = question
             self._choices = [str(c) for c in (choices or [])]
             self._page = 0
-            self._row_meta = []      # [(全局下标, × 的起始列), ...]
+            self._sel = 0 if self._choices else -1
+            self._row_meta = []      # [(全局下标, × 的列), ...]
             self._notice = ""
             self._hover_row = -1
             self._prev_span = None
@@ -1826,14 +1817,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             with Container(classes="dialog history"):
                 with Horizontal(classes="dlghead"):
                     yield Label(_dialog_title("加载历史"), classes="title")
+                    yield Label(Text("共 %d 条" % len(self._choices)),
+                                classes="histcount")
                     yield CloseX("✕", classes="closex")
                 yield _dialog_divider()
-                yield Label(Text((self._question or "选择一条历史记录，或输入编号回车加载")[:120]),
-                            classes="dlgdesc")
                 yield _HistList(self, id="hist_list")
                 yield _HistPageBar(self, id="hist_page")
-                yield _PageInput(self, id="imput", placeholder="输入编号…")
-                yield Label(Text("Enter 加载 · Esc 取消"), classes="dlgfoot")
+                yield Label(Text("↑↓ 选择 · ←→ 翻页 · Enter 加载 · Del 删除 · Esc 取消"),
+                            classes="dlgfoot")
 
         def on_mount(self):
             self._render_page()
@@ -1842,20 +1833,56 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 self.call_after_refresh(self._render_page)
             except Exception:
                 pass
-            try:
-                self.query_one("#imput", _PageInput).focus()
-            except Exception:
-                pass
+
+        def _sel_row(self):
+            """当前选中项在本页内的行号;不在本页返回 -1。"""
+            start = self._page * self.PER
+            if start <= self._sel < min(start + self.PER, len(self._choices)):
+                return self._sel - start
+            return -1
 
         def page_by(self, delta):
-            if delta < 0 and self._page > 0:
-                self._page -= 1
+            np = self._page + delta
+            if 0 <= np < self._pages:
+                self._page = np
+                # 翻页后选中新页首项(可见的高亮,避免“看不见当前选中项”)
+                start = np * self.PER
+                self._sel = start if start < len(self._choices) else -1
                 self._hover_row = -1
                 self._render_page()
-            elif delta > 0 and self._page < self._pages - 1:
-                self._page += 1
+
+        def action_page_prev(self):
+            self.page_by(-1)
+
+        def action_page_next(self):
+            self.page_by(1)
+
+        def _move_sel(self, delta):
+            if not self._choices:
+                return
+            n = len(self._choices)
+            cur = self._sel if 0 <= self._sel < n else 0
+            new = max(0, min(n - 1, cur + delta))
+            self._sel = new
+            want_page = new // self.PER
+            if want_page != self._page:
+                self._page = want_page
                 self._hover_row = -1
-                self._render_page()
+            self._render_page()
+
+        def action_sel_prev(self):
+            self._move_sel(-1)
+
+        def action_sel_next(self):
+            self._move_sel(1)
+
+        def action_load(self):
+            if 0 <= self._sel < len(self._choices):
+                self.dismiss(str(self._sel + 1))
+
+        def action_delete_sel(self):
+            if 0 <= self._sel < len(self._choices):
+                self._delete_index(self._sel)
 
         def _set_hover_row(self, y):
             try:
@@ -1871,11 +1898,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def _page_click(self, x, y=0):
             if y != 0:
                 return False
-            if self._prev_span and self._prev_span[0] <= x <= self._prev_span[1] + 1:
+            if self._prev_span and self._prev_span[0] <= x <= self._prev_span[1]:
                 if self._page > 0:
                     self.page_by(-1)
                     return True
-            if self._next_span and self._next_span[0] - 1 <= x <= self._next_span[1]:
+            if self._next_span and self._next_span[0] <= x <= self._next_span[1]:
                 if self._page < self._pages - 1:
                     self.page_by(1)
                     return True
@@ -1903,49 +1930,68 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             end = min(start + self.PER, len(self._choices))
             out = Text()
             meta = []
+            sel_local = self._sel_row()
             for i in range(start, end):
+                local = i - start
                 name = self._choices[i].replace("\n", " ").replace("\r", " ").replace("\t", " ")
-                prefix = "%d. %s" % (i + 1, name[:80])   # 1 基(与 list_history 解析一致)
-                # 右侧固定留出「1 空格 + ×」:长文件名按显示宽度截断(防 CJK/长名把 × 顶走)
-                max_prefix = max(1, W - 2)
+                is_sel = (local == sel_local)
+                is_hover = (local == self._hover_row)
+                marker = "▍ " if is_sel else "  "
+                prefix = marker + "%d. %s" % (i + 1, name[:80])   # 1 基(与 list_history 解析一致)
+                # 右侧固定留出「1 列 ×」:长文件名仅截断名称部分(防 CJK/长名把 × 顶走)
+                max_prefix = max(2, W - 2)
                 if _dw(prefix) > max_prefix:
-                    prefix = _ell(prefix, max_prefix)
-                hover = (self._hover_row == len(meta))
+                    head = marker + "%d. " % (i + 1)
+                    room = max(1, max_prefix - _dw(head))
+                    prefix = head + _ell(name[:80], room)
                 if meta:
                     out.append("\n")
+                num_style = (_pal["accent_hover"] if is_sel
+                             else (_pal["hist_num_hover"] if is_hover else _pal["hist_num"]))
+                name_style = (_pal["accent"] if is_sel
+                              else (_pal["info"] if is_hover else _pal["hist_name"]))
+                if is_sel:
+                    name_style = "bold %s" % name_style
                 _sp = prefix.find(". ")
                 if _sp >= 0:
-                    out.append(prefix[:_sp + 2],
-                               style=(_pal["hist_num_hover"] if hover else _pal["hist_num"]))
+                    out.append(prefix[:_sp + 2], style=num_style)
                     _rest = prefix[_sp + 2:]
                     if _rest:
-                        out.append(_rest, style=(_pal["info"] if hover else _pal["hist_name"]))
+                        out.append(_rest, style=name_style)
                 else:
-                    out.append(prefix, style=(_pal["info"] if hover else _pal["hist_name"]))
+                    out.append(prefix, style=name_style)
                 pad = max(0, W - 1 - _dw(prefix))
                 if pad:
                     out.append(" " * pad)
                 xclose = max(0, W - 1)
-                out.append("×", style=(_pal["red"] if hover else _pal["hist_del"]))
+                # 删除 × 只在 hover 行(或未 hover 时的选中行)出现,避免整列 × 噪音
+                show_x = is_hover if self._hover_row >= 0 else is_sel
+                if show_x:
+                    out.append("×", style=(_pal["red"] if is_hover else _pal["hist_del"]))
+                else:
+                    out.append(" ")
                 meta.append((i, xclose))
             self._row_meta = meta
             try:
                 self.query_one("#hist_list", Static).update(out if meta else Text("（无历史）"))
-                # 分页条:‹ 上一页  1/8  下一页 ›        l / n
-                page_no = "%d/%d" % (self._page + 1, self._pages)
-                left, mid, right, hint = "‹ 上一页", " %s " % page_no, "下一页 ›", "l / n"
-                lw, mw, rw, hw = _dw(left), _dw(mid), _dw(right), _dw(hint)
-                gap = max(1, W - lw - mw - rw - hw)
+                # 分页条:左侧上一页、中间页码(只出现一次)、右侧下一页
+                page_no = "第 %d / %d 页" % (self._page + 1, self._pages)
+                left, right = "‹ 上一页", "下一页 ›"
+                lw, mw, rw = _dw(left), _dw(page_no), _dw(right)
+                mid_x = max(lw + 1, (W - mw) // 2)
+                max_mid = W - rw - 1 - mw
+                if max_mid > lw + 1:
+                    mid_x = min(mid_x, max_mid)
                 bar = Text()
                 can_prev = self._page > 0
                 can_next = self._page < self._pages - 1
                 bar.append(left, style=_pal["pager"] if can_prev else _pal["pager_disabled"])
-                bar.append(mid, style=_pal["pager_mid"])
+                bar.append(" " * max(1, mid_x - lw))
+                bar.append(page_no, style=_pal["pager_mid"])
+                bar.append(" " * max(1, W - (mid_x + mw) - rw))
                 bar.append(right, style=_pal["pager"] if can_next else _pal["pager_disabled"])
-                bar.append(" " * gap)
-                bar.append(hint, style=_pal["pager_hint"])
                 self._prev_span = (0, lw) if can_prev else None
-                self._next_span = (lw + mw, lw + mw + rw) if can_next else None
+                self._next_span = (W - rw, W - 1) if can_next else None
                 if self._notice:
                     bar.append("\n")
                     bar.append(self._notice,
@@ -1955,12 +2001,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             except Exception:
                 pass
 
-        def _click_row(self, y, x):
-            if not (0 <= y < len(self._row_meta)):
-                return False
-            idx, xclose = self._row_meta[y]
-            if not (xclose <= x <= xclose + 2):
-                return False
+        def _delete_index(self, idx):
+            if not (0 <= idx < len(self._choices)):
+                return
             try:
                 from wchat_py import session as _sessmod
                 d = os.environ.get("WCHAT_HISTORY_DIR", "")
@@ -1971,31 +2014,42 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if not ok:
                 self._notice = "⚠ %s" % detail
                 self._render_page()
-                return True
+                return
             try:
                 self._choices.pop(idx)
             except Exception:
                 pass
-            if not self._choices:
+            n = len(self._choices)
+            if n == 0:
                 self._page = 0
+                self._sel = -1
             else:
-                maxp = (len(self._choices) - 1) // self.PER
-                if self._page > maxp:
-                    self._page = maxp
+                if idx < self._sel:
+                    self._sel -= 1
+                elif self._sel >= n:
+                    self._sel = n - 1
+                if self._sel < 0:
+                    self._sel = 0
+                self._page = max(0, min(self._sel // self.PER, self._pages - 1))
             self._hover_row = -1
             self._notice = "已移到 .trash: %s" % name
-            try:
-                self.query_one("#imput", Input).value = ""
-            except Exception:
-                pass
             self._render_page()
+
+        def _click_row(self, y, x):
+            if not (0 <= y < len(self._row_meta)):
+                return False
+            idx, xclose = self._row_meta[y]
+            if x >= xclose:
+                self._delete_index(idx)
+                return True
+            # 点击行文本 = 选中并加载该行
+            self._sel = idx
+            self._hover_row = -1
+            self.dismiss(str(idx + 1))
             return True
 
-        def on_input_submitted(self, event):
-            self.dismiss(event.value)
-
         def action_cancel(self):
-            self.dismiss(None)          # None = 取消(区别于回车提交的空串 → 默认第 1 条)
+            self.dismiss(None)          # None = 取消(区别于回车加载选中项)
 
     class WorkdirMenuModal(ModalScreen):
         """输入框上边框工作目录标题的弹出菜单:在文件管理器打开 / 更换工作目录。
@@ -3205,17 +3259,14 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         InputModal #imput > .input--placeholder { color: #6a6a6a; text-style: italic; }
         HistoryPickModal { align: center middle; background: $background 80%; }
         HistoryPickModal .dialog { width: 78; height: auto; max-height: 24; border: round #9a9a9a;
-                                   background: #262a31; padding: 1 2 0 2; }
-        HistoryPickModal .dlgdesc { margin-bottom: 1; }
+                                   background: #262a31; padding: 1 2; }
         HistoryPickModal .title { width: 1fr; text-style: bold; color: $text; }
-        HistoryPickModal #hist_list { height: auto; max-height: 12; }
-        HistoryPickModal #hist_page { height: auto; width: 100%; margin-top: 0; color: #a8a8a8;
+        HistoryPickModal .dlghead .histcount { width: auto; height: 1; margin-right: 2;
+                                               color: #808080; content-align: right middle; }
+        HistoryPickModal #hist_list { height: auto; max-height: 12; margin-top: 1; }
+        HistoryPickModal #hist_page { height: auto; width: 100%; margin-top: 1; color: #a8a8a8;
                                       pointer: pointer; }
-        HistoryPickModal #imput { height: 3; border: round #5a5a5a; background: transparent;
-                                  padding: 0 1; margin-top: 1; }
-        HistoryPickModal .dlgfoot { margin-top: 0; }
-        HistoryPickModal #imput:focus { border: round #bd93f9; }
-        HistoryPickModal #imput > .input--placeholder { color: #6a6a6a; text-style: italic; }
+        HistoryPickModal .dlgfoot { margin-top: 1; }
         """
         # 复制/退出:mac 常规 cmd+c=super+c 复制选中(内容区或输入框);ctrl+c 有选中则复制、
         # 无选中则按原逻辑(空闲退出/生成中打断)。**priority=True** 让 App 优先于 TextArea 的

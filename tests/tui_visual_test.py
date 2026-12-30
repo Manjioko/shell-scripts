@@ -1548,6 +1548,67 @@ async def run_confirm_dialog_checks():
         th.join(timeout=2)
 
 
+async def run_history_picker_checks():
+    """历史选择器(2026-12 改版):去掉常驻输入框,选中行紫 ▍ 随深浅主题换强调色;
+    行尾 × 仅当前行出现;标题栏显示条目数,底栏集中操作提示。"""
+    import threading
+    _fix_env()
+    print("=== 23. 历史选择器:无输入框 + 选中行强调色随主题 ===")
+    _saved_theme = os.environ.get("WCHAT_THEME")
+    _saved_fgbg = os.environ.get("COLORFGBG")
+    try:
+        for mode, expect_rgb in (("dark", "#bd93f9"), ("light", "#6d28d9")):
+            os.environ["WCHAT_THEME"] = mode
+            os.environ.pop("COLORFGBG", None)
+            app = tui.make_app(lambda *a: None, banner="")
+            res = {}
+
+            async with app.run_test(size=(90, 30)) as pilot:
+                await pilot.pause()
+                th = threading.Thread(target=lambda: res.__setitem__(
+                    "v", app._line_blocking("选择要加载的历史记录",
+                                            ["a.json", "b.json", "c.json"])), daemon=True)
+                th.start()
+                for _ in range(80):
+                    await pilot.pause()
+                    await asyncio.sleep(0.03)
+                    if app.screen.__class__.__name__ == "HistoryPickModal":
+                        break
+                sc = app.screen
+                hl = sc.query_one("#hist_list")
+                _txt = getattr(getattr(hl, "content", None), "plain", "")
+                _spans = [str(sp.style).lower()
+                          for sp in (getattr(hl.content, "spans", []) or [])]
+                ck("%s 历史选择器:无常驻输入框,首行紫 ▍ 选中,仅选中行有 ×" % mode,
+                   len(sc.query("#imput")) == 0 and _txt.startswith("▍ 1. a.json")
+                   and sum(1 for l in _txt.split("\n") if l.endswith("×")) == 1,
+                   repr(_txt[:80]))
+                ck("%s 历史选择器:选中项文件名用当前主题强调色(%s)且加粗" % (mode, expect_rgb),
+                   any(expect_rgb in x and "bold" in x for x in _spans), repr(_spans[:3]))
+                _hc = sc.query_one(".histcount")
+                ck("%s 历史选择器:标题栏「共 3 条」+ 底栏操作提示齐全" % mode,
+                   "共 3 条" in getattr(_hc.content, "plain", "")
+                   and all(k in getattr(sc.query_one(".dlgfoot").content, "plain", "")
+                           for k in ("↑↓ 选择", "Enter 加载", "Del 删除", "Esc 取消")),
+                   repr(getattr(_hc.content, "plain", "")))
+                await pilot.press("escape")
+                for _ in range(60):
+                    await pilot.pause()
+                    await asyncio.sleep(0.02)
+                    if not th.is_alive():
+                        break
+                th.join(timeout=2)
+    finally:
+        if _saved_theme is None:
+            os.environ.pop("WCHAT_THEME", None)
+        else:
+            os.environ["WCHAT_THEME"] = _saved_theme
+        if _saved_fgbg is None:
+            os.environ.pop("COLORFGBG", None)
+        else:
+            os.environ["COLORFGBG"] = _saved_fgbg
+
+
 def main():
     try:
         asyncio.run(run_checks())
@@ -1627,6 +1688,12 @@ def main():
         import traceback
         traceback.print_exc()
         ck("权限确认弹窗检查跑通(无异常)", False, repr(e))
+    try:
+        asyncio.run(run_history_picker_checks())
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        ck("历史选择器检查跑通(无异常)", False, repr(e))
     print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
     return 0 if F == 0 else 1
 
