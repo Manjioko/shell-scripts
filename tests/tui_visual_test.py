@@ -344,14 +344,26 @@ async def run_welcome_checks():
         ck("空态:welcome 从顶部起且占满内容区高(region.y==0, height>0)",
            wr.y == 0 and wr.height > 0, repr(wr))
 
-        wtxt = str(getattr(wel, "content", ""))
-        for line in ("欢迎使用 WCHAT", "直接输入问题，回车发送",
-                     "输入 /", "命令菜单", "Ctrl+F", "Ctrl+G"):
-            ck("空态:提示含 %r" % line, line in wtxt, repr(wtxt))
+        wtxt = getattr(wel, "content", "")
+        _wtxt = str(wtxt)
+        for line in ("欢迎使用 WCHAT", "开始对话，直接输入问题",
+                     "命令菜单", "查看帮助", "Ctrl+F", "Ctrl+G",
+                     "选择文件", "粘贴图片"):
+            ck("空态:提示含 %r" % line, line in _wtxt, repr(_wtxt))
+        ck("空态:去掉与输入框占位符重复的『回车发送』",
+           "回车发送" not in _wtxt, repr(_wtxt))
         ck("空态:欢迎文案标点统一中文逗号(无旧半角逗号)",
-           "问题,按回车" not in wtxt and "，" in wtxt, repr(wtxt))
-        ck("空态:标题下紫色短强调线 + 快捷键键帽 [Ctrl+F]/[Ctrl+G]",
-           "─────" in wtxt and "[Ctrl+F]" in wtxt and "[Ctrl+G]" in wtxt, repr(wtxt))
+           "问题,按回车" not in _wtxt and "，" in _wtxt, repr(_wtxt))
+        ck("空态:紫色 ▍ 标题 + 双列无方括号键帽(不再混用 [Ctrl+F]/短紫线)",
+           "▍ 欢迎使用 WCHAT" in _wtxt and "[Ctrl+F]" not in _wtxt
+           and "─────" not in _wtxt, repr(_wtxt))
+        _wspans = [str(sp.style) for sp in (getattr(wtxt, "spans", []) or [])]
+        ck("空态:▍/标题/正文/键帽分色全部来自当前主题色板",
+           any("bd93f9" in x.lower() for x in _wspans)
+           and any("e6e6e6" in x.lower() for x in _wspans)
+           and any("a0a0a0" in x.lower() for x in _wspans)
+           and any("c0c0c0" in x.lower() and "bold" in x.lower() for x in _wspans),
+           repr(_wspans[:8]))
 
         # 层级:标题亮色加粗(#d0d0d0),正文次级灰 #8a8a8a 且不斜体(中文斜体易发虚)
         _col = wel.styles.color
@@ -377,7 +389,7 @@ async def run_welcome_checks():
         ck("空态:欢迎标题亮色加粗(#e6e6e6 bold)",
            "e6e6e6" in _rule0.lower() and "bold" in _rule0.lower(), repr(_rule0))
 
-        # 逐行水平居中:较短行 x 更大(每行各自居中,而非整块左对齐)
+        # 整块居中、块内两列对齐(所有行补齐到同宽 → 左沿一致,不是每行各自居中)
         _svg = app.export_screenshot()
 
         def _x(needle):
@@ -386,11 +398,21 @@ async def run_welcome_checks():
                 r'(?:(?!</text>).)*?%s' % _re.escape(needle), _svg, _re.S)
             return float(_m.group(1)) if _m else None
 
-        _xl = _x("Ctrl+F")       # 最长的一行(最靠左)
-        _xs = _x("欢迎使用")      # 较短的一行(应更靠右)
-        ck("空态:提示逐行居中(短行 x > 长行 x)",
-           _xl is not None and _xs is not None and _xs > _xl,
-           "short=%r long=%r" % (_xs, _xl))
+        _x_sub = _x("开始对话")
+        _x_cmd = _x("命令菜单")
+        _x_help = _x("查看帮助")
+        _x_k1 = _x("Ctrl+F")
+        _x_k2 = _x("Ctrl+G")
+        ck("空态:快捷键两列各自对齐(命令/帮助同列,Ctrl+F/G 同列)",
+           _x_sub is not None and _x_cmd is not None and _x_cmd == _x_help
+           and _x_k1 is not None and _x_k1 == _x_k2,
+           repr((_x_sub, _x_cmd, _x_help, _x_k1, _x_k2)))
+        _cell = (_x_cmd - _x_sub) / 7.0 if (_x_cmd is not None and _x_sub is not None) else 0.0
+        _vw = W * _cell
+        _right = _vw - (_x_sub + 34 * _cell)
+        ck("空态:整块水平居中(左右留白对称)且各行左沿对齐",
+           _cell > 0 and abs(_x_sub - _right) <= max(2.0, _cell * 0.5),
+           "left=%.1f right=%.1f cell=%.1f" % (_x_sub, _right, _cell))
 
         # 提交一条消息 → 欢迎收起、正文进内容区
         inp = app.query_one("#input", TextArea)
@@ -818,9 +840,9 @@ def run_modal_style_checks():
 
 
 async def run_plus_button_checks():
-    """输入框最左「📎」附件按钮 + 多选文件(与 Ctrl-F 同套):
+    """输入框最左「+」附件按钮 + 多选文件(与 Ctrl-F 同套):
     ①#plusbtn 存在且在输入行最左(❯ 与输入框左侧);
-    ②点击 📎 → 弹多选 → 选中的多个文件各插一行占位;
+    ②点击 + → 弹多选 → 选中的多个文件各插一行占位;
     ③同批次重复路径只插一次(去重);已在输入框里的路径不重复插;
     ④插完回焦输入框;
     ⑤Ctrl-F(ctrl+f)走同一多选逻辑,也能一次插多个。"""
@@ -845,7 +867,7 @@ async def run_plus_button_checks():
         app = _t.make_app(lambda *a: None, banner="")
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            print("=== 16. 输入框左侧「📎」附件按钮 + 多选(与 Ctrl-F 同套) ===")
+            print("=== 16. 输入框左侧「+」附件按钮 + 多选(与 Ctrl-F 同套) ===")
             inp = app.query_one("#input", TextArea)
             ibox = app.query_one("#inputrow").region
             prompt = app.query_one("#prompt")
@@ -853,9 +875,11 @@ async def run_plus_button_checks():
 
             # ① 存在且最左
             ck("有 #plusbtn 按钮(1 个)", len(app.query("#plusbtn")) == 1)
-            ck("#plusbtn 符号为回形针 📎(附件语义一眼可辨)",
-               str(getattr(plus, "content", "")).strip() == "📎",
+            ck("#plusbtn 符号为单色 +(与 ▍/❯/▸ 同一套字形,不用彩色 emoji)",
+               str(getattr(plus, "content", "")).strip() == "+",
                repr(str(getattr(plus, "content", ""))))
+            ck("#plusbtn 默认色走主题映射(深色 #d0d0d0,不是固定白/emoji 彩色)",
+               "208, 208, 208" in str(plus.styles.color), repr(plus.styles.color))
             ck("#plusbtn 是输入行内容区最左(≥输入行左沿、且 < ❯)",
                ibox.x <= plus.region.x < prompt.region.x,
                "plus=%r ibox.x=%d prompt.x=%d" % (plus.region, ibox.x, prompt.region.x))
@@ -866,14 +890,14 @@ async def run_plus_button_checks():
             ck("#plusbtn 保留固定 3 格点击热区(emoji 宽度差异由热区兜底)",
                plus.region.width == 3, repr(plus.region))
 
-            # ②③④ 点击 📎 → 多选插多个 + 去重 + 回焦
+            # ②③④ 点击 + → 多选插多个 + 去重 + 回焦
             inp.text = ""
             await pilot.click("#plusbtn")
             for _ in range(20):
                 await pilot.pause(); await asyncio.sleep(0.01)
             _t1 = inp.text
-            ck("点击 📎 插入图片占位", _ph_img in _t1, repr(_t1))
-            ck("点击 📎 插入文本占位", _ph_txt in _t1, repr(_t1))
+            ck("点击 + 插入图片占位", _ph_img in _t1, repr(_t1))
+            ck("点击 + 插入文本占位", _ph_txt in _t1, repr(_t1))
             ck("重复路径去重(图片路径只出现一次)", _t1.count(_img) == 1, repr(_t1))
             ck("插完回焦输入框", inp.has_focus, "focused=%r" % (getattr(app.focused, "id", None),))
 
@@ -1051,10 +1075,10 @@ async def run_footer_fit_checks():
             ck("120 列完整显示 model 标签",
                _txt(app, "foot_model") == "model: deepseek-v4.1-flash ▾",
                repr(_txt(app, "foot_model")))
-            ck("120 列 think 独立展示 think:on", _txt(app, "foot_think") == "think:on",
+            ck("120 列 think 独立展示 think: on", _txt(app, "foot_think") == "think: on",
                repr(_txt(app, "foot_think")))
-            ck("120 列独立显示 effort:default ▾",
-               _txt(app, "foot_effort") == "effort:default ▾", repr(_txt(app, "foot_effort")))
+            ck("120 列独立显示 effort: default ▾",
+               _txt(app, "foot_effort") == "effort: default ▾", repr(_txt(app, "foot_effort")))
             ck("120 列完整 token 文案(紧凑 k 单位)",
                _txt(app, "foot_token") == "token: 375k/750k (50%)",
                repr(_txt(app, "foot_token")))
@@ -1063,11 +1087,11 @@ async def run_footer_fit_checks():
             # 100 列:紧凑 token 仍能放下 `token:` 前缀;厂商/model/effort 完整标签保留
             await pilot.resize_terminal(100, 30)
             await _settle()
-            ck("100 列紧凑 token 全标签可放下,保留 effort:default ▾ 完整标签",
-               _txt(app, "foot_effort") == "effort:default ▾"
+            ck("100 列:完整保留厂商/model/effort 标签,token 省前缀避免重叠",
+               _txt(app, "foot_effort") == "effort: default ▾"
                and _txt(app, "foot_model") == "model: deepseek-v4.1-flash ▾"
                and _txt(app, "foot_vendor").startswith("厂商: ")
-               and _txt(app, "foot_token") == "token: 375k/750k (50%)", repr((
+               and _txt(app, "foot_token") == "375k/750k (50%)", repr((
                    _txt(app, "foot_vendor"), _txt(app, "foot_model"),
                    _txt(app, "foot_effort"), _txt(app, "foot_token"))))
             _layout_ok(app, 100, "100 列")
@@ -1080,10 +1104,10 @@ async def run_footer_fit_checks():
             ck("80 列 model 名仍完整且不带 model: 前缀",
                _txt(app, "foot_model") == "deepseek-v4.1-flash ▾",
                repr(_txt(app, "foot_model")))
-            ck("80 列 thinking 仍独立可见", _txt(app, "foot_think") == "think:on",
+            ck("80 列 thinking 仍独立可见", _txt(app, "foot_think") == "think: on",
                repr(_txt(app, "foot_think")))
-            ck("80 列 effort 缩写为 eff:default ▾",
-               _txt(app, "foot_effort") == "eff:default ▾", repr(_txt(app, "foot_effort")))
+            ck("80 列 effort 缩写为 eff: default ▾",
+               _txt(app, "foot_effort") == "eff: default ▾", repr(_txt(app, "foot_effort")))
             ck("80 列 token 缩写为 k 单位",
                _txt(app, "foot_token") == "375k/750k (50%)", repr(_txt(app, "foot_token")))
             _layout_ok(app, 80, "80 列")
@@ -1095,8 +1119,8 @@ async def run_footer_fit_checks():
             ck("60 列超窄时 model 名截断并保留 ▾",
                "▾" in _mtxt and "deepseek-v4.1-flash" not in _mtxt, repr(_mtxt))
             ck("60 列 effort/think/token 仍可见",
-               _txt(app, "foot_effort") == "eff:default ▾"
-               and _txt(app, "foot_think") == "think:on"
+               _txt(app, "foot_effort") == "eff: default ▾"
+               and _txt(app, "foot_think") == "think: on"
                and _txt(app, "foot_token") == "375k/750k (50%)", repr((
                    _txt(app, "foot_effort"), _txt(app, "foot_think"), _txt(app, "foot_token"))))
             _layout_ok(app, 60, "60 列")
@@ -1104,8 +1128,8 @@ async def run_footer_fit_checks():
             # 放大回 120 列:恢复完整标签/完整 token(宽度变化触发刷新)
             await pilot.resize_terminal(120, 30)
             await _settle()
-            ck("resize 回 120 列恢复完整 effort:default ▾",
-               _txt(app, "foot_effort") == "effort:default ▾", repr(_txt(app, "foot_effort")))
+            ck("resize 回 120 列恢复完整 effort: default ▾",
+               _txt(app, "foot_effort") == "effort: default ▾", repr(_txt(app, "foot_effort")))
             ck("resize 回 120 列恢复完整 model 标签",
                _txt(app, "foot_model") == "model: deepseek-v4.1-flash ▾",
                repr(_txt(app, "foot_model")))
@@ -1188,8 +1212,8 @@ async def run_visual_hierarchy_checks():
             ck("分隔线是细字符 │(透明底,不再是整格实心色块)",
                str(s1w.content) == "│" and s1w.styles.background.a == 0,
                repr((str(s1w.content), s1w.styles.background)))
-            ck("深色主题分隔线可见(#4a4a4a,不再近黑不可见)",
-               "74, 74, 74" in str(s1w.styles.color)
+            ck("深色主题分隔线清楚但克制(#707070,不再近黑不可见)",
+               "112, 112, 112" in str(s1w.styles.color)
                and ".dlgdivider { height: 1; width: 100%; color: #4a4a4a;" in app.CSS,
                repr(s1w.styles.color))
 
@@ -1220,10 +1244,11 @@ async def run_visual_hierarchy_checks():
                and any("152,195,121" in x for x in styles), repr(styles[:10]))
             app.query_one("#fpbody").focus()
             await pilot.pause()
-            ck("预览聚焦 → 活动 pane(页签提亮 + 滚动条紫)",
+            ck("预览聚焦 → 活动 pane(页签提亮,滚动条保持中性灰不再紫)",
                app.query_one("#filepreview").has_class("active")
                and "240" in str(ft.styles.color)
-               and "189" in str(app.query_one("#fpbody").styles.scrollbar_color),
+               and "189" not in str(app.query_one("#fpbody").styles.scrollbar_color)
+               and "74, 74, 74" in str(app.query_one("#fpbody").styles.scrollbar_color),
                repr((app.query_one("#filepreview").classes, ft.styles.color,
                      app.query_one("#fpbody").styles.scrollbar_color)))
             await pilot.click("#fpclose")
@@ -1254,9 +1279,10 @@ async def run_visual_hierarchy_checks():
             ck("宽屏正文块阅读宽度上限 120 列", kid.region.width <= 120, repr(kid.region))
             app.query_one("#content").focus()
             await pilot.pause()
-            ck("内容区聚焦 → 活动 pane(滚动条紫)",
+            ck("内容区聚焦 → 活动 pane(滚动条保持中性灰不再紫)",
                app.query_one("#contentbox").has_class("active")
-               and "189" in str(app.query_one("#content").styles.scrollbar_color),
+               and "189" not in str(app.query_one("#content").styles.scrollbar_color)
+               and "74, 74, 74" in str(app.query_one("#content").styles.scrollbar_color),
                repr((app.query_one("#contentbox").classes,
                      app.query_one("#content").styles.scrollbar_color)))
 
@@ -1275,8 +1301,9 @@ async def run_visual_hierarchy_checks():
                "#content .activity > .activity-detail" in app.CSS
                and "border: round #4a4a4a;" in app.CSS
                and "#bgbar > #bgbody" in app.CSS)
-            ck("目录聚焦滚动条改柔和紫 #7c5fbf(不再亮紫大柱抢眼)",
-               "#dirbar.active #dirtree { scrollbar-color: #7c5fbf;" in app.CSS,
+            ck("目录聚焦:仅标题/选中行变紫,滚动条保持中性灰(无紫色大柱)",
+               "#dirbar.active #dirtree" not in app.CSS
+               and "#7c5fbf" not in app.CSS,
                repr([l for l in app.CSS.splitlines() if "dirbar.active #dirtree" in l][:1]))
             ck("底部标签压暗(#7a7a7a)、model 值更亮(#d0d0d0)强调当前模型",
                any(t.startswith("model:") and ("#7a7a7a" in st.lower() or "122,122,122" in st)
@@ -1383,6 +1410,8 @@ async def run_theme_checks():
            dp["text_primary"] == "#f0f0f0" and dp["text_value"] == "#b8b8b8"
            and dp["muted"] == "#909090" and dp["faint"] == "#7a7a7a"
            and dp["code_text"] == "#c0c0c0", repr(dp))
+        ck("深色目录树:文件/目录比正文低一档(不抢内容区焦点)",
+           dp["dir_file"] == "#8a8a8a" and dp["dir_folder"] == "#c0c0c0", repr(dp))
         os.environ["WCHAT_THEME"] = "light"
         os.environ.pop("COLORFGBG", None)
         app = tui.make_app(lambda *a: None, banner="")
@@ -1397,6 +1426,8 @@ async def run_theme_checks():
            lp["hist_name"] == "#1f2937" and lp["code_text"] == "#374151"
            and lp["accent"] == "#6d28d9" and lp["info"] == "#1d4ed8"
            and lp["green"] == "#15803d", repr(lp))
+        ck("亮色目录树:文件/目录压到中灰但仍可读(不抢焦点)",
+           lp["dir_file"] == "#6b7280" and lp["dir_folder"] == "#374151", repr(lp))
         py = _Path(tmp) / "theme_demo.py"
         py.write_text('def hello():\n    return "world"\n', encoding="utf-8")
         async with app.run_test(size=(120, 32)) as pilot:
@@ -1408,19 +1439,23 @@ async def run_theme_checks():
                      app.query_one("#inputrow").styles.background)))
             ck("亮色:提示符深紫", "109, 40, 217" in str(app.query_one("#prompt").styles.color),
                repr(app.query_one("#prompt").styles.color))
+            ck("亮色:输入附件按钮 +(深灰 #374151,不是固定白/emoji)",
+               "55, 65, 81" in str(app.query_one("#plusbtn").styles.color),
+               repr(app.query_one("#plusbtn").styles.color))
             ck("亮色:底部 model 值深色强调 #1f2937",
                "31, 41, 55" in str(app.query_one("#foot_model").styles.color),
                repr(app.query_one("#foot_model").styles.color))
-            ck("亮色:面板分隔线 #b8c0cc(更清楚但仍轻)",
-               "184, 192, 204" in str(app.query_one("#split1").styles.color),
+            ck("亮色:面板分隔线 #8a94a6(清楚但克制)",
+               "138, 148, 166" in str(app.query_one("#split1").styles.color),
                repr(app.query_one("#split1").styles.color))
             _wt = app._welcome_text()
             _wst = [str(sp.style) for sp in (getattr(_wt, "spans", []) or [])]
-            ck("亮色欢迎文案:标题深色/正文深灰/强调线深紫",
+            ck("亮色欢迎文案:标题深色/正文深灰/键帽深色/▍深紫",
                any("111827" in x or "#111827" in x for x in _wst)
                and any("374151" in x or "#374151" in x for x in _wst)
+               and any("1f2937" in x or "#1f2937" in x for x in _wst)
                and any("109, 40, 217" in x or "#6d28d9" in x for x in _wst),
-               repr(_wst[:6]))
+               repr(_wst[:8]))
 
             await pilot.click("#dirrail")
             await pilot.pause()

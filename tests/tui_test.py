@@ -2084,7 +2084,7 @@ async def _three_pane_check():
         _vid = os.path.join(_d, "clip.mp4")
         with open(_vid, "wb") as _f:
             _f.write(b"\x00\x00\x00\x18ftypmp42")
-        # 图片:应出提示 + 📂 打开目录按钮(不是文本乱码)
+        # 图片:应出提示 + ▸ 打开目录按钮(不是文本乱码)
         app.on_directory_tree_file_selected(type("E", (), {"path": _Path(_img)})())
         # remove_children 与 mount 是异步调度;_CodeStatic 较重,快速切文件时旧块可能
         # 短暂残留 → 多等一轮确保 #fpbody 只剩图片预览的内容。
@@ -2681,10 +2681,10 @@ async def _foot_check():
             ck("28 左块显示厂商名", "厂商: deepseek" in _txt("foot_vendor"), repr(_txt("foot_vendor")))
             ck("28 右块显示真实模型名(选项 A)",
                "model: deepseek-flash" in _txt("foot_model"), repr(_txt("foot_model")))
-            ck("28 思考态默认显示 think:on", _txt("foot_think").strip() == "think:on",
+            ck("28 思考态默认显示 think: on", _txt("foot_think").strip() == "think: on",
                repr(_txt("foot_think")))
-            ck("28 强度默认显示 effort:default ▾",
-               _txt("foot_effort").strip() == "effort:default ▾",
+            ck("28 强度默认显示 effort: default ▾",
+               _txt("foot_effort").strip() == "effort: default ▾",
                repr(_txt("foot_effort")))
             # 初始没有真实 usage → 显示字节粗算(与 /u 同口径),**不是 0**
             _est0 = len(sess.messages_json.encode("utf-8")) * 2 // 5
@@ -2786,7 +2786,7 @@ async def _foot_check():
                 if not app._busy:
                     break
             await pilot.pause()
-            ck("28 点 think 关闭后底栏显示 think:off", _txt("foot_think").strip() == "think:off",
+            ck("28 点 think 关闭后底栏显示 think: off", _txt("foot_think").strip() == "think: off",
                repr(_txt("foot_think")))
             ck("28 关闭思考同步环境变量", os.environ.get("WCHAT_THINKING") == "disabled",
                repr(os.environ.get("WCHAT_THINKING")))
@@ -2796,10 +2796,10 @@ async def _foot_check():
                 if not app._busy:
                     break
             await pilot.pause()
-            ck("28 再点 think 开启后底栏显示 think:on", _txt("foot_think").strip() == "think:on",
+            ck("28 再点 think 开启后底栏显示 think: on", _txt("foot_think").strip() == "think: on",
                repr(_txt("foot_think")))
 
-            # --- 独立强度:effort:default ▾ → 5 档;选 high 写会话/环境,底栏刷新 ---
+            # --- 独立强度:effort: default ▾ → 5 档;选 high 写会话/环境,底栏刷新 ---
             await pilot.click("#foot_effort")
             await pilot.pause()
             em = app.screen
@@ -2819,8 +2819,8 @@ async def _foot_check():
                repr(os.environ.get("WCHAT_REASONING_EFFORT")))
             ck("28 选 high → 会话字段更新", sess.reasoning_effort == "high",
                repr(sess.reasoning_effort))
-            ck("28 选 high → 底栏显示 effort:high ▾",
-               _txt("foot_effort").strip() == "effort:high ▾", repr(_txt("foot_effort")))
+            ck("28 选 high → 底栏显示 effort: high ▾",
+               _txt("foot_effort").strip() == "effort: high ▾", repr(_txt("foot_effort")))
 
             # --- 换厂商:改配置 + 重载环境,上下文不动 ---
             _msgs_before = sess.messages_json
@@ -2860,9 +2860,9 @@ async def _foot_check():
             ck("28 切厂商会话上下文未动", sess.messages_json == _msgs_before)
             ck("28 切厂商后底栏厂商名更新", "厂商: qwen" in _txt("foot_vendor"),
                repr(_txt("foot_vendor")))
-            ck("28 切厂商后思考态回到默认(think:on)", _txt("foot_think").strip() == "think:on",
+            ck("28 切厂商后思考态回到默认(think: on)", _txt("foot_think").strip() == "think: on",
                repr(_txt("foot_think")))
-            ck("28 切厂商后强度保持会话级(effort:high)", _txt("foot_effort").strip() == "effort:high ▾",
+            ck("28 切厂商后强度保持会话级(effort: high)", _txt("foot_effort").strip() == "effort: high ▾",
                repr(_txt("foot_effort")))
 
             # --- 键盘等价物:敲 /stm、/stg 弹同一套菜单(否则只能鼠标点) ---

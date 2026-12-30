@@ -312,7 +312,7 @@ _TUI_PALETTES = {
         "preview_meta": "#a8a8a8", "muted": "#909090", "faint": "#7a7a7a",
         "dot_sep": "#707070", "welcome_title": "#e6e6e6",
         "welcome_body": "#a0a0a0", "welcome_key": "#c0c0c0",
-        "dir_file": "#a0a0a0", "dir_folder": "#d0d0d0",
+        "dir_file": "#8a8a8a", "dir_folder": "#c0c0c0",
         "hist_num": "#8a8a8a", "hist_num_hover": "#b0b0b0",
         "hist_name": "#d0d0d0", "hist_del": "#707070",
         "pager": "#d0d0d0", "pager_disabled": "#6a6a6a",
@@ -333,7 +333,7 @@ _TUI_PALETTES = {
         "preview_meta": "#4b5563", "muted": "#4b5563", "faint": "#57606f",
         "dot_sep": "#9ca3af", "welcome_title": "#111827",
         "welcome_body": "#374151", "welcome_key": "#1f2937",
-        "dir_file": "#4b5563", "dir_folder": "#1f2937",
+        "dir_file": "#6b7280", "dir_folder": "#374151",
         "hist_num": "#4b5563", "hist_num_hover": "#1f2937",
         "hist_name": "#1f2937", "hist_del": "#57606f",
         "pager": "#374151", "pager_disabled": "#8a94a6",
@@ -407,7 +407,7 @@ _LIGHT_CSS_EXTRA = """
         ConfirmModal .btns Button:focus { color: #111827; border: round #6d28d9; }
         ConfirmModal .btns Button:focus .button--label { color: #111827; }
         #plusbtn { color: #374151; }
-        .split { color: #b8c0cc; }
+        .split { color: #8a94a6; }
         .dlgdivider { color: #d1d5db; }
         #input .text-area--selection, Screen > .screen--selection {
             background: #2563eb; color: #ffffff; }
@@ -2283,10 +2283,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
     class InputFrame(Vertical):
         """输入区整体圆角框(方案 A):工作目录标题用 border_title 嵌在上边框
-        (`╭─ 📁 path · git:branch ▾ ───╮`),不再额外占一行。
+        (`╭─ path · git:branch ▾ ───╮`),不再额外占一行。
 
         边框属于本控件自身,点击顶边框(标题区,y==0)稳定命中本控件 → 弹工作目录菜单;
-        子控件(📎 / ❯ / 输入框)的点击仍由各自处理,互不影响。"""
+        子控件(＋ / ❯ / 输入框)的点击仍由各自处理,互不影响。"""
 
         def on_click(self, event):
             try:
@@ -2359,7 +2359,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
     class FootThinkBar(Static):
-        """底部状态行「think:on / think:off」:点击直接切换思考开关。"""
+        """底部状态行「think: on / think: off」:点击直接切换思考开关。"""
 
         def on_click(self, event):
             try:
@@ -2372,7 +2372,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
     class FootEffortBar(Static):
-        """底部状态行「effort:default ▾」:点击弹 default/low/medium/high/max 选择。"""
+        """底部状态行「effort: default ▾」:点击弹 default/low/medium/high/max 选择。"""
 
         def on_click(self, event):
             try:
@@ -2986,7 +2986,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                          border-left: solid #bd93f9; text-style: bold; }
         /* 分隔线:1 格宽已是终端最小单位(无法更细),靠调暗贴近背景避免"粗"的观感;
            hover 提亮(兼作不支持 Kitty 指针协议时的降级提示)。 */
-        .split { width: 1; height: 1fr; background: transparent; color: #4a4a4a;
+        .split { width: 1; height: 1fr; background: transparent; color: #5a5a5a;
                  content-align: center middle; pointer: ew-resize; }
         .split:hover { color: #8a8a8a; }
         .split.hidden { display: none; }
@@ -2999,8 +2999,6 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                    scrollbar-background: transparent;
                    scrollbar-background-hover: transparent;
                    scrollbar-background-active: transparent; }
-        #dirbar.active #dirtree { scrollbar-color: #7c5fbf;
-                   scrollbar-color-hover: #9273d6; scrollbar-color-active: #a78bfa; }
         DirTree > .tree--guides { color: #303030; }
         DirTree > .tree--guides-hover { color: #4a4a4a; }
         DirTree > .tree--guides-selected { color: #3a3a3a; }
@@ -3026,7 +3024,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #fpclose { width: 5; height: 2; color: #b8b8b8; content-align: right top;
                    text-style: bold; pointer: pointer; }
         #fpclose:hover { color: #bd93f9; }
-        /* 预览区搜索条(默认隐藏,Ctrl+S 呼出)。VSCode 式一行:🔍 输入框 计数 ↑ ↓ ×。 */
+        /* 预览区搜索条(默认隐藏,Ctrl+S 呼出)。VSCode 式一行:搜 输入框 计数 ↑ ↓ ×。 */
         #fpsearch { height: 3; width: 100%; display: none; background: $surface;
                     border: round #4a4a4a; padding: 0 1; }
         #fpsearch.open { display: block; }
@@ -3052,18 +3050,15 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                   scrollbar-background: transparent;
                   scrollbar-background-hover: transparent;
                   scrollbar-background-active: transparent; }
-        #filepreview.active #fpbody { scrollbar-color: #bd93f9;
-                  scrollbar-color-hover: #d0b0ff; scrollbar-color-active: #e6c8ff; }
         /* 内容区兜底最小宽度:预览再怎么拖宽,也不让它被压没(免得对话读不了)。 */
         #contentbox { height: 1fr; border: none; padding: 0; margin: 0; min-width: 40; }
-        /* 空态欢迎提示:首次进入(或清屏 -cl/-n 后)内容区为空时,在正中显示一段用法提示,
-           免得一进来大片空白、也让新用户第一眼知道怎么用。
+        /* 空态欢迎提示:首次进入(或清屏 -cl/-n 后)内容区为空时,在正中显示用法提示。
            独立成一个 #welcome widget 挂在 #contentbox 里(**不进 #content 消息列表**),避免污染
            对话正文与"内容区无纯空白子件"那类判据;有逻辑块时它隐藏、让 #content 独占整块。
-           标题用亮色粗体、正文用次级灰(#8a8a8a)非斜体:中文斜体在部分终端会发虚;
-           具体分色由 _welcome_text() 的 Rich Text span 控制,这里只给正文底色。 */
+           每行由 _welcome_text() 补齐到同一显示宽度再整体居中,故 text-align:left 让块内
+           各行左对齐;标题/正文/键帽分色全走当前主题 _pal,黑白终端一致可读。 */
         #welcome { display: none; height: 1fr; width: 1fr;
-                   content-align: center middle; text-align: center;
+                   content-align: center middle; text-align: left;
                    color: #8a8a8a; padding: 0 2; }
         /* 空态:藏起 #content、亮出 #welcome(由 _set_welcome 切 #contentbox 的 .empty 类) */
         #contentbox.empty #content { display: none; }
@@ -3076,8 +3071,6 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                    scrollbar-background: transparent;
                    scrollbar-background-hover: transparent;
                    scrollbar-background-active: transparent; }
-        #contentbox.active #content { scrollbar-color: #bd93f9;
-                   scrollbar-color-hover: #d0b0ff; scrollbar-color-active: #e6c8ff; }
         /* 宽屏下正文块限制阅读宽度,避免长文横跨整块 2K 屏;小块(回显/提示)不受影响。 */
         #content > * { max-width: 120; }
                  #content .reason { text-wrap: nowrap; text-overflow: ellipsis; }
@@ -3128,7 +3121,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
            旧值是 #666666:auto 标记又被 \033[2m(dim) 压暗成 ~#494949,几乎看不见。 */
         #status.on { height: auto; max-height: 6; padding: 0 1; color: #6a6a6a; text-style: italic; }
         /* 输入区整体圆角框(方案 A):工作目录标题嵌在上边框(border_title),
-           框内只留 📎 / ❯ / 输入框一行。标题默认 #8a8a8a,鼠标移到上边框变紫
+           框内只留 ＋ / ❯ / 输入框一行。标题默认 #8a8a8a,鼠标移到上边框变紫
            (InputFrame.on_mouse_move);窄屏由 Textual 的 border title 自动截断省略。 */
         #inputline { height: auto; width: 100%; align-vertical: top; }
         /* 所有弹窗统一设计语言:更亮的卡片边框(#9a9a9a) + 1 2 内边距 + 紫色 ▍标题 +
@@ -3181,9 +3174,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         /* 常驻提示符 ❯:独立 widget,输入/清空都在,placeholder 消失它也不走(像 claude code)。
            宽度 2 给字符后留一格;用品牌紫与用户消息前缀/选中态呼应,placeholder 保持弱灰。 */
         #prompt { width: 2; height: auto; color: #bd93f9; padding: 0; }
-        /* 输入框最左侧「📎」附件按钮(可点 → 多选文件/图片):回形针语义一眼可知,
-           保留了原来的 3 格热区;hover 变紫(emoji 色彩受终端字体影响,热区固定兜底)。 */
-        #plusbtn { width: 3; height: auto; color: #ffffff; text-style: bold; padding: 0;
+        /* 输入框最左侧「+」附件按钮(可点 → 多选文件/图片):单色几何字形与 ▍/❯/▸ 同一套
+           设计语言(不用彩色 emoji),固定 3 格热区;颜色走浅/深主题映射,黑白终端都可见。 */
+        #plusbtn { width: 3; height: auto; color: #c8c8c8; text-style: bold; padding: 0;
                    content-align: center middle; }
         #plusbtn:hover { color: #bd93f9; text-style: bold; }
         #input { width: 1fr; height: auto; max-height: 12; background: transparent;
@@ -3376,7 +3369,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                         yield Static("✕", id="fpclose")
                     # 预览区搜索条(默认隐藏;Ctrl+S 呼出)。VSCode 式:输入框 + 计数 + 上一个/下一个/关闭。
                     with Horizontal(id="fpsearch"):
-                        yield Static("🔍", id="fpsearch_icon")
+                        yield Static("搜", id="fpsearch_icon")
                         yield Input(id="fpsearch_input", placeholder="搜索(回车/↓ 下一个 · ↑ 上一个)")
                         yield Static("", id="fpsearch_count")
                         yield Static("↑", id="fpsearch_prev")
@@ -3400,10 +3393,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 yield Label("", id="slash_hint")
             # 输入区 = 一个整体圆角框(方案 A):工作目录标题嵌在上边框(border_title,
             # 点击标题/上边框弹菜单);框内顶部留 1 行呼吸空间(见 CSS padding-top),
-            # 下面才是 📎 / ❯ / 输入框一行,避免标题图标与 📎 上下贴太近。
+            # 下面才是 ＋ / ❯ / 输入框一行,避免标题与按钮上下贴太近。
             with InputFrame(id="inputrow"):
                 with Horizontal(id="inputline"):
-                    yield PlusButton("📎", id="plusbtn")
+                    yield PlusButton("+", id="plusbtn")
                     yield Static("❯", id="prompt")
                     yield ChatInput(id="input", placeholder="请输入问题，回车发送")
             # 底部状态行(贴窗口最底):左「厂商 · model · think · effort」一组(可点),
@@ -3964,7 +3957,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     _need_center = True
                 img.add_class("pvimg")
                 # 打开目录按钮放最上方(与视频预览统一:顶部按钮,下方图)。
-                body.mount(PreviewAction("📂 打开所在目录", str(path), classes="pvact"))
+                body.mount(PreviewAction("▸ 打开所在目录", str(path), classes="pvact"))
                 body.mount(img)
 
                 def _center_img():
@@ -4023,7 +4016,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                         "此环境无 ffmpeg，无法预览视频画面。\n"
                         "安装 ffmpeg 后可显示首帧：macOS `brew install ffmpeg` / Linux `apt install ffmpeg`",
                         style=_pal["muted"])))
-                body.mount(PreviewAction("📂 打开所在目录", str(path), classes="pvact"))
+                body.mount(PreviewAction("▸ 打开所在目录", str(path), classes="pvact"))
                 self._reset_preview_scroll(body)
                 self._has_filepreview = True
                 self._sync_panes()
@@ -4132,7 +4125,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     # 绝不按文本读到二进制乱码。
                     self._current_preview_path = str(path)
                     self._set_preview_header(path=path, kind="image")
-                    body.mount(PreviewAction("📂 打开所在目录", str(path), classes="pvact"))
+                    body.mount(PreviewAction("▸ 打开所在目录", str(path), classes="pvact"))
                     body.mount(Static(Text("无法预览此图片(文件损坏或当前终端/组件不支持)。",
                                            style=_pal["muted"])))
                     self._reset_preview_scroll(body)
@@ -4333,19 +4326,42 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         # ---- 空态欢迎提示 ----
         @staticmethod
         def _welcome_text():
-            """内容区为空时居中显示的用法提示:标题亮色加粗,正文次级灰非斜体;
-            压缩成 4 行,窄栏(预览占约 40%)也不会折行;标点统一中文全角。"""
+            """空态欢迎:紫色 ▍ 标题 + 一句主提示 + 对齐的双列快捷键表。
+            每行按显示宽度补齐到同一块宽(34 列)再整体居中 → 块居中但各行左对齐,
+            键帽与说明分列扫描更顺;颜色全取自当前主题 _pal,黑白终端都稳定可读。"""
+            try:
+                from wchat_py.render import display_width as _dw
+            except Exception:
+                _dw = lambda t: len(str(t or ""))
+            KEY_W, DESC_W, GAP = 7, 8, 4
+            BLOCK_W = KEY_W + DESC_W + GAP + KEY_W + DESC_W   # 34 列
+
+            def _pad(txt, width):
+                txt = str(txt)
+                return txt + " " * max(0, width - _dw(txt))
+
             t = Text()
+            _title = "▍ 欢迎使用 WCHAT"
+            t.append("▍ ", style="bold " + _pal["accent"])
             t.append("欢迎使用 WCHAT", style="bold " + _pal["welcome_title"])
+            t.append(" " * max(0, BLOCK_W - _dw(_title)))
             t.append("\n")
-            t.append("─────", style=_pal["accent"])   # 短紫色强调线,给空态一个视觉锚点
+            _sub = "开始对话，直接输入问题"
+            t.append(_sub, style=_pal["welcome_body"])
+            t.append(" " * max(0, BLOCK_W - _dw(_sub)))
             t.append("\n\n")
-            t.append("直接输入问题，回车发送\n", style=_pal["welcome_body"])
-            t.append("输入 / 打开命令菜单 · /h 查看帮助\n", style=_pal["welcome_body"])
-            t.append("[Ctrl+F]", style=_pal["welcome_key"])
-            t.append(" 选文件 · ", style=_pal["welcome_body"])
-            t.append("[Ctrl+G]", style=_pal["welcome_key"])
-            t.append(" 粘贴图片", style=_pal["welcome_body"])
+
+            def _kv(key, desc):
+                t.append(_pad(key, KEY_W), style="bold " + _pal["welcome_key"])
+                t.append(_pad(desc, DESC_W), style=_pal["welcome_body"])
+
+            _kv("/", "命令菜单")
+            t.append(" " * GAP)
+            _kv("Ctrl+F", "选择文件")
+            t.append("\n")
+            _kv("/h", "查看帮助")
+            t.append(" " * GAP)
+            _kv("Ctrl+G", "粘贴图片")
             return t
 
         def _set_welcome(self, show):
@@ -4980,8 +4996,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
         def _sync_active_pane(self):
             """给当前聚焦的 pane 打 .active 类(目录/预览/内容),用于标题提亮 +
-            滚动条变紫的「活动 pane」视觉提示。Textual 的 :focus-within 对祖先样式
-            不一定即时重算,故由焦点事件显式同步(状态栏/输入框仍走 :focus-within)。"""
+            活动窗格视觉提示(滚动条统一保持中性灰,不再用紫色大柱抢眼)。
+            Textual 的 :focus-within 对祖先样式不一定即时重算,故由焦点事件显式同步
+            (状态栏/输入框仍走 :focus-within)。"""
             try:
                 cur = getattr(self, "focused", None)
                 ids = set()
@@ -5417,9 +5434,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             prefixes = {
                 "vendor": ("厂商: ",),
                 "model": ("model: ",),
-                "effort": ("effort:", "eff:"),
+                "effort": ("effort: ", "eff: "),
                 "token": ("token: ",),
-                "think": ("think:",),
+                "think": ("think: ",),
             }.get(kind, ())
             for pre in prefixes:
                 if pre and rest.startswith(pre):
@@ -5439,8 +5456,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             只更新变化了的控件,避免每 0.04s 触发一次重绘。"""
             try:
                 model = os.environ.get("WCHAT_MODEL") or os.environ.get("FLASH_MODEL") or ""
-                think = "think:on" if (os.environ.get("WCHAT_THINKING") or "disabled") == "enabled" \
-                    else "think:off"
+                think = "think: on" if (os.environ.get("WCHAT_THINKING") or "disabled") == "enabled" \
+                    else "think: off"
                 effort = (os.environ.get("WCHAT_REASONING_EFFORT") or "default").strip().lower() \
                     or "default"
                 # token 从 token_info 取(真实 usage → 上次真值 → 字节粗算 的降级链);
@@ -5467,7 +5484,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     W = 80
                 # 先按完整文案估宽(含控件 padding / 最小间隔);放不下再统一缩写标签与
                 # token(省掉「厂商:/model:/effort:/token:」前缀);仍放不下才截断 model 名。
-                # 不能只靠固定列阈值:模型名长短差很多,而「effort:default ▾」把宽屏
+                # 不能只靠固定列阈值:模型名长短差很多,而「effort: default ▾」把宽屏
                 # 总宽又推高约 18 列,80~90 列下会和右侧 token 叠在一起(实测)。
                 try:
                     from wchat_py.render import display_width as _dw, ellipsis as _ell
@@ -5480,8 +5497,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 _vendor_short = "%s ▾" % _vend
                 _model_full = "model: %s ▾" % _model
                 _model_short = "%s ▾" % _model
-                _effort_full = "effort:%s ▾" % effort
-                _effort_short = "eff:%s ▾" % effort
+                _effort_full = "effort: %s ▾" % effort
+                _effort_short = "eff: %s ▾" % effort
                 def _tok_n(n):
                     try:
                         n = int(n)
@@ -5505,7 +5522,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
 
                 # 按"信息损失最小"逐级压缩:token 单位缩写 → 厂商前缀 → effort 前缀
                 # → model 前缀 → 最后才截断 model 名。这样 90~100 列常能保住
-                #「effort:default ▾」完整标签,只有更窄才退成「eff:default ▾」。
+                #「effort: default ▾」完整标签,只有更窄才退成「eff: default ▾」。
                 if _row_w(_vendor_txt, _model_txt, _effort_txt, _tok_txt) > W:
                     _tok_txt = _tok_short
                 if _row_w(_vendor_txt, _model_txt, _effort_txt, _tok_txt) > W:
@@ -5613,7 +5630,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._run_meta(act, "")
 
         def _toggle_foot_think(self):
-            """点底部「think:on/off」直接切换思考开关(与 model 菜单分开,避免层级混乱)。"""
+            """点底部「think: on/off」直接切换思考开关(与 model 菜单分开,避免层级混乱)。"""
             if getattr(self, "_busy", False):
                 self._foot_busy_hint()
                 return
@@ -5622,7 +5639,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._run_meta("thinking_off" if cur_on else "thinking_on", "")
 
         def _open_foot_effort(self):
-            """点底部「effort:xxx ▾」→ default/low/medium/high/max 选择;忙时禁点。"""
+            """点底部「effort: xxx ▾」→ default/low/medium/high/max 选择;忙时禁点。"""
             if getattr(self, "_busy", False):
                 self._foot_busy_hint()
                 return
@@ -5668,7 +5685,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             """工作目录标题文本:`<路径>  ·  git:<分支>  ▾`;折叠态用 `~` 缩家目录。
             渲染在输入框上边框(border_title),整段统一灰色;非 git 仓库只显示路径;
             尾部 `▾` 提示点击标题/上边框可打开菜单。不用彩色 📁 emoji:路径本身
-            已足够可辨,让 📎 成为输入区唯一的彩色功能图标,图标语言更克制。"""
+            已足够可辨,图标统一走单色几何字形,语言更克制。"""
             full = getattr(self, "_workdir_full", "") or os.path.realpath(
                 os.environ.get("WORK_ROOT") or os.getcwd())
             disp = full if getattr(self, "_workdir_expanded", False) else _pretty_path(full)
@@ -5736,7 +5753,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if action == "filemgr":
                 ok, msg = _open_path_in_file_manager(full)
                 if not ok:
-                    self._mount(Text("📂 %s: %s" % (msg, full), style=_pal["faint"]), sep=False)
+                    self._mount(Text("▸ %s: %s" % (msg, full), style=_pal["faint"]), sep=False)
             elif action == "change":
                 self._begin_switch_workdir("")
                 return          # 切换流程自己会回焦输入框,不走下面统一回焦
@@ -5799,7 +5816,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     pass
             self._refresh_workdir(expand=False)
-            self._mount(Text("📁 已切换工作目录: " + _pretty_path(real), style=_pal["faint"]), sep=False)
+            self._mount(Text("▸ 已切换工作目录: " + _pretty_path(real), style=_pal["faint"]), sep=False)
             self._focus_input_later()
 
         def _focus_input_later(self):
