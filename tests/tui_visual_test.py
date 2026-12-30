@@ -346,23 +346,23 @@ async def run_welcome_checks():
 
         wtxt = getattr(wel, "content", "")
         _wtxt = str(wtxt)
-        for line in ("欢迎使用 WCHAT", "开始对话，直接输入问题",
-                     "命令菜单", "查看帮助", "Ctrl+F", "Ctrl+G",
-                     "选择文件", "粘贴图片"):
-            ck("空态:提示含 %r" % line, line in _wtxt, repr(_wtxt))
-        ck("空态:去掉与输入框占位符重复的『回车发送』",
-           "回车发送" not in _wtxt, repr(_wtxt))
+        ck("空态:欢迎只保留标题+副标题两行",
+           _wtxt.split("\n") == ["▍ 欢迎使用 WCHAT", "", "开始对话，直接输入问题"],
+           repr(_wtxt))
+        ck("空态:快捷键/菜单提示已移除,且无重复的『回车发送』",
+           all(k not in _wtxt for k in ("命令菜单", "查看帮助", "Ctrl+F", "Ctrl+G",
+                                         "选择文件", "粘贴图片", "回车发送",
+                                         "[Ctrl", "─────")), repr(_wtxt))
+        ck("空态:标题与副标题之间空一行(上下留白拉开)",
+           "\n\n" in _wtxt and len(_wtxt.split("\n")) == 3, repr(_wtxt))
         ck("空态:欢迎文案标点统一中文逗号(无旧半角逗号)",
            "问题,按回车" not in _wtxt and "，" in _wtxt, repr(_wtxt))
-        ck("空态:紫色 ▍ 标题 + 双列无方括号键帽(不再混用 [Ctrl+F]/短紫线)",
-           "▍ 欢迎使用 WCHAT" in _wtxt and "[Ctrl+F]" not in _wtxt
-           and "─────" not in _wtxt, repr(_wtxt))
         _wspans = [str(sp.style) for sp in (getattr(wtxt, "spans", []) or [])]
-        ck("空态:▍/标题/正文/键帽分色全部来自当前主题色板",
+        ck("空态:▍/标题/副标题分色全部来自当前主题色板",
            any("bd93f9" in x.lower() for x in _wspans)
            and any("e6e6e6" in x.lower() for x in _wspans)
            and any("a0a0a0" in x.lower() for x in _wspans)
-           and any("c0c0c0" in x.lower() and "bold" in x.lower() for x in _wspans),
+           and not any("c0c0c0" in x.lower() for x in _wspans),
            repr(_wspans[:8]))
 
         # 层级:标题亮色加粗(#d0d0d0),正文次级灰 #8a8a8a 且不斜体(中文斜体易发虚)
@@ -389,7 +389,7 @@ async def run_welcome_checks():
         ck("空态:欢迎标题亮色加粗(#e6e6e6 bold)",
            "e6e6e6" in _rule0.lower() and "bold" in _rule0.lower(), repr(_rule0))
 
-        # 整块居中、块内两列对齐(所有行补齐到同宽 → 左沿一致,不是每行各自居中)
+        # 两行各自水平居中(对称),而不是整块左对齐;且两行间空一行拉开间距
         _svg = app.export_screenshot()
 
         def _x(needle):
@@ -398,21 +398,31 @@ async def run_welcome_checks():
                 r'(?:(?!</text>).)*?%s' % _re.escape(needle), _svg, _re.S)
             return float(_m.group(1)) if _m else None
 
+        def _y(needle):
+            _m = _re.search(
+                r'<text class="terminal-\d+-r\d+"[^>]*x="[\d.]+"[^>]*y="([\d.]+)"[^>]*>'
+                r'(?:(?!</text>).)*?%s' % _re.escape(needle), _svg, _re.S)
+            return float(_m.group(1)) if _m else None
+
+        _x_bar = _x("▍")
+        _x_title = _x("欢迎使用")
         _x_sub = _x("开始对话")
-        _x_cmd = _x("命令菜单")
-        _x_help = _x("查看帮助")
-        _x_k1 = _x("Ctrl+F")
-        _x_k2 = _x("Ctrl+G")
-        ck("空态:快捷键两列各自对齐(命令/帮助同列,Ctrl+F/G 同列)",
-           _x_sub is not None and _x_cmd is not None and _x_cmd == _x_help
-           and _x_k1 is not None and _x_k1 == _x_k2,
-           repr((_x_sub, _x_cmd, _x_help, _x_k1, _x_k2)))
-        _cell = (_x_cmd - _x_sub) / 7.0 if (_x_cmd is not None and _x_sub is not None) else 0.0
+        _cell = ((_x_title - _x_bar) / 2.0
+                 if (_x_title is not None and _x_bar is not None) else 0.0)
         _vw = W * _cell
-        _right = _vw - (_x_sub + 34 * _cell)
-        ck("空态:整块水平居中(左右留白对称)且各行左沿对齐",
-           _cell > 0 and abs(_x_sub - _right) <= max(2.0, _cell * 0.5),
-           "left=%.1f right=%.1f cell=%.1f" % (_x_sub, _right, _cell))
+        _title_ok = (_x_bar is not None and _cell > 0
+                     and abs(_x_bar - (_vw - (_x_bar + 16 * _cell))) <= max(2.0, _cell * 0.5))
+        _sub_ok = (_x_sub is not None and _cell > 0
+                   and abs(_x_sub - (_vw - (_x_sub + 22 * _cell))) <= max(2.0, _cell * 0.5))
+        ck("空态:标题与副标题各自水平居中对称(不是整块左对齐)",
+           _title_ok and _sub_ok and _x_sub < _x_bar,
+           repr((_x_bar, _x_title, _x_sub, _cell)))
+        _y_title = _y("欢迎使用")
+        _y_sub = _y("开始对话")
+        ck("空态:标题与副标题垂直间距=空一行(不再贴在一起)",
+           _y_title is not None and _y_sub is not None
+           and (_y_sub - _y_title) >= _cell * 3.5,
+           repr((_y_title, _y_sub, _cell)))
 
         # 提交一条消息 → 欢迎收起、正文进内容区
         inp = app.query_one("#input", TextArea)
@@ -1450,10 +1460,9 @@ async def run_theme_checks():
                repr(app.query_one("#split1").styles.color))
             _wt = app._welcome_text()
             _wst = [str(sp.style) for sp in (getattr(_wt, "spans", []) or [])]
-            ck("亮色欢迎文案:标题深色/正文深灰/键帽深色/▍深紫",
+            ck("亮色欢迎文案:标题深色/副标题深灰/▍深紫",
                any("111827" in x or "#111827" in x for x in _wst)
                and any("374151" in x or "#374151" in x for x in _wst)
-               and any("1f2937" in x or "#1f2937" in x for x in _wst)
                and any("109, 40, 217" in x or "#6d28d9" in x for x in _wst),
                repr(_wst[:8]))
 

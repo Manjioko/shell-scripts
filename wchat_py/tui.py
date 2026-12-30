@@ -3052,13 +3052,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                   scrollbar-background-active: transparent; }
         /* 内容区兜底最小宽度:预览再怎么拖宽,也不让它被压没(免得对话读不了)。 */
         #contentbox { height: 1fr; border: none; padding: 0; margin: 0; min-width: 40; }
-        /* 空态欢迎提示:首次进入(或清屏 -cl/-n 后)内容区为空时,在正中显示用法提示。
+        /* 空态欢迎提示:首次进入(或清屏 -cl/-n 后)内容区为空时,在正中显示两行:
+           ▍ 标题 + 副标题,逐行水平居中(对称而不是整块左对齐),两行间空一行。
            独立成一个 #welcome widget 挂在 #contentbox 里(**不进 #content 消息列表**),避免污染
            对话正文与"内容区无纯空白子件"那类判据;有逻辑块时它隐藏、让 #content 独占整块。
-           每行由 _welcome_text() 补齐到同一显示宽度再整体居中,故 text-align:left 让块内
-           各行左对齐;标题/正文/键帽分色全走当前主题 _pal,黑白终端一致可读。 */
+           颜色全走当前主题 _pal,黑白终端一致可读。 */
         #welcome { display: none; height: 1fr; width: 1fr;
-                   content-align: center middle; text-align: left;
+                   content-align: center middle; text-align: center;
                    color: #8a8a8a; padding: 0 2; }
         /* 空态:藏起 #content、亮出 #welcome(由 _set_welcome 切 #contentbox 的 .empty 类) */
         #contentbox.empty #content { display: none; }
@@ -4326,42 +4326,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         # ---- 空态欢迎提示 ----
         @staticmethod
         def _welcome_text():
-            """空态欢迎:紫色 ▍ 标题 + 一句主提示 + 对齐的双列快捷键表。
-            每行按显示宽度补齐到同一块宽(34 列)再整体居中 → 块居中但各行左对齐,
-            键帽与说明分列扫描更顺;颜色全取自当前主题 _pal,黑白终端都稳定可读。"""
-            try:
-                from wchat_py.render import display_width as _dw
-            except Exception:
-                _dw = lambda t: len(str(t or ""))
-            KEY_W, DESC_W, GAP = 7, 8, 4
-            BLOCK_W = KEY_W + DESC_W + GAP + KEY_W + DESC_W   # 34 列
-
-            def _pad(txt, width):
-                txt = str(txt)
-                return txt + " " * max(0, width - _dw(txt))
-
+            """空态欢迎:只保留紫色 ▍ 标题 + 一句副标题,逐行居中对称;
+            两行之间空一行留出呼吸空间。颜色来自当前主题 _pal,黑白终端都稳定可读。"""
             t = Text()
-            _title = "▍ 欢迎使用 WCHAT"
             t.append("▍ ", style="bold " + _pal["accent"])
             t.append("欢迎使用 WCHAT", style="bold " + _pal["welcome_title"])
-            t.append(" " * max(0, BLOCK_W - _dw(_title)))
-            t.append("\n")
-            _sub = "开始对话，直接输入问题"
-            t.append(_sub, style=_pal["welcome_body"])
-            t.append(" " * max(0, BLOCK_W - _dw(_sub)))
             t.append("\n\n")
-
-            def _kv(key, desc):
-                t.append(_pad(key, KEY_W), style="bold " + _pal["welcome_key"])
-                t.append(_pad(desc, DESC_W), style=_pal["welcome_body"])
-
-            _kv("/", "命令菜单")
-            t.append(" " * GAP)
-            _kv("Ctrl+F", "选择文件")
-            t.append("\n")
-            _kv("/h", "查看帮助")
-            t.append(" " * GAP)
-            _kv("Ctrl+G", "粘贴图片")
+            t.append("开始对话，直接输入问题", style=_pal["welcome_body"])
             return t
 
         def _set_welcome(self, show):
