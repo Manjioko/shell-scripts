@@ -3694,7 +3694,12 @@ async def _attachment_strip_check():
                and [os.path.abspath(x) for x in _parsed_imgs]
                    == [os.path.abspath(p1), os.path.abspath(p2)]
                and "请帮我看下这张图的内容" in _parsed_text
-               and "然后根据" in _parsed_text and "来写后续代码" in _parsed_text,
+               and "然后根据" in _parsed_text and "来写后续代码" in _parsed_text
+               and _parsed_text.index("请帮我看下这张图的内容")
+                   < _parsed_text.index("【图1】")
+                   < _parsed_text.index("然后根据")
+                   < _parsed_text.index("【图2】")
+                   < _parsed_text.index("来写后续代码"),
                repr((_sent, _parsed_imgs, _parsed_text)))
             ck("32 提交后附件栏清空并收起(输入框恢复 4 行)",
                not app._attachments and len(app.query(".att-tile")) == 0

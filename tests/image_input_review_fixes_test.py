@@ -267,6 +267,196 @@ with contextlib.redirect_stdout(_bimg2):
     _default_meta("image", valid, session=_ss)
 ck("-img 合法图片进入 input_images", _ss.input_images == [valid], _ss.input_images)
 
+print("=== 7. 图片位置标记:【图N】原位保留 + 编号 caption + 失败/pending/vision_disabled ===")
+import re as _re
+valid2 = make_png(os.path.join(W, "good2.png"))
+
+# 7.1 解析阶段:占位行原位变【图N】,不再把图片位置信息丢掉
+_raw_two = ("请帮我看下第一张图：\n📋 [图片] %s\u200b\n"
+            "然后根据第二张图：\n📋 [图片] %s\u200b\n写后续代码" % (valid, valid2))
+_tx2, _im2, _w2 = REPL.parse_placeholders_full(_raw_two)
+ck("parse: 两个图片占位原地替换为【图1】/【图2】,问题顺序保留",
+   _tx2 == "请帮我看下第一张图：\n【图1】\n然后根据第二张图：\n【图2】\n写后续代码"
+   and _im2 == [valid, valid2] and not _w2, (_tx2, _im2, _w2))
+ck("parse: 路径不出现在正文(仍只走 IMGREF 转述通道)",
+   valid not in _tx2 and valid2 not in _tx2, _tx2)
+_txo, _imo, _wo = REPL.parse_placeholders_full("📋 [图片] %s\u200b" % valid)
+ck("parse: 纯图片消息正文=【图1】(不再变空串)",
+   _txo == "【图1】" and _imo == [valid] and not _wo, (_txo, _imo))
+_txm, _imm, _wm = REPL.parse_placeholders_full(
+    "坏图\n📋 [图片] %s\u200b\n好图\n📋 [图片] %s\u200b\n结束" % (missing, valid))
+ck("parse: 坏占位被消费且不占编号;后续合法图仍从【图1】开始",
+   _imm == [valid] and len(_wm) == 1
+   and "【图1】" in _txm and "【图2】" not in _txm
+   and "📋 [图片]" not in _txm
+   and "坏图\n好图\n【图1】\n结束" == _txm, (_txm, _imm, _wm))
+_prep = REPL.prepare_user_input(_raw_two)
+ck("prepare_user_input: 文本带位置标记,图片列表按同序",
+   _prep["text"] == _tx2 and _prep["images"] == [valid, valid2]
+   and not _prep["warnings"], _prep)
+
+# 7.2 会话层:caption 原地替换同名【图N】,不再全部堆到消息末尾
+IST.reset_image_refs()
+_uc, _ok, _sh, _wc = SES._attach_user_images(_tx2, _im2)
+_refs_u = _re.findall(r"\[\[IMGREF:([A-Za-z0-9_]+)\]\]", _uc)
+ck("attach: 两个编号块都成功,IMGREF 数量=2",
+   _ok == 2 and len(_refs_u) == 2 and not _wc and not _sh,
+   (_ok, _refs_u, _wc))
+ck("attach: 图1/图2说明各留在原问题旁边(不再都追加末尾)",
+   _uc.index("请帮我看下第一张图") < _uc.index("【图1】")
+   < _uc.index("用户粘贴的图片: %s" % valid)
+   < _uc.index("然后根据第二张图")
+   < _uc.index("【图2】")
+   < _uc.index("用户粘贴的图片: %s" % valid2)
+   < _uc.index("写后续代码"), _uc)
+ck("attach: 编号 caption 仍含原路径与条件式指引",
+   ("用户粘贴的图片: %s" % valid) in _uc
+   and ("用户粘贴的图片: %s" % valid2) in _uc
+   and "不要重复调用 read_image" in _uc, _uc[:400])
+
+# 7.3 请求展开后:text 部件仍保留每个【图N】的位置,图片按图1→图2顺序前置
+_exp_u = REQ.expand_refs([{"role": "user", "content": _uc}],
+                         IST.ref_map(), "[图片已回收]", "重读")[0]["content"]
+_imgs_u = [x for x in _exp_u if x.get("type") == "image_url"]
+_txt_u = [x for x in _exp_u if x.get("type") == "text"]
+ck("expand_refs: 两张图前置且数量=2,无 [[IMGREF]] 字面量泄漏",
+   len(_imgs_u) == 2 and len(_txt_u) == 1
+   and "[[IMGREF:" not in _txt_u[0]["text"], repr(_exp_u)[:300])
+_txt_ut = _txt_u[0]["text"]
+ck("expand_refs: text 部件里【图1】/【图2】及说明仍在原问题位置",
+   _txt_ut.index("请帮我看下第一张图") < _txt_ut.index("【图1】")
+   < _txt_ut.index("用户粘贴的图片: %s" % valid)
+   < _txt_ut.index("然后根据第二张图")
+   < _txt_ut.index("【图2】")
+   < _txt_ut.index("用户粘贴的图片: %s" % valid2)
+   < _txt_ut.index("写后续代码"), _txt_ut)
+
+# 7.4 全链路 session_text_handler:raw 文本 → parse 【图N】→ attach → 模型收到消息
+IST.reset_image_refs()
+_sh_s = SES.Session()
+_sh_cap = {}
+
+
+def _sh_cl(msgs):
+    _sh_cap["msgs"] = list(msgs)
+    return "ok", [], None
+
+
+_sh_out = io.StringIO()
+_h7 = REPL.session_text_handler(_sh_s, _sh_cl, lambda n, a: "", out=_sh_out)
+with contextlib.redirect_stdout(_sh_out):
+    _h7(_raw_two)
+_sh_um = _sh_cap["msgs"][-1]["content"]
+ck("session_text_handler 全链路:模型消息含原位【图1】【图2】+各自 caption",
+   "请帮我看下第一张图：\n【图1】\n用户粘贴的图片: %s" % valid in _sh_um
+   and "然后根据第二张图：\n【图2】\n用户粘贴的图片: %s" % valid2 in _sh_um
+   and _sh_um.index(valid) < _sh_um.index("然后根据第二张图")
+   and _sh_s.input_images == [], repr(_sh_um)[:400])
+
+# 7.5 解析通过的图若解码失败(坏内容 .png):保留编号位置并明确未能附加,后续图编号不乱
+IST.reset_image_refs()
+_raw_bad_ok = ("前\n📋 [图片] %s\u200b\n后\n📋 [图片] %s\u200b\n尾" % (corrupt, valid))
+_txb, _imb, _wb = REPL.parse_placeholders_full(_raw_bad_ok)
+ck("parse: 坏内容 .png(扩展名合法)也先占位编号图1/图2",
+   _imb == [corrupt, valid] and "【图1】" in _txb and "【图2】" in _txb, (_txb, _imb))
+with contextlib.redirect_stdout(io.StringIO()):
+    _ucb, _okb, _shb, _wcb = SES._attach_user_images(_txb, _imb)
+ck("attach: 解码失败图原位换成【图1：图片未能附加】,成功图仍是【图2】并带正确 caption",
+   _okb == 1 and len(_wcb) == 1 and "图片未能附加" in _wcb[0]
+   and "【图1：图片未能附加" in _ucb
+   and "【图2】\n用户粘贴的图片: %s" % valid in _ucb
+   and _ucb.index("前") < _ucb.index("【图1：图片未能附加") < _ucb.index("后")
+   < _ucb.index("【图2】") < _ucb.index("尾")
+   and _re.findall(r"\[\[IMGREF:([A-Za-z0-9_]+)\]\]", _ucb) and len(_re.findall(r"\[\[IMGREF:([A-Za-z0-9_]+)\]\]", _ucb)) == 1,
+   (_ucb, _wcb))
+
+# 7.6 pending 多条各带图:合并进一条消息时编号跨条全局递增,不重复图1
+IST.reset_image_refs()
+_sp7 = SES.Session()
+_cp7 = {"n": 0, "ms": []}
+
+
+def _cl7(msgs):
+    _cp7["n"] += 1
+    _cp7["ms"].append(list(msgs))
+    if _cp7["n"] == 1:
+        return "", [{"id": "c7", "name": "list_dir", "arguments": "{}"}], None
+    return "done7", [], None
+
+
+_it7 = [
+    REPL.prepare_user_input("第一问\n📋 [图片] %s\u200b" % valid),
+    REPL.prepare_user_input("第二问\n📋 [图片] %s\u200b" % valid2),
+]
+_done7 = {"v": False}
+
+
+def _poll7():
+    if not _done7["v"]:
+        _done7["v"] = True
+        return list(_it7)
+    return []
+
+
+os.environ["TOKEN_THRESHOLD"] = "999999"
+try:
+    with contextlib.redirect_stdout(io.StringIO()):
+        _r7 = SES.orchestrate(_sp7, "开始", _cl7, lambda n, a: "OUT7", poll_queue=_poll7)
+finally:
+    os.environ.pop("TOKEN_THRESHOLD", None)
+_pm7 = [m for m in _cp7["ms"][-1] if m.get("role") == "user"
+        and str(m.get("content") or "").startswith(SES.PENDING_PREFIX)]
+_pmc7 = _pm7[0]["content"] if _pm7 else ""
+ck("pending 两条带图合并:第一问→【图1】/第一张,第二问→【图2】/第二张(不重号)",
+   _r7 == "done7" and bool(_pm7)
+   and "第一问\n【图1】\n用户粘贴的图片: %s" % valid in _pmc7
+   and "第二问\n【图2】\n用户粘贴的图片: %s" % valid2 in _pmc7
+   and _pmc7.count("【图1】") == 1 and _pmc7.count("【图2】") == 1
+   and _pmc7.index("第一问") < _pmc7.index("【图1】")
+   < _pmc7.index("第二问") < _pmc7.index("【图2】"), repr(_pmc7)[:500])
+
+# 7.7 vision_disabled:编号标记换成未发送说明,不留悬空【图N】
+IST.reset_image_refs()
+_sv7 = SES.Session()
+_sv7.vision_disabled = True
+_sv7.input_images = [valid, valid2]
+_cv7 = {}
+
+
+def _clv7(msgs):
+    _cv7["msgs"] = list(msgs)
+    return "okv7", [], None
+
+
+with contextlib.redirect_stdout(io.StringIO()):
+    SES.orchestrate(_sv7, _tx2, _clv7, lambda n, a: "noop")
+_uv7 = _cv7["msgs"][-1]["content"]
+ck("vision_disabled: 原位【图N】替换成未发送说明,无悬空编号/仍说明跳过 2 张",
+   "【图1：图片未发送（当前模型不支持图片输入）】" in _uv7
+   and "【图2：图片未发送（当前模型不支持图片输入）】" in _uv7
+   and "【图1】" not in _uv7 and "【图2】" not in _uv7
+   and "已跳过 2 张图片" in _uv7, repr(_uv7)[:400])
+
+# 7.8 旧调用兼容:直接 session.input_images 且正文无【图N】→ 仍追加编号图1说明
+IST.reset_image_refs()
+_sd7 = SES.Session()
+_sd7.input_images = [valid]
+_cd7 = {}
+
+
+def _cld7(msgs):
+    _cd7["msgs"] = list(msgs)
+    return "okd7", [], None
+
+
+with contextlib.redirect_stdout(io.StringIO()):
+    SES.orchestrate(_sd7, "没有位置标记的旧调用", _cld7, lambda n, a: "noop")
+_ud7 = _cd7["msgs"][-1]["content"]
+ck("直接 input_images 无标记仍兼容:正文后追加【图1】+caption",
+   "没有位置标记的旧调用" in _ud7
+   and "【图1】\n用户粘贴的图片: %s" % valid in _ud7
+   and "[[IMGREF:" in _ud7, repr(_ud7)[:300])
+
 shutil.rmtree(W, ignore_errors=True)
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)

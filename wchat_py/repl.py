@@ -698,6 +698,9 @@ def parse_placeholders_full(text):
             if p and os.path.isfile(p) and _is_image(p):
                 imgs.append(p)
                 _grant_read(p)
+                # 保留图片在正文中的位置:编号与缩略图栏顺序一致,供 session 层
+                # 把【图N】替换成该图自己的 caption+IMGREF(避免图片说明全堆到末尾)。
+                out.append("【图%d】" % len(imgs))
             else:
                 why = "文件不存在" if not p or not os.path.isfile(p) else "不是支持的图片格式"
                 warnings.append("图片未能附加: %s(%s)" % (p or "(空路径)", why))

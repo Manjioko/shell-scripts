@@ -539,11 +539,18 @@ def _emit_dim(msg):
         pass
 
 
-def _attach_user_images(content, image_paths, emit=True):
-    """校验/加载/登记一批用户图片,返回 (带 caption+IMGREF 的文本, 成功数, 缩过数, 警告列表)。
+def _attach_user_images(content, image_paths, emit=True, start_index=0):
+    """校验/加载/登记一批用户图片,返回 (带编号 caption+IMGREF 的文本, 成功数, 缩过数, 警告列表)。
 
     任何加载失败都**跳过该图**并返回警告,绝不把原路径当 data URL 注册(否则请求会带
     非法 image_url)。同时做批量硬上限检查,避免一次贴很多图把当前请求打爆。
+
+    正文里的 `【图N】` 是 parse_placeholders_full 在**原占位行位置**留下的编号标记。
+    这里把第 i 张图的 `【图i】` 原地替换成带相同编号的 caption+IMGREF 块,使：
+      · 模型看到的图片顺序与正文【图N】编号一一对应(expand_refs 按出现顺序提取 IMGREF);
+      · 每个问题旁边紧挨着自己引用的图说明,不再全部堆到消息末尾;
+      · 直接塞 session.input_images、正文无标记的旧调用仍追加编号块,保持兼容。
+    start_index 供 pending 多条消息合并时跨条全局编号,避免每条都从图1开始。
     """
     import os as _os
     if not image_paths:
@@ -561,15 +568,25 @@ def _attach_user_images(content, image_paths, emit=True):
     max_bytes = _ist.env_int("IMG_LIVE_MAX_BYTES", 12 * 1024 * 1024)
     base_n, base_toks, base_bytes = _ist.live_stats()
     add_toks = add_bytes = 0
-    ok_blocks, warnings, fails = [], [], []
+    warnings, orphan_blocks = [], []
     ok = shrunk = 0
     n = len(image_paths)
-    for _p in image_paths:
+    content = "" if content is None else str(content)
+    for li, _p in enumerate(image_paths):
+        gnum = int(start_index or 0) + li + 1       # 面向模型的全局编号(图1/图2...)
+        local_marker = "【图%d】" % (li + 1)        # parse 在单条文本里留下的局部标记
+        def _put_block(block):
+            nonlocal content
+            if local_marker in content:
+                content = content.replace(local_marker, block, 1)
+            else:
+                orphan_blocks.append(block)
         info = _img.load_image(_p, _maxside)
         if not info or not info.get("url"):
             why = (info or {}).get("error") or "无法读取图片"
             warnings.append("图片未能附加: %s(%s)" % (_p, why))
-            fails.append("(图片未能附加: %s — %s)" % (_os.path.basename(str(_p)), why))
+            _put_block("【图%d：图片未能附加 — %s（%s）】"
+                       % (gnum, _os.path.basename(str(_p)) or str(_p), why))
             continue
         actual = int(info.get("actual_side") or 0)
         orig = int(info.get("orig_side") or 0)
@@ -578,27 +595,29 @@ def _attach_user_images(content, image_paths, emit=True):
         if hard_toks > 0 and base_toks + add_toks + cost > hard_toks:
             why = "超出本会话图片预算(IMG_LIVE_HARD_TOKENS=%d),已跳过" % hard_toks
             warnings.append("图片未能附加: %s(%s)" % (_p, why))
-            fails.append("(图片未能附加: %s — %s)" % (_os.path.basename(str(_p)), why))
+            _put_block("【图%d：图片未能附加 — %s（%s）】"
+                       % (gnum, _os.path.basename(str(_p)) or str(_p), why))
             continue
         if max_bytes > 0 and base_bytes + add_bytes + b64len > max_bytes:
             why = "超出本会话图片字节上限(IMG_LIVE_MAX_BYTES=%d),已跳过" % max_bytes
             warnings.append("图片未能附加: %s(%s)" % (_p, why))
-            fails.append("(图片未能附加: %s — %s)" % (_os.path.basename(str(_p)), why))
+            _put_block("【图%d：图片未能附加 — %s（%s）】"
+                       % (gnum, _os.path.basename(str(_p)) or str(_p), why))
             continue
         if orig and actual and actual < orig:
             if emit:
                 _emit_dim("⤷ %s 已缩到 %dpx(精度随之下调)" % (_os.path.basename(_p), actual))
             shrunk += 1
         ref = _ist.register_image_url(_p, info["url"], actual, src="user")
-        ok_blocks.append(_user_image_caption(_p) + "\n[[IMGREF:%s]]" % ref)
+        _put_block("【图%d】\n%s\n[[IMGREF:%s]]"
+                   % (gnum, _user_image_caption(_p), ref))
         add_toks += cost
         add_bytes += b64len
         ok += 1
     parts = []
     if content:
         parts.append(content)
-    parts.extend(ok_blocks)
-    parts.extend(fails)
+    parts.extend(orphan_blocks)
     if emit and ok:
         _emit_dim("🖼 %d/%d 张原图已随本轮消息交给主模型(其中 %d 张已缩过)" % (ok, n, shrunk))
     return "\n".join(parts), ok, shrunk, warnings
@@ -651,6 +670,9 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
         if getattr(session, "vision_disabled", False):
             for _p in _imgs_in:
                 _emit_dim("⚠ 当前模型不支持图片输入,已跳过: %s" % _p)
+            for _i in range(1, len(_imgs_in) + 1):
+                content = str(content or "").replace(
+                    "【图%d】" % _i, "【图%d：图片未发送（当前模型不支持图片输入）】" % _i, 1)
             content = (content + ("\n" if content else "") +
                        "(系统提示:当前模型不支持图片输入,已跳过 %d 张图片)" % len(_imgs_in))
         else:
@@ -716,6 +738,7 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
             except Exception:
                 _raw_pend = []
             _pend = []
+            _pend_img_base = 0
             for _x in _raw_pend:
                 if isinstance(_x, dict):
                     _pt = str(_x.get("text") or "")
@@ -725,12 +748,19 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
                     if _pimgs and getattr(session, "vision_disabled", False):
                         for _pp in _pimgs:
                             _emit_dim("⚠ 当前模型不支持图片输入,已跳过: %s" % _pp)
+                        for _i in range(1, len(_pimgs) + 1):
+                            _pt = _pt.replace(
+                                "【图%d】" % _i,
+                                "【图%d：图片未发送（当前模型不支持图片输入）】" % (_pend_img_base + _i), 1)
                         _pt = (_pt + ("\n" if _pt else "") +
                                "(系统提示:当前模型不支持图片输入,已跳过 %d 张图片)" % len(_pimgs))
                     elif _pimgs:
-                        _pt, _pok, _psh, _pwarns = _attach_user_images(_pt, _pimgs)
+                        _pt, _pok, _psh, _pwarns = _attach_user_images(
+                            _pt, _pimgs, start_index=_pend_img_base)
                         for _pw in _pwarns:
                             _emit_dim("⚠ " + str(_pw))
+                    if _pimgs:
+                        _pend_img_base += len(_pimgs)
                     if str(_pt).strip():
                         _pend.append(_pt)
                 else:
