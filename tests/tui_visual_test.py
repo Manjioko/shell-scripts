@@ -151,8 +151,8 @@ async def run_checks():
         cont.focus(); await pilot.pause()
         _b_blur = str(ibox.styles.border_top)
         inp.focus(); await pilot.pause()
-        ck("输入框聚焦边框比未聚焦亮一档(#a8a8a8 vs #8a8a8a)",
-           "168" in _b_focus and "138" in _b_blur, repr((_b_focus, _b_blur)))
+        ck("输入框聚焦边框比未聚焦亮一档(#b8b8b8 vs #9a9a9a)",
+           "184" in _b_focus and "154" in _b_blur, repr((_b_focus, _b_blur)))
 
         # ---- 2) 底部状态行贴底、输入框紧贴其上方、整宽、在内容区之下 ----
         print("=== 2. 底部状态行贴底 + 输入框紧贴其上方(底部工具条不被顶走的回归锁) ===")
@@ -294,7 +294,7 @@ async def run_checks():
                              _svg, _re.S)
             if _mm:
                 _rule = _classes.get(_mm.group(1), "")
-            ck("auto 标记状态行用 placeholder 灰 #6a6a6a", "6a6a6a" in _rule, repr(_rule))
+            ck("auto 标记状态行用弱灰 #7a7a7a(深色主题提亮一档)", "7a7a7a" in _rule, repr(_rule))
             ck("auto 标记状态行斜体(与 placeholder 一致)", "italic" in _rule, repr(_rule))
             ck("auto 标记状态行不被 dim 压暗(非 #494949/#4a4a4a)",
                ("494949" not in _rule and "4a4a4a" not in _rule), repr(_rule))
@@ -355,8 +355,8 @@ async def run_welcome_checks():
 
         # 层级:标题亮色加粗(#d0d0d0),正文次级灰 #8a8a8a 且不斜体(中文斜体易发虚)
         _col = wel.styles.color
-        ck("空态:welcome 正文底色=#8a8a8a",
-           _col is not None and "138, 138, 138" in str(_col), repr(_col))
+        ck("空态:welcome 正文底色=#9a9a9a",
+           _col is not None and "154, 154, 154" in str(_col), repr(_col))
         try:
             _ts = wel.styles.text_style
             ck("空态:welcome 正文非斜体(中文保持清晰)",
@@ -374,8 +374,8 @@ async def run_welcome_checks():
             _svg0, _re.S)
         if _mm0:
             _rule0 = _cls0.get(_mm0.group(1), "")
-        ck("空态:欢迎标题亮色加粗(#d0d0d0 bold)",
-           "d0d0d0" in _rule0.lower() and "bold" in _rule0.lower(), repr(_rule0))
+        ck("空态:欢迎标题亮色加粗(#e6e6e6 bold)",
+           "e6e6e6" in _rule0.lower() and "bold" in _rule0.lower(), repr(_rule0))
 
         # 逐行水平居中:较短行 x 更大(每行各自居中,而非整块左对齐)
         _svg = app.export_screenshot()
@@ -585,8 +585,8 @@ async def run_workdir_checks():
                "189" in str(inp.styles.border_title_color),
                repr(inp.styles.border_title_color))
             await pilot.hover("#inputrow", offset=(4, 2)); await pilot.pause()
-            ck("鼠标移到输入行 → 标题恢复默认亮灰(#a8a8a8)",
-               "168" in str(inp.styles.border_title_color),
+            ck("鼠标移到输入行 → 标题恢复默认亮灰(#b8b8b8)",
+               "184" in str(inp.styles.border_title_color),
                repr(inp.styles.border_title_color))
             await pilot.click("#inputrow", offset=(2, 2)); await pilot.pause()
             ck("点击框内输入行不会误弹工作目录菜单",
@@ -607,7 +607,7 @@ async def run_workdir_checks():
                repr(_wtxt))
             _wp = _wsc.query_one(".path")
             ck("工作目录弹窗:路径亮色加粗非斜体",
-               "208, 208, 208" in str(_wp.styles.color)
+               "224, 224, 224" in str(_wp.styles.color)
                and "italic" not in str(_wp.styles.text_style).lower(),
                repr((_wp.styles.color, _wp.styles.text_style)))
             _a1 = _wsc.query_one("#filemgr")
@@ -767,19 +767,19 @@ async def run_workdir_switch_checks():
 
 
 def run_modal_style_checks():
-    """所有弹窗统一设计语言:更亮的卡片边框(round #9a9a9a)、80% 遮罩、紫色 ▍标题、
+    """所有弹窗统一设计语言:更亮的卡片边框(round #a8a8a8)、80% 遮罩、紫色 ▍标题、
     内分隔线、底部提示;工作目录菜单改为全宽动作行(.modalaction)而非小方框按钮。
     曾试过用单边 outline 模拟投影会渲染成断开矩形(Textual 8.x 无 box-shadow),已弃用。"""
     import re as _re
-    print("=== 15. 弹窗统一外壳(round #9a9a9a)+ 遮罩 80% + 动作行样式 ===")
+    print("=== 15. 弹窗统一外壳(round #a8a8a8)+ 遮罩 80% + 动作行样式 ===")
     css = tui.make_app(lambda *a: None, banner="").CSS
     modals = ["ConfirmModal", "InputModal", "HistoryPickModal", "WorkdirMenuModal", "PickModal"]
     for m in modals:
         _mm = _re.search(r"%s\s+\.dialog\s*\{([^}]*)\}" % m, css)
         _body = _mm.group(1) if _mm else ""
-        ck("%s .dialog 用更亮的卡片边框 round #9a9a9a + 深色浮面 #23262b" % m,
-           "border: round #9a9a9a" in _body and "padding: 1 2" in _body
-           and "background: #23262b" in _body, repr(_body[:200]))
+        ck("%s .dialog 用更亮的卡片边框 round #a8a8a8 + 深色浮面 #262a31" % m,
+           "border: round #a8a8a8" in _body and "padding: 1 2" in _body
+           and "background: #262a31" in _body, repr(_body[:200]))
         _back = _re.search(r"%s\s*\{([^}]*)\}" % m, css)
         _bb = _back.group(1) if _back else ""
         ck("%s 背幕遮罩加深到 80%%" % m, "background: $background 80%" in _bb, repr(_bb[:100]))
@@ -791,7 +791,7 @@ def run_modal_style_checks():
     # 工作目录菜单:动作行(全宽列表,不是并排小方框);hover 变紫、不铺背景块
     _b = _re.search(r"\.modalaction\s*\{([^}]*)\}", css)
     _bb = _b.group(1) if _b else ""
-    ck("动作行:浅灰文字(#c8c8c8)+ 整行可点", "color: #c8c8c8" in _bb
+    ck("动作行:浅灰文字(#d0d0d0)+ 整行可点", "color: #d0d0d0" in _bb
        and "pointer: pointer" in _bb, repr(_bb[:140]))
     ck("动作行:不铺实心背景色块", "background" not in _bb, repr(_bb[:140]))
     _f = _re.search(r"\.modalaction:hover\s*\{([^}]*)\}", css)
@@ -799,7 +799,7 @@ def run_modal_style_checks():
     ck("动作行 hover 变紫(#bd93f9)", "#bd93f9" in _ff, repr(_ff[:140]))
     _wp = _re.search(r"WorkdirMenuModal\s+\.path\s*\{([^}]*)\}", css)
     _wpb = _wp.group(1) if _wp else ""
-    ck("工作目录路径:亮色加粗(#d0d0d0)、非斜体", "#d0d0d0" in _wpb
+    ck("工作目录路径:亮色加粗(#e0e0e0)、非斜体", "#e0e0e0" in _wpb
        and "bold" in _wpb and "italic" not in _wpb, repr(_wpb[:140]))
     ck("弹窗公共外壳:紫色标题 ▍ + 分隔线 + 底部提示 CSS 均在",
        ".dlgdivider" in css and ".dlgfoot" in css and ".dlgdesc" in css)
@@ -1153,7 +1153,7 @@ async def run_visual_hierarchy_checks():
             _wspans = [str(sp.style) for sp in (getattr(_wbt, "spans", []) or [])]
             ck("工作目录标题分级:路径加粗主色,git 分支/箭头弱灰",
                _wspans and "bold" in _wspans[0].lower()
-               and any(("#57606f" in x.lower() or "#6a6a6a" in x.lower()) for x in _wspans[1:]),
+               and any(("#57606f" in x.lower() or "#7a7a7a" in x.lower()) for x in _wspans[1:]),
                repr(_wspans))
 
             await pilot.click("#dirrail")
@@ -1214,15 +1214,15 @@ async def run_visual_hierarchy_checks():
                repr(getattr(cs[0].render(), "plain", "")[:40] if cs else ""))
             r = cs[0].render() if cs else None
             styles = [str(sp.style) for sp in (getattr(r, "spans", []) or [])]
-            ck("预览低饱和高亮:行号暗灰 #5a5a5a + 关键字紫 + 字符串绿",
-               any("90,90,90" in x for x in styles)
+            ck("预览低饱和高亮:行号 #707070 + 关键字紫 + 字符串绿",
+               any("112,112,112" in x for x in styles)
                and any("189,147,249" in x for x in styles)
                and any("152,195,121" in x for x in styles), repr(styles[:10]))
             app.query_one("#fpbody").focus()
             await pilot.pause()
             ck("预览聚焦 → 活动 pane(页签提亮 + 滚动条紫)",
                app.query_one("#filepreview").has_class("active")
-               and "230" in str(ft.styles.color)
+               and "240" in str(ft.styles.color)
                and "189" in str(app.query_one("#fpbody").styles.scrollbar_color),
                repr((app.query_one("#filepreview").classes, ft.styles.color,
                      app.query_one("#fpbody").styles.scrollbar_color)))
@@ -1242,9 +1242,9 @@ async def run_visual_hierarchy_checks():
                     if type(w).__name__ == "_CodeStatic"]
             _tr = _tcs[0].render() if _tcs else None
             _ts = [str(sp.style) for sp in (getattr(_tr, "spans", []) or [])]
-            ck("纯文本 .txt 注释行(#)也有暗灰斜体,配置项保持正文灰",
-               any("92,99,112" in x and "italic" in x for x in _ts)
-               and any("184,184,184" in x for x in _ts), repr(_ts[:8]))
+            ck("纯文本 .txt 注释行(#)也有暗灰斜体,配置项保持正文亮灰",
+               any("122,130,142" in x and "italic" in x for x in _ts)
+               and any("192,192,192" in x for x in _ts), repr(_ts[:8]))
             await pilot.click("#fpclose")
             await pilot.pause()
 
@@ -1278,10 +1278,10 @@ async def run_visual_hierarchy_checks():
             ck("目录聚焦滚动条改柔和紫 #7c5fbf(不再亮紫大柱抢眼)",
                "#dirbar.active #dirtree { scrollbar-color: #7c5fbf;" in app.CSS,
                repr([l for l in app.CSS.splitlines() if "dirbar.active #dirtree" in l][:1]))
-            ck("底部标签压暗(#6a6a6a)、model 值更亮(#c8c8c8)强调当前模型",
-               any(t.startswith("model:") and ("#6a6a6a" in st.lower() or "106,106,106" in st)
+            ck("底部标签压暗(#7a7a7a)、model 值更亮(#d0d0d0)强调当前模型",
+               any(t.startswith("model:") and ("#7a7a7a" in st.lower() or "122,122,122" in st)
                    for t, st in _fsp)
-               and "200, 200, 200" in str(app.query_one("#foot_model").styles.color),
+               and "208, 208, 208" in str(app.query_one("#foot_model").styles.color),
                repr((_fsp, app.query_one("#foot_model").styles.color)))
     finally:
         try:
@@ -1378,6 +1378,11 @@ async def run_theme_checks():
         ck("手动覆盖:WCHAT_THEME=light 压过深色 COLORFGBG",
            tui._resolve_theme_mode() == "light", repr(tui._resolve_theme_mode()))
 
+        dp = tui._TUI_PALETTES["dark"]
+        ck("深色主题同步提亮:主/次/弱灰分级(#f0/#b8/#909/#7a)",
+           dp["text_primary"] == "#f0f0f0" and dp["text_value"] == "#b8b8b8"
+           and dp["muted"] == "#909090" and dp["faint"] == "#7a7a7a"
+           and dp["code_text"] == "#c0c0c0", repr(dp))
         os.environ["WCHAT_THEME"] = "light"
         os.environ.pop("COLORFGBG", None)
         app = tui.make_app(lambda *a: None, banner="")

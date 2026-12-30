@@ -199,6 +199,9 @@ try:
        "#6d28d9" in _allst and "#c2410c" in _allst, repr(_ksegs[:8]))
     ck("代码块左侧加弱灰竖线 │ + 1 格缩进(白底上也有明确块边界)",
        "│ " in _kraw and "│ def f():" in _kraw.replace("  ", " "), repr(_kraw[:120]))
+    _dsegs, _draw = _segments("```python\nx = 1\n```\n", light=False)
+    ck("深色主题代码块同样有 │ 边界 + 高亮(双主题一致)",
+       "│ " in _draw and "x = 1" in _draw, repr(_draw[:100]))
 except Exception as e:
     ck("浅色 markdown 代码块", False, repr(e))
 

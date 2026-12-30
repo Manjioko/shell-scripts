@@ -298,25 +298,25 @@ def _validate_workdir(path):
 # 而原本压暗背景的 #303030 分隔线又变成刺眼黑线。因此按语义分别维护 dark/light 色板。
 _TUI_PALETTES = {
     "dark": {
-        "text_primary": "#e6e6e6", "text_value": "#a8a8a8",
+        "text_primary": "#f0f0f0", "text_value": "#b8b8b8",
         "accent": "#bd93f9", "accent_hover": "#d0b0ff", "accent_active": "#e6c8ff",
         "info": "#61afef", "green": "#98c379", "yellow": "#e5c07b",
         "red": "#e06c75", "cyan": "#56b6c2", "orange": "#d19a66",
-        "comment": "#5c6370", "code_gutter": "#5a5a5a", "code_text": "#b8b8b8",
+        "comment": "#7a828e", "code_gutter": "#707070", "code_text": "#c0c0c0",
         "code_builtin": "#e5c07b", "code_number": "#d19a66",
-        "code_operator": "#8a8a8a", "code_punct": "#777777",
-        "code_strong": "#d0d0d0", "code_emph": "#a8a8a8",
+        "code_operator": "#9a9a9a", "code_punct": "#8a8a8a",
+        "code_strong": "#e0e0e0", "code_emph": "#b0b0b0",
         "diff_add_bg": "#10331a", "diff_del_bg": "#3a1414",
         "search_hit_bg": "#5a4a00",
-        "preview_title": "#c0c0c0", "preview_title_active": "#e6e6e6",
-        "preview_meta": "#9a9a9a", "muted": "#808080", "faint": "#6a6a6a",
-        "dot_sep": "#5a5a5a", "welcome_title": "#d0d0d0",
-        "welcome_body": "#8a8a8a", "welcome_key": "#a8a8a8",
-        "dir_file": "#8f8f8f", "dir_folder": "#c8c8c8",
-        "hist_num": "#707070", "hist_num_hover": "#9a9a9a",
-        "hist_name": "#c8c8c8", "hist_del": "#555555",
-        "pager": "#c8c8c8", "pager_disabled": "#555555",
-        "pager_mid": "#a8a8a8", "pager_hint": "#6a6a6a",
+        "preview_title": "#d0d0d0", "preview_title_active": "#f0f0f0",
+        "preview_meta": "#a8a8a8", "muted": "#909090", "faint": "#7a7a7a",
+        "dot_sep": "#707070", "welcome_title": "#e6e6e6",
+        "welcome_body": "#a0a0a0", "welcome_key": "#c0c0c0",
+        "dir_file": "#a0a0a0", "dir_folder": "#d0d0d0",
+        "hist_num": "#8a8a8a", "hist_num_hover": "#b0b0b0",
+        "hist_name": "#d0d0d0", "hist_del": "#707070",
+        "pager": "#d0d0d0", "pager_disabled": "#6a6a6a",
+        "pager_mid": "#b0b0b0", "pager_hint": "#7a7a7a",
     },
     "light": {
         "text_primary": "#111827", "text_value": "#374151",
@@ -357,6 +357,27 @@ _LIGHT_CSS_MAP = {
     "#3a3a3a": "#cbd5e1", "#383838": "#cbd5e1", "#303030": "#d1d5db",
     "#666666": "#57606f",
     "#7c5fbf": "#8b5cf6", "#9273d6": "#7c3aed", "#a78bfa": "#6d28d9",
+}
+
+# 深色主题 CSS 提亮映射:与浅色主题一样做一轮可读性/层次升级(暗底上原来偏暗的辅助灰
+# 提高到更有层次的冷灰;强调紫/蓝/绿保持原色相,只提亮度)。
+_DARK_CSS_MAP = {
+    "#6a6a6a": "#7a7a7a",
+    "#808080": "#909090",
+    "#8a8a8a": "#9a9a9a",
+    "#9a9a9a": "#a8a8a8",
+    "#a8a8a8": "#b8b8b8",
+    "#b8b8b8": "#c8c8c8",
+    "#c0c0c0": "#d0d0d0",
+    "#c8c8c8": "#d0d0d0",
+    "#d0d0d0": "#e0e0e0",
+    "#e6e6e6": "#f0f0f0",
+    "#707070": "#8a8a8a",
+    "#666666": "#7a7a7a",
+    "#555555": "#707070",
+    "#5a5a5a": "#707070",
+    "#5c6370": "#7a828e",
+    "#777777": "#8a8a8a",
 }
 
 _LIGHT_CSS_EXTRA = """
@@ -463,12 +484,13 @@ def _resolve_theme_mode():
 
 
 def _css_for_theme(css, mode):
-    if mode != "light":
-        return css
+    table = _LIGHT_CSS_MAP if mode == "light" else _DARK_CSS_MAP
     def _rep(m):
-        return _LIGHT_CSS_MAP.get(m.group(0).lower(), m.group(0))
+        return table.get(m.group(0).lower(), m.group(0))
     out = re.sub(r"#[0-9a-fA-F]{6}", _rep, css)
-    return out + _LIGHT_CSS_EXTRA
+    if mode == "light":
+        return out + _LIGHT_CSS_EXTRA
+    return out
 
 
 def _tui_cache_root():
@@ -3044,7 +3066,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         .modalaction:hover { color: #bd93f9; }
         WorkdirMenuModal { align: center middle; background: $background 80%; }
         WorkdirMenuModal .dialog { width: 60; height: auto; max-height: 18; border: round #9a9a9a;
-                                   background: #23262b; padding: 1 2; }
+                                   background: #262a31; padding: 1 2; }
         WorkdirMenuModal .title { width: 1fr; text-style: bold; color: $text; }
         WorkdirMenuModal .path { width: 1fr; color: #d0d0d0; text-style: bold; margin-top: 1; }
         WorkdirMenuModal .pathmeta { width: 1fr; color: #808080; }
@@ -3103,7 +3125,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         /* 通用单选弹窗(换厂商 / 换模型共用):统一弹窗外壳 + 列表 + 提示。 */
         PickModal { align: center middle; background: $background 80%; }
         PickModal .dialog { width: 64; height: auto; max-height: 22; border: round #9a9a9a;
-                            background: #23262b; padding: 1 2; }
+                            background: #262a31; padding: 1 2; }
         PickModal .title { width: 1fr; text-style: bold; color: $text; }
         PickModal .hint { width: 1fr; color: #6a6a6a; margin-top: 1; }
         PickModal #picklist { height: auto; max-height: 14; background: transparent; border: none;
@@ -3131,7 +3153,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         ConfirmModal { align: center middle; background: $background 80%; }
         /* 三段式布局:标题 / 命中 / 底行(提问 + 两个按钮)。 */
         ConfirmModal .dialog { width: 78; height: auto; max-height: 18; border: round #9a9a9a;
-                               background: #23262b; padding: 1 2; }
+                               background: #262a31; padding: 1 2; }
         ConfirmModal .title { width: 1fr; text-style: bold; color: $text; }
         ConfirmModal .mark { width: 1fr; color: #808080; margin-top: 1; }
         ConfirmModal .row { height: auto; margin-top: 1; }
@@ -3152,7 +3174,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             background: transparent; color: #c8c8c8; border: round #6a6a6a; }
         InputModal { align: center middle; background: $background 80%; }
         InputModal .dialog { width: 66; height: auto; max-height: 14; border: round #9a9a9a;
-                             background: #23262b; padding: 1 2; }
+                             background: #262a31; padding: 1 2; }
         InputModal .title { width: 1fr; text-style: bold; color: $text; }
         InputModal #imput { height: 3; border: round #5a5a5a; background: transparent;
                             padding: 0 1; margin-top: 1; }
@@ -3160,7 +3182,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         InputModal #imput > .input--placeholder { color: #6a6a6a; text-style: italic; }
         HistoryPickModal { align: center middle; background: $background 80%; }
         HistoryPickModal .dialog { width: 78; height: auto; max-height: 24; border: round #9a9a9a;
-                                   background: #23262b; padding: 1 2 0 2; }
+                                   background: #262a31; padding: 1 2 0 2; }
         HistoryPickModal .dlgdesc { margin-bottom: 1; }
         HistoryPickModal .title { width: 1fr; text-style: bold; color: $text; }
         HistoryPickModal #hist_list { height: auto; max-height: 12; }

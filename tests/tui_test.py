@@ -144,8 +144,8 @@ async def run_app_checks():
            repr(getattr(inp, "placeholder", "")))
         try:
             _phst = inp.get_visual_style("text-area--placeholder")
-            ck("placeholder 样式=灰色#6a6a6a 且斜体",
-               bool(_phst.italic) and "106" in str(_phst.foreground),
+            ck("placeholder 样式=弱灰#7a7a7a 且斜体",
+               bool(_phst.italic) and "122" in str(_phst.foreground),
                repr(_phst))
         except Exception as _e:
             ck("placeholder 样式=灰色#6a6a6a 且斜体", False, repr(_e))
@@ -3131,13 +3131,13 @@ async def _history_delete_check():
                and len({x for _, x in m._row_meta}) == 1
                and m._row_meta[0][1] == _list_w - 1,
                repr(([_sw(l) for l in _lines], _list_w, m._row_meta[:2])))
-            ck("30 × 默认暗灰(#555555),不再整列红叉(降噪)",
-               sum(1 for sp in _spans if "#555555" in str(sp.style).lower()) == 10
+            ck("30 × 默认暗灰(#707070),不再整列红叉(降噪)",
+               sum(1 for sp in _spans if "#707070" in str(sp.style).lower()) == 10
                and sum(1 for sp in _spans if "red" in str(sp.style).lower()) == 0,
                repr([(sp.start, sp.end, str(sp.style)) for sp in _spans][:4]))
-            ck("30 行号暗灰(#707070)、文件名提亮(#c8c8c8)",
-               sum(1 for sp in _spans if "#707070" in str(sp.style).lower()) == 10
-               and sum(1 for sp in _spans if "#c8c8c8" in str(sp.style).lower()) == 10,
+            ck("30 行号暗灰(#8a8a8a)、文件名提亮(#d0d0d0)",
+               sum(1 for sp in _spans if "#8a8a8a" in str(sp.style).lower()) == 10
+               and sum(1 for sp in _spans if "#d0d0d0" in str(sp.style).lower()) == 10,
                repr([(sp.start, sp.end, str(sp.style)) for sp in _spans][:4]))
             # hover 某行 → 该行文件名变蓝、该行 × 才变红;移开后恢复
             await pilot.hover("#hist_list", offset=(2, 1)); await pilot.pause()
