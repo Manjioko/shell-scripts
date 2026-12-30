@@ -3753,5 +3753,231 @@ except Exception as _e:
     ck("32 图片缩略图栏检查无异常", False, repr(_e))
 
 
+# ---- 33) 用户消息回显带缩略图:实时输入 / 历史新格式 / 旧格式 / 失效图 / 双击预览 ----
+print("=== 33. 用户消息回显缩略图 + 双击/键盘大图预览 ===")
+
+
+async def _user_echo_images_check():
+    import shutil as _sh
+    import tempfile as _tf
+    from PIL import Image as _PILImage
+    from wchat_py import repl as _repl
+
+    td = _tf.mkdtemp(prefix="tui_echo_img_")
+    p1 = os.path.join(td, "shot1.png")
+    p2 = os.path.join(td, "shot2.jpg")
+    gone = os.path.join(td, "gone.png")
+    try:
+        _PILImage.new("RGB", (120, 80), (210, 90, 60)).save(p1)
+        _PILImage.new("RGB", (80, 110), (60, 110, 210)).save(p2)
+
+        def _plain(w):
+            c = getattr(w, "content", None)
+            return getattr(c, "plain", str(c))
+
+        def _echo_text(app):
+            ws = list(app.query(".imgecho"))
+            return _plain(ws[-1]) if ws else ""
+
+        class _Ev:
+            def __init__(self, chain=1):
+                self.chain = chain
+
+            def stop(self):
+                pass
+
+        seen = []
+        app = tui.make_app(lambda text, *a: seen.append(text), banner="")
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause()
+
+            async def _settle(n=4):
+                for _ in range(n):
+                    await pilot.pause()
+                    await asyncio.sleep(0.02)
+
+            inp = app.query_one("#input", TextArea)
+
+            # 1) 实时发送:原始占位行 → 用户气泡显示【图N】+2 个缩略图(不再露路径/占位文本)
+            raw = ("帮我看下这个图片是什么软件：\n📋 [图片] %s\u200b\n"
+                   "然后看下这个图片又是什么软件：\n📋 [图片] %s\u200b" % (p1, p2))
+            inp.text = raw
+            await pilot.press("enter")
+            await _settle(6)
+            _et = _echo_text(app)
+            ck("33 实时回显:用户消息变成干净正文 +【图1】【图2】",
+               "帮我看下这个图片是什么软件：" in _et
+               and "【图1】" in _et and "【图2】" in _et
+               and "然后看下这个图片又是什么软件：" in _et
+               and "📋 [图片]" not in _et and p1 not in _et and p2 not in _et,
+               repr(_et))
+            _tiles = list(app.query(".user-att-tile"))
+            ck("33 实时回显:出现 2 个只读缩略图(图1/图2 + 双击提示)",
+               len(_tiles) == 2
+               and _plain(_tiles[0].query_one(".att-idx")) == "图1"
+               and _plain(_tiles[1].query_one(".att-idx")) == "图2"
+               and all(_plain(t.query_one(".user-att-hint")) == "双击" for t in _tiles),
+               repr([(_plain(t.query_one(".att-idx")),
+                      _plain(t.query_one(".user-att-hint"))) for t in _tiles]))
+            ck("33 实时回显:缩略图真实渲染为 AutoImage 9×3",
+               all(t.query_one(".att-thumb").region.width == 9
+                   and t.query_one(".att-thumb").region.height == 3
+                   for t in _tiles),
+               repr([t.region for t in _tiles]))
+
+            # 双击第一个缩略图 → ImageModal 打开图1
+            _tiles[0].on_click(_Ev(2))
+            for _ in range(30):
+                await pilot.pause(); await asyncio.sleep(0.02)
+                if app.screen.__class__.__name__ == "ImageModal":
+                    break
+            ck("33 双击回显缩略图打开 ImageModal(图1/尺寸正确)",
+               app.screen.__class__.__name__ == "ImageModal"
+               and "shot1.png" in _plain(app.screen.query_one(".imgmeta"))
+               and "120×80" in _plain(app.screen.query_one(".imgmeta")),
+               repr((app.screen.__class__.__name__,
+                     _plain(app.screen.query_one(".imgmeta"))
+                     if app.screen.__class__.__name__ == "ImageModal" else None)))
+            if app.screen.__class__.__name__ == "ImageModal":
+                await pilot.press("escape")
+                await _settle()
+
+            # 键盘兜底:聚焦第 2 个缩略图按 Enter 打开图2
+            _tiles[1].focus()
+            await pilot.pause()
+            await pilot.press("enter")
+            for _ in range(30):
+                await pilot.pause(); await asyncio.sleep(0.02)
+                if app.screen.__class__.__name__ == "ImageModal":
+                    break
+            ck("33 回显缩略图聚焦后 Enter 也能打开预览(图2)",
+               app.screen.__class__.__name__ == "ImageModal"
+               and "shot2.jpg" in _plain(app.screen.query_one(".imgmeta")),
+               repr(app.screen.__class__.__name__))
+            if app.screen.__class__.__name__ == "ImageModal":
+                await pilot.press("escape")
+                await _settle()
+
+            # 2) 历史记录新格式:【图N】+ 用户粘贴的图片 caption + [[IMGREF]]
+            hist_new = [
+                {"role": "system", "content": "s"},
+                {"role": "user", "content": (
+                    "问题A\n【图1】\n"
+                    "用户粘贴的图片: %s（这张图已随本条消息附上:你现在看得到画面就直接作答,"
+                    "不要重复读取整张图;局部小字如需放大可调用 read_image 的 region 参数;"
+                    "看不到时(例如它已被回收)再调用本工具重看）\n[[IMGREF:r1]]\n"
+                    "问题B\n【图2】\n"
+                    "用户粘贴的图片: %s（这张图已随本条消息附上:你现在看得到画面就直接作答,"
+                    "不要重复读取整张图;局部小字如需放大可调用 read_image 的 region 参数;"
+                    "看不到时(例如它已被回收)再调用本工具重看）\n[[IMGREF:r2]]\n" % (p1, p2))},
+                {"role": "assistant", "content": "答"},
+            ]
+            app._mount_history(hist_new, "")
+            await _settle(5)
+            _ht = _echo_text(app)
+            _htiles = list(app.query(".user-att-tile"))
+            ck("33 历史新格式:隐藏 caption/IMGREF/路径噪声,保留正文与【图N】位置",
+               "问题A" in _ht and "问题B" in _ht
+               and _ht.index("问题A") < _ht.index("【图1】") < _ht.index("问题B") < _ht.index("【图2】")
+               and "用户粘贴的图片" not in _ht and "IMGREF" not in _ht
+               and "不要重复读取整张图" not in _ht and p1 not in _ht and p2 not in _ht,
+               repr(_ht))
+            ck("33 历史新格式:显示 2 个可双击缩略图",
+               len(_htiles) == 2
+               and all(type(t.query_one(".att-thumb")).__name__ == "AutoImage" for t in _htiles),
+               repr(len(_htiles)))
+            _htiles[1].on_click(_Ev(2))
+            for _ in range(30):
+                await pilot.pause(); await asyncio.sleep(0.02)
+                if app.screen.__class__.__name__ == "ImageModal":
+                    break
+            ck("33 历史消息缩略图双击可看大图(shot2.jpg)",
+               app.screen.__class__.__name__ == "ImageModal"
+               and "shot2.jpg" in _plain(app.screen.query_one(".imgmeta")),
+               repr(app.screen.__class__.__name__))
+            if app.screen.__class__.__name__ == "ImageModal":
+                await pilot.press("escape")
+                await _settle()
+
+            # 3) 旧历史格式:caption 追加在末尾、无【图N】标记;也应清洗并显示图1/图2
+            hist_old = [
+                {"role": "system", "content": "s"},
+                {"role": "user", "content": (
+                    "旧问题一\n旧问题二\n"
+                    "用户粘贴的图片: %s（这张图已随本条消息附上:你现在看得到画面就直接作答,"
+                    "不要重复调用 read_image;看不到时(例如它已被回收)再调用本工具重看）\n[[IMGREF:r7]]\n"
+                    "用户粘贴的图片: %s（这张图已随本条消息附上:你现在看得到画面就直接作答,"
+                    "不要重复调用 read_image;看不到时(例如它已被回收)再调用本工具重看）\n[[IMGREF:r8]]\n" % (p1, p2))},
+                {"role": "assistant", "content": "答"},
+            ]
+            app._mount_history(hist_old, "")
+            await _settle(5)
+            _ot = _echo_text(app)
+            _otiles = list(app.query(".user-att-tile"))
+            ck("33 旧格式历史:保留正文、去掉尾部 caption/IMGREF,仍显示 2 张缩略图",
+               _ot.strip() == "❯ 旧问题一\n旧问题二"
+               and len(_otiles) == 2
+               and _plain(_otiles[0].query_one(".att-idx")) == "图1"
+               and _plain(_otiles[1].query_one(".att-idx")) == "图2",
+               repr((_ot, len(_otiles))))
+
+            # 4) 旧历史图片文件已清理 → 失效 chip,双击显示失败说明而不是崩
+            hist_gone = [
+                {"role": "system", "content": "s"},
+                {"role": "user", "content": (
+                    "老截图问题\n"
+                    "用户粘贴的图片: %s（这张图已随本条消息附上）\n[[IMGREF:r9]]\n" % gone)},
+                {"role": "assistant", "content": "答"},
+            ]
+            app._mount_history(hist_gone, "")
+            await _settle(5)
+            _gtiles = list(app.query(".user-att-tile"))
+            _gtxt = _echo_text(app)
+            ck("33 历史图片已失效:正文仍干净,缩略图位降级为 [图1]/已失效 chip",
+               _gtxt.strip() == "❯ 老截图问题"
+               and len(_gtiles) == 1
+               and len(app.query(".user-att-tile .att-fallback")) == 1
+               and "[图1]" in _plain(_gtiles[0].query_one(".att-fallback"))
+               and "已失效" in _plain(_gtiles[0].query_one(".att-fallback")),
+               repr((_gtxt, _gtiles)))
+            _gtiles[0].on_click(_Ev(2))
+            for _ in range(30):
+                await pilot.pause(); await asyncio.sleep(0.02)
+                if app.screen.__class__.__name__ == "ImageModal":
+                    break
+            _gfail = ""
+            if app.screen.__class__.__name__ == "ImageModal":
+                await _settle(3)
+                _gfail = (_plain(app.screen.query_one(".imgfail"))
+                          if app.screen.query(".imgfail") else "")
+                await pilot.press("escape")
+                await _settle()
+            ck("33 失效缩略图双击仍安全打开预览并提示无法预览",
+               app.screen.__class__.__name__ != "ImageModal"
+               and "无法预览此图片" in _gfail, repr(_gfail))
+
+            # 5) 无图用户消息仍是原 Static(不误套 composite,不影响复制/零回归)
+            app._mount_history([{"role": "system", "content": "s"},
+                                {"role": "user", "content": "纯文字消息"}], "")
+            await _settle()
+            ck("33 无图用户消息仍走原 Static 回显(不生成 imgecho)",
+               len(app.query(".imgecho")) == 0
+               and "纯文字消息" in _content_text(app),
+               repr(_content_text(app)[:80]))
+    finally:
+        try:
+            _sh.rmtree(td, ignore_errors=True)
+        except Exception:
+            pass
+
+
+try:
+    asyncio.run(_user_echo_images_check())
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("33 用户消息缩略图回显检查无异常", False, repr(_e))
+
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)

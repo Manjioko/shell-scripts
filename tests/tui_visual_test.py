@@ -1725,6 +1725,27 @@ async def run_attachment_theme_checks():
                          if app.screen.__class__.__name__ == "ImageModal" else None)))
                 await pilot.press("escape")
                 await pilot.pause()
+                # 历史用户消息回显带只读缩略图:提示/编号颜色也随深浅主题
+                hist = [
+                    {"role": "system", "content": "s"},
+                    {"role": "user", "content": (
+                        "请看这张图\n【图1】\n"
+                        "用户粘贴的图片: %s（这张图已随本条消息附上:直接作答）\n"
+                        "[[IMGREF:r900]]\n" % good)},
+                    {"role": "assistant", "content": "ok"},
+                ]
+                app._mount_history(hist, "")
+                for _ in range(5):
+                    await pilot.pause(); await asyncio.sleep(0.02)
+                _ut = app.query_one(".user-att-tile")
+                _uh = _ut.query_one(".user-att-hint")
+                _want = "144, 144, 144" if mode == "dark" else "75, 85, 99"
+                ck("%s 用户消息回显缩略图:只读图N/双击提示且颜色随主题(%s)" % (mode, _want),
+                   _uh.content.plain == "双击"
+                   and _ut.query_one(".att-idx").content.plain == "图1"
+                   and _want in str(_uh.styles.color),
+                   repr((_uh.content.plain, _uh.styles.color,
+                         _ut.query_one(".att-idx").styles.color)))
     finally:
         try:
             _sh.rmtree(td, ignore_errors=True)

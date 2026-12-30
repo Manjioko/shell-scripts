@@ -122,9 +122,9 @@ _buf = io.StringIO()
 with contextlib.redirect_stdout(_buf):
     SES.orchestrate(_s, "看看图", _cl_ok, lambda n, a: "noop")
 _user = _cap["ms"][-1]["content"]
-ck("用户图片消息带 caption + 路径 + 条件式指引",
-   ("用户粘贴的图片: %s" % valid) in _user and "不要重复调用 read_image" in _user
-   and "看不到时" in _user and "[[IMGREF:" in _user, _user[:260])
+ck("用户图片消息带 caption + 路径 + 条件式指引(允许 region 局部放大)",
+   ("用户粘贴的图片: %s" % valid) in _user and "不要重复读取整张图" in _user
+   and "region" in _user and "看不到时" in _user and "[[IMGREF:" in _user, _user[:260])
 _exp = REQ.expand_refs(_cap["ms"], IST.ref_map(), "[图片已回收]", "重读")
 _last = _exp[-1]["content"]
 ck("请求展开后是 image_url + 非空 text(caption)",
@@ -312,7 +312,7 @@ ck("attach: 图1/图2说明各留在原问题旁边(不再都追加末尾)",
 ck("attach: 编号 caption 仍含原路径与条件式指引",
    ("用户粘贴的图片: %s" % valid) in _uc
    and ("用户粘贴的图片: %s" % valid2) in _uc
-   and "不要重复调用 read_image" in _uc, _uc[:400])
+   and "不要重复读取整张图" in _uc and "region" in _uc, _uc[:400])
 
 # 7.3 请求展开后:text 部件仍保留每个【图N】的位置,图片按图1→图2顺序前置
 _exp_u = REQ.expand_refs([{"role": "user", "content": _uc}],

@@ -1808,6 +1808,91 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         def action_cancel(self):
             self.dismiss(None)
 
+    class UserImageTile(Vertical):
+        """已发送用户消息里的只读图片缩略图(9×3 + 图N/双击提示):
+        单击聚焦,双击或 Enter/o 用 ImageModal 看大图;文件已清理时降级显示失效 chip。"""
+        can_focus = True
+        BINDINGS = [
+            ("enter", "open_preview", "查看"),
+            ("o", "open_preview", "查看"),
+        ]
+
+        def __init__(self, app, index, att, **kw):
+            super().__init__(**kw)
+            self._app_ref = app
+            self._index = index
+            self._att = att
+
+        def compose(self):
+            att = self._att or {}
+            thumb = att.get("thumb")
+            yielded_img = False
+            if thumb is not None:
+                try:
+                    from textual_image.widget import AutoImage
+                    yield AutoImage(thumb, classes="att-thumb")
+                    yielded_img = True
+                except Exception:
+                    yielded_img = False
+            if not yielded_img:
+                yield Static(self._chip_text(), classes="att-fallback")
+            with Horizontal(classes="att-foot"):
+                yield Static(Text("图%d" % (self._index + 1)), classes="att-idx")
+                yield Static(Text("双击"), classes="user-att-hint")
+
+        def _chip_text(self):
+            att = self._att or {}
+            w = int(att.get("w") or 0)
+            h = int(att.get("h") or 0)
+            line1 = "[图%d]" % (self._index + 1)
+            if w > 0 and h > 0:
+                line2 = "%d×%d" % (w, h)
+            else:
+                line2 = "已失效"
+            return Text(line1 + "\n" + line2)
+
+        def action_open_preview(self):
+            try:
+                self._app_ref._open_image_att(self._att)
+            except Exception:
+                pass
+
+        def on_click(self, event):
+            try:
+                event.stop()
+            except Exception:
+                pass
+            try:
+                self.focus()
+            except Exception:
+                pass
+            try:
+                if int(getattr(event, "chain", 1) or 1) >= 2:
+                    self._app_ref._open_image_att(self._att)
+            except Exception:
+                pass
+
+    class UserImageMessage(Vertical):
+        """用户消息块:正文 Rich Text + 只读图片缩略图行(双击/Enter 可看大图)。
+        单独给 .content 属性,兼容现有 _content_text / 选中复制等按 Static.content 读文本的路径。"""
+        def __init__(self, text, atts, app, **kw):
+            super().__init__(**kw)
+            self._text = text
+            self._atts = list(atts or [])
+            self._app_ref = app
+
+        @property
+        def content(self):
+            return self._text
+
+        def compose(self):
+            yield Static(self._text, classes="userecho-text")
+            if self._atts:
+                with HorizontalScroll(classes="userecho-thumbs"):
+                    for i, att in enumerate(self._atts):
+                        yield UserImageTile(self._app_ref, i, att,
+                                            classes="user-att-tile")
+
     class ModalAction(Static):
         """弹窗里的全宽动作行(替代并排小方框按钮):左侧 ▸ 动作,右侧快捷键,
         鼠标悬停整行变紫;点击直接 dismiss(action)。"""
@@ -3290,6 +3375,21 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
         #content .blk { margin-top: 1; }
         /* 用户消息作为新一轮起点:除块间距外再多留一行,并让正文保持主文字亮度 */
         #content .userecho.blk { margin-top: 2; }
+        /* 带图片的用户消息:正文 + 只读缩略图行(双击/Enter 看大图;主题色映射黑白都稳) */
+        #content .imgecho { width: 100%; height: auto; max-width: 120; }
+        #content .imgecho > .userecho-text { width: auto; height: auto; }
+        #content .userecho-thumbs { width: 100%; height: auto; max-height: 5; margin-top: 1;
+            overflow-x: auto; overflow-y: hidden; scrollbar-size-horizontal: 1;
+            scrollbar-color: #4a4a4a; scrollbar-color-hover: #666666;
+            scrollbar-color-active: #808080; scrollbar-background: transparent;
+            scrollbar-background-hover: transparent;
+            scrollbar-background-active: transparent; }
+        .user-att-tile { pointer: pointer; }
+        .user-att-tile .att-idx { width: 4; }
+        .user-att-hint { width: 5; height: 1; color: #808080; content-align: left middle; }
+        .user-att-tile:focus .att-idx,
+        .user-att-tile:hover .att-idx, .user-att-tile:hover .user-att-hint,
+        .user-att-tile:focus .user-att-hint { color: #bd93f9; }
         #content .hintgroup { width: 100%; max-width: 120; height: auto; }
         #content .hintgroup.multi { pointer: pointer; }
         /* -simplest 活动折叠块:头行【处理中/处理完成】在框外,只有展开的明细在 stream box 里。
@@ -3401,7 +3501,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                      scrollbar-background-hover: transparent;
                      scrollbar-background-active: transparent; }
         #attachbar.shown { display: block; }
-        .att-tile { width: 9; height: 4; padding: 0; margin: 0 1 0 0;
+        .att-tile, .user-att-tile { width: 9; height: 4; padding: 0; margin: 0 1 0 0;
                     background: transparent; }
         .att-thumb { width: 9; height: 3; background: transparent; }
         .att-fallback { width: 9; height: 3; content-align: center middle;
@@ -3797,13 +3897,98 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 self._att_sel = -1
                 self._refresh_attachments()
 
+        def _open_image_att(self, att):
+            try:
+                self.push_screen(ImageModal(dict(att or {})))
+            except Exception:
+                pass
+
         def _open_image_preview(self, idx):
             if not (0 <= idx < len(self._attachments)):
                 return
+            self._open_image_att(self._attachments[idx])
+
+        def _parse_user_echo_images(self, text):
+            """用户消息文本 → (可显示正文, 图片路径列表)。
+            支持:①实时原始输入里的 `📋 [图片] path` 占位行(变【图N】+缩略图);
+            ②历史消息里的 `【图N】` + `用户粘贴的图片: path（指引）` + `[[IMGREF:...]]`
+            (隐藏内部 caption/IMGREF 噪声,只留用户正文与【图N】);旧历史无标记也兼容。"""
+            raw = str(text or "")
             try:
-                self.push_screen(ImageModal(self._attachments[idx]))
+                from wchat_py import repl as _repl
+                pre = _repl._PLACE_IMG
             except Exception:
-                pass
+                _repl = None
+                pre = "📋 [图片] "
+            lines = raw.split("\n")
+            if any(ln.rstrip("\u200b").startswith(pre) for ln in lines):
+                paths, out_lines = [], []
+                for ln in lines:
+                    if ln.rstrip("\u200b").startswith(pre):
+                        try:
+                            p = (_repl._placeholder_path(ln, pre) if _repl is not None
+                                 else ln.rstrip("\u200b")[len(pre):].strip())
+                        except Exception:
+                            p = ln.rstrip("\u200b")[len(pre):].strip()
+                        if p:
+                            paths.append(p)
+                            out_lines.append("【图%d】" % len(paths))
+                        else:
+                            out_lines.append("")
+                    else:
+                        out_lines.append(ln)
+                return "\n".join(out_lines).strip("\n"), paths
+            import re as _reo
+            paths, out_lines = [], []
+            for ln in lines:
+                _s = ln.strip()
+                if _s.startswith("用户粘贴的图片:"):
+                    rest = _s[len("用户粘贴的图片:"):].strip()
+                    cut = rest.find("（这张图已随本条消息附上")
+                    if cut < 0:
+                        cut = rest.find("（这张图本会话已经附上")
+                    p = rest[:cut].strip() if cut >= 0 else rest
+                    if p:
+                        paths.append(p)
+                    continue
+                _has_ref = "[[IMGREF:" in ln
+                _ln2 = _reo.sub(r"\[\[IMGREF:[A-Za-z0-9_]+\]\]", "", ln).rstrip()
+                if _has_ref and not _ln2.strip():
+                    continue
+                out_lines.append(_ln2)
+            while out_lines and not out_lines[-1].strip():
+                out_lines.pop()
+            return "\n".join(out_lines), paths
+
+        def _mount_user_echo(self, text, *, history=False, force_scroll=False):
+            """挂用户消息回显:无图走原 Static(零回归);有图用 UserImageMessage(正文+缩略图)。"""
+            try:
+                clean, paths = self._parse_user_echo_images(text)
+                atts = [self._attachment_for_path(p) for p in paths] if paths else []
+            except Exception:
+                clean, atts = str(text or ""), []
+            if not atts:
+                if history:
+                    self._mount(self._user_echo_text(clean), classes="userecho",
+                                force_scroll=force_scroll)
+                else:
+                    self._mount(self._user_echo_text(clean), force_scroll=force_scroll)
+                return
+            try:
+                do_follow = bool(force_scroll) or self._content_at_bottom()
+                cls = "userecho imgecho" if history else "imgecho"
+                if getattr(self, "_has_blocks", False):
+                    cls += " blk"
+                self._set_welcome(False)
+                w = UserImageMessage(self._user_echo_text(clean), atts, self, classes=cls)
+                self._content().mount(w)
+                self._has_blocks = True
+                if do_follow:
+                    self._follow_scroll_end()
+            except Exception:
+                self._mount(self._user_echo_text(text),
+                            classes="userecho" if history else "",
+                            force_scroll=force_scroll)
 
         def _serialize_attachments(self, text):
             """兼容旧调用:图片占位行始终保留在输入框文本里,提交时无需再拼接。"""
@@ -5527,7 +5712,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             if not text or getattr(self, "_busy", False):
                 return
             self._bg_auto_notify_count = 0
-            self._mount(self._user_echo_text(text), classes="userecho", force_scroll=True)
+            self._mount_user_echo(text, history=True, force_scroll=True)
             self._busy = True
             self._simplest_begin()
             self._run_turn(text)
@@ -5626,7 +5811,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 if kind == "bg_notify":
                     self._mount(Text(_repl.bg_notify_summary(content), style=_pal["faint"]))
                 elif kind == "user":
-                    self._mount(self._user_echo_text(content), classes="userecho")
+                    self._mount_user_echo(content, history=True)
                 else:   # assistant
                     try:
                         self._mount_markdown(content)
@@ -6414,7 +6599,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 self._busy = True
                 self._run_meta(action, arg)
                 return
-            self._mount(self._user_echo_text(text), force_scroll=True)
+            self._mount_user_echo(text, history=False, force_scroll=True)
             if self._busy:
                 # M4:边流式输出边输入 —— 上一轮还在跑时提交不丢弃,进队列;worker 会在下一个
                 # 小轮边界把它(们)作为"补充信息"并入本轮;纯问答则本轮结束后自动作为下一轮发。
