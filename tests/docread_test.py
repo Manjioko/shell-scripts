@@ -163,5 +163,32 @@ open(_img, "wb").write(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
 _ot, _im = _repl.parse_placeholders("📋 [图片] " + _img + "\u200b\n看图")
 ck("图片占位符仍走转述(文本里不留路径)", _img not in _ot and _im == [_img], "%r %r" % (_ot, _im))
 
+# pending 队列带文件时:编号跨主消息/ pending 递增,不重复【文件1】
+from wchat_py.session import Session as _Sess, orchestrate as _orch  # noqa: E402
+_sfile = _Sess()
+_cap = {"n": 0, "msgs": []}
+def _llm_pending(msgs):
+    _cap["n"] += 1
+    _cap["msgs"].append(list(msgs))
+    if _cap["n"] == 1:
+        return "", [{"id": "c1", "name": "list_dir", "arguments": "{}"}], None
+    return "done", [], None
+_poll_n = {"n": 0}
+def _poll_pending():
+    if _poll_n["n"] == 0:
+        _poll_n["n"] = 1
+        return [{"text": "补充文件\n【文件1】\nBODY2", "images": [], "warnings": []}]
+    return []
+os.environ["TOKEN_THRESHOLD"] = "999999"
+try:
+    _orch(_sfile, "主文件\n【文件1】\nBODY1", _llm_pending, lambda n, a: "OUT",
+          poll_queue=_poll_pending)
+finally:
+    os.environ.pop("TOKEN_THRESHOLD", None)
+_pm = [m.get("content") or "" for m in _cap["msgs"][-1]
+       if m.get("role") == "user" and "补充文件" in str(m.get("content") or "")]
+ck("pending 文件编号跨主消息递增(补充消息成为【文件2】)",
+   len(_pm) == 1 and "【文件2】" in _pm[0] and "【文件1】" not in _pm[0], repr(_pm))
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)

@@ -3793,6 +3793,15 @@ async def _attachment_strip_check():
                "【文件1】 note.txt" in _ec and "【文件2】 more.md" in _ec
                and os.path.abspath(txt) not in _ec and os.path.abspath(txt2) not in _ec,
                repr(_ec))
+            _stored_file_msg = "看看\n" + _repl.parse_placeholders_full(
+                _repl._PLACE_FILE + txt + "\u200b")[0]
+            _ec3, _ep3 = app._parse_user_echo_images(_stored_file_msg)
+            ck("32b 历史里的文件块也整理成【文件1】 note.txt(隐藏内部包装/正文/路径)",
+               "【文件1】 note.txt" in _ec3
+               and "用户通过 @ 选择了文件" not in _ec3
+               and "hello text" not in _ec3
+               and os.path.abspath(txt) not in _ec3,
+               repr(_ec3))
     finally:
         _repl._pick_files = _orig_pick
         try:

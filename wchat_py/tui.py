@@ -1865,7 +1865,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     if p:
                         paths.append(p)
                     continue
-                for pre in (("📋 [文件] ", "📋 [跳过] ")):
+                for pre in ("📋 [文件] ", "📋 [跳过] "):
                     if ln.rstrip("\u200b").startswith(pre):
                         try:
                             p = (_repl._placeholder_path(ln, pre) if _repl is not None
@@ -4412,7 +4412,31 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 return "\n".join(out_lines).strip("\n"), paths
             import re as _reo
             paths, out_lines = [], []
-            for ln in lines:
+
+            def _file_block_name(nxt):
+                s2 = str(nxt or "").strip()
+                for _pre in ("(用户通过 @ 选择了文件:", "(用户选择了文件:"):
+                    if not s2.startswith(_pre):
+                        continue
+                    rest = s2[len(_pre):].strip()
+                    cut = -1
+                    for _cup in ("(已自动转成", "（已自动转成", "(已转成", "（已转成",
+                                 "(超过自动读取上限", "（超过自动读取上限",
+                                 ";以下是", "；以下是"):
+                        _ci = rest.find(_cup)
+                        if _ci >= 0 and (cut < 0 or _ci < cut):
+                            cut = _ci
+                    if cut >= 0:
+                        rest = rest[:cut]
+                    elif rest.endswith((")", "）")):
+                        rest = rest[:-1]
+                    rest = rest.strip()
+                    return os.path.basename(rest) or rest
+                return ""
+
+            _i = 0
+            while _i < len(lines):
+                ln = lines[_i]
                 _s = ln.strip()
                 if _s.startswith("用户粘贴的图片:"):
                     rest = _s[len("用户粘贴的图片:"):].strip()
@@ -4422,16 +4446,37 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     p = rest[:cut].strip() if cut >= 0 else rest
                     if p:
                         paths.append(p)
+                    _i += 1
                     continue
                 _fe = _file_echo_line(ln)
                 if _fe is not None:
                     out_lines.append(_fe)
+                    _i += 1
                     continue
+                _fm = _reo.match(r"^【文件(\d+)】$", _s)
+                if _fm and _i + 1 < len(lines):
+                    _nm = _file_block_name(lines[_i + 1])
+                    if _nm:
+                        out_lines.append("【文件%s】 %s" % (_fm.group(1), _nm))
+                        _i += 2
+                        _has_body = ("以下是它的内容" in lines[_i - 1])
+                        if not _has_body and _i < len(lines) and "以下是它的内容" in lines[_i]:
+                            _has_body = True
+                            _i += 1
+                        if _has_body:
+                            while _i < len(lines):
+                                _cur = lines[_i]
+                                _i += 1
+                                if "[文件内容结束]" in _cur:
+                                    break
+                        continue
                 _has_ref = "[[IMGREF:" in ln
                 _ln2 = _reo.sub(r"\[\[IMGREF:[A-Za-z0-9_]+\]\]", "", ln).rstrip()
                 if _has_ref and not _ln2.strip():
+                    _i += 1
                     continue
                 out_lines.append(_ln2)
+                _i += 1
             while out_lines and not out_lines[-1].strip():
                 out_lines.pop()
             return "\n".join(out_lines), paths

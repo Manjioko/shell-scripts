@@ -689,6 +689,26 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
         msgs.append({"role": "user", "content": content})
     else:
         msgs.append({"role": "user", "content": content})
+
+    def _file_marker_max(txt):
+        try:
+            _ns = [int(x) for x in re.findall(r"【文件(\d+)】", str(txt or ""))]
+            return max(_ns) if _ns else 0
+        except Exception:
+            return 0
+
+    _turn_file_base = _file_marker_max(content)
+
+    def _renumber_pending_files(txt):
+        nonlocal _turn_file_base
+        _lm = _file_marker_max(txt)
+        if not _lm:
+            return txt
+        _base = _turn_file_base
+        txt = re.sub(r"【文件(\d+)】",
+                     lambda m: "【文件%d】" % (_base + int(m.group(1))), txt)
+        _turn_file_base = _base + _lm
+        return txt
     _persist()
     text = ""
     hit_limit = True
@@ -768,12 +788,13 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
                             _emit_dim("⚠ " + str(_pw))
                     if _pimgs:
                         _pend_img_base += len(_pimgs)
+                    _pt = _renumber_pending_files(_pt)
                     if str(_pt).strip():
                         _pend.append(_pt)
                 else:
                     _sx = str(_x).strip()
                     if _sx:
-                        _pend.append(_sx)
+                        _pend.append(_renumber_pending_files(_sx))
             _turn_img_base = _pend_img_base
             if _pend:
                 msgs.append({"role": "user", "content": PENDING_PREFIX + "\n" + "\n".join(_pend)})
