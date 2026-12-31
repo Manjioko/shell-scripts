@@ -87,6 +87,36 @@ def _preheat_textual_image():
         return False
 
 
+def _is_wsl_platform():
+    """是否运行在 WSL(Windows Subsystem for Linux)里。"""
+    try:
+        if os.environ.get("WSL_DISTRO_NAME"):
+            return True
+    except Exception:
+        pass
+    try:
+        with open("/proc/version", "r", encoding="utf-8", errors="replace") as f:
+            return "microsoft" in f.read().lower()
+    except Exception:
+        return False
+
+
+def _make_textual_image(image, **kwargs):
+    """创建 Textual 图片控件:普通终端用 AutoImage(TGP/Sixel/halfcell 自动选),
+    WSL2 下强制 HalfcellImage —— WSL/ConPTY 里 textual_image 可能经 DA1 探到 Sixel
+    并被选成 SixelImage,但 Windows Terminal/WSL 链路上 Sixel 常渲染为空白(缩略图/回显
+    都看不见);HalfcellImage 是纯 ▀ 块字符+24-bit 颜色,任何终端都稳定可见。
+    也可用 WCHAT_IMAGE_PROTOCOL=halfcell 手动强制。"""
+    from textual_image import widget as _tiw
+    try:
+        _force = str(os.environ.get("WCHAT_IMAGE_PROTOCOL") or "").strip().lower()
+    except Exception:
+        _force = ""
+    if _is_wsl_platform() or _force in ("halfcell", "half", "block", "blocks"):
+        return _tiw.HalfcellImage(image, **kwargs)
+    return _tiw.AutoImage(image, **kwargs)
+
+
 # ---------- 终端应答过滤(TUI 输入侧) ----------
 # 现象:TUI 输入框(TextArea)里冒出 `^]11;rgb:0000/0000/0000`,回车后还会当正文发给模型。
 # 成因:子进程(gh / vim / mdcat / codex / opencode / tmux —— 本机 PATH 上多个可执行文件
@@ -1904,8 +1934,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             yielded_img = False
             if thumb is not None:
                 try:
-                    from textual_image.widget import AutoImage
-                    yield AutoImage(thumb, classes="att-thumb")
+                    yield _make_textual_image(thumb, classes="att-thumb")
                     yielded_img = True
                 except Exception:
                     yielded_img = False
@@ -2020,7 +2049,6 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             try:
                 from PIL import Image as _PILImage
                 _configure_textual_image_probe()
-                from textual_image.widget import AutoImage
                 im = _PILImage.open(path)
                 im.load()
                 aw = max(8, int(body.size.width) - 2)
@@ -2029,7 +2057,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     wc, hc = self.app._fit_image_cells(im, aw, ah)
                 except Exception:
                     wc, hc = max(1, min(aw, im.width // 10)), max(1, min(ah, im.height // 20))
-                img = AutoImage(im)
+                img = _make_textual_image(im)
                 img.styles.width = wc
                 img.styles.height = hc
                 try:
@@ -2071,8 +2099,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             yielded_img = False
             if thumb is not None:
                 try:
-                    from textual_image.widget import AutoImage
-                    yield AutoImage(thumb, classes="att-thumb")
+                    yield _make_textual_image(thumb, classes="att-thumb")
                     yielded_img = True
                 except Exception:
                     yielded_img = False
@@ -4795,7 +4822,6 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             try:
                 from PIL import Image as _PILImage
                 _configure_textual_image_probe()
-                from textual_image.widget import AutoImage
             except Exception:
                 return False
             try:
@@ -4811,7 +4837,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 except Exception:
                     self._current_preview_sig = ("img",)
                 self._set_preview_header(path=path, kind="image")
-                img = AutoImage(im)
+                img = _make_textual_image(im)
                 # 按原图与可用区算等比格数(不放大超原图 → 不糊),并水平居中。
                 _wc = _hc = None
                 try:
@@ -4918,10 +4944,9 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 try:
                     from PIL import Image as _PILImage
                     _configure_textual_image_probe()
-                    from textual_image.widget import AutoImage
                     im = _PILImage.open(frame)
                     im.load()
-                    img = AutoImage(im)
+                    img = _make_textual_image(im)
                     try:
                         _aw = max(10, body.size.width - 2)
                         _ah = max(6, body.size.height - 6)

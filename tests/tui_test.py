@@ -4187,5 +4187,101 @@ except Exception as _e:
     ck("34 输入框短图片占位检查无异常", False, repr(_e))
 
 
+# ---- 35) WSL2 图片渲染回退:强制 HalfcellImage(避免 Sixel 在 WSL/ConPTY 空白) ----
+print("=== 35. WSL2 图片回退 HalfcellImage ===")
+
+
+async def _wsl_image_fallback_check():
+    import shutil as _sh
+    import tempfile as _tf
+    from PIL import Image as _PILImage
+    td = _tf.mkdtemp(prefix="tui_wsl_img_")
+    pth = os.path.join(td, "wsl.png")
+    _PILImage.new("RGB", (90, 60), (200, 100, 50)).save(pth)
+    _saved_wsl = os.environ.get("WSL_DISTRO_NAME")
+    _saved_ip = os.environ.get("WCHAT_IMAGE_PROTOCOL")
+    try:
+        os.environ.pop("WSL_DISTRO_NAME", None)
+        os.environ.pop("WCHAT_IMAGE_PROTOCOL", None)
+        ck("35 非 WSL 默认仍用 AutoImage 自动选协议",
+           tui._is_wsl_platform() is False
+           and type(tui._make_textual_image(_PILImage.open(pth))).__name__ == "AutoImage",
+           type(tui._make_textual_image(_PILImage.open(pth))).__name__)
+        os.environ["WSL_DISTRO_NAME"] = "Ubuntu-24.04"
+        ck("35 WSL 环境判定 + 强制 HalfcellImage",
+           tui._is_wsl_platform() is True
+           and type(tui._make_textual_image(_PILImage.open(pth))).__name__ == "HalfcellImage",
+           type(tui._make_textual_image(_PILImage.open(pth))).__name__)
+        os.environ.pop("WSL_DISTRO_NAME", None)
+        os.environ["WCHAT_IMAGE_PROTOCOL"] = "halfcell"
+        ck("35 WCHAT_IMAGE_PROTOCOL=halfcell 可手动强制回退",
+           type(tui._make_textual_image(_PILImage.open(pth))).__name__ == "HalfcellImage",
+           type(tui._make_textual_image(_PILImage.open(pth))).__name__)
+        os.environ.pop("WCHAT_IMAGE_PROTOCOL", None)
+        os.environ["WSL_DISTRO_NAME"] = "Ubuntu-24.04"
+
+        app = tui.make_app(lambda *a: None, banner="")
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause()
+            app._add_image_attachment(pth)
+            for _ in range(5):
+                await pilot.pause(); await asyncio.sleep(0.02)
+            _t = app.query_one(".att-tile .att-thumb")
+            ck("35 WSL 输入框缩略图实际用 HalfcellImage(不再空白)",
+               type(_t).__name__ == "HalfcellImage"
+               and _t.region.width == 9 and _t.region.height == 3,
+               repr((type(_t).__name__, _t.region)))
+            # 历史回显缩略图同样走 HalfcellImage
+            hist = [
+                {"role": "system", "content": "s"},
+                {"role": "user", "content": (
+                    "看图\n【图1】\n用户粘贴的图片: %s（这张图已随本条消息附上）\n"
+                    "[[IMGREF:r1]]\n" % pth)},
+                {"role": "assistant", "content": "答"},
+            ]
+            app._mount_history(hist, "")
+            for _ in range(5):
+                await pilot.pause(); await asyncio.sleep(0.02)
+            _ut = app.query_one(".user-att-tile .att-thumb")
+            ck("35 WSL 历史消息缩略图也用 HalfcellImage",
+               type(_ut).__name__ == "HalfcellImage",
+               type(_ut).__name__)
+            # 大图预览在 WSL 下同样 HalfcellImage
+            app.query_one(".user-att-tile").action_open_preview()
+            for _ in range(30):
+                await pilot.pause(); await asyncio.sleep(0.02)
+                if app.screen.__class__.__name__ == "ImageModal":
+                    break
+            for _ in range(5):
+                await pilot.pause(); await asyncio.sleep(0.02)
+            _pv = list(app.screen.query(".pvimg")) if app.screen.__class__.__name__ == "ImageModal" else []
+            ck("35 WSL 双击大图预览也用 HalfcellImage",
+               bool(_pv) and type(_pv[0]).__name__ == "HalfcellImage",
+               repr([type(x).__name__ for x in _pv]))
+            if app.screen.__class__.__name__ == "ImageModal":
+                await pilot.press("escape"); await pilot.pause()
+    finally:
+        if _saved_wsl is None:
+            os.environ.pop("WSL_DISTRO_NAME", None)
+        else:
+            os.environ["WSL_DISTRO_NAME"] = _saved_wsl
+        if _saved_ip is None:
+            os.environ.pop("WCHAT_IMAGE_PROTOCOL", None)
+        else:
+            os.environ["WCHAT_IMAGE_PROTOCOL"] = _saved_ip
+        try:
+            _sh.rmtree(td, ignore_errors=True)
+        except Exception:
+            pass
+
+
+try:
+    asyncio.run(_wsl_image_fallback_check())
+except Exception as _e:
+    import traceback
+    traceback.print_exc()
+    ck("35 WSL 图片回退检查无异常", False, repr(_e))
+
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 sys.exit(0 if F == 0 else 1)
