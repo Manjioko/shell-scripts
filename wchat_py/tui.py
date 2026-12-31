@@ -1339,6 +1339,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._img_tokens = {}
             self._img_seq = 0
             self._syncing_img = False
+            # 文件短占位映射: 与图片同一套 —— 显示 📋 [文件N] name / 📋 [跳过N] name,
+            # 真实路径藏在这里,提交前原位还原成旧 📋 [文件]/[跳过] path 协议。
+            self._file_tokens = {}
+            self._file_seq = 0
+            self._syncing_file = False
 
         async def _on_key(self, event):
             """`/` 菜单打开时把 ↑↓/Esc/Tab 抢过来(焦点始终留在输入框,绝不让 OptionList 抢焦点)。
@@ -1458,10 +1463,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     pass
                 return
             text = self._expand_img_tokens(text)   # 短图片占位 → 旧 📋 [图片] path(原位、保序)
+            text = self._expand_file_tokens(text)  # 短文件占位 → 旧 📋 [文件]/[跳过] path
             text = self._restore_pastes(text)      # 粘贴占位 → 全文(在清空前、投递前换回)
             self._pastes.clear()                   # 已提交:不再长期占用内存保存大段粘贴全文
             self._img_tokens.clear()
             self._img_seq = 0
+            self._file_tokens.clear()
+            self._file_seq = 0
             self.text = ""
             try:
                 app = getattr(self, "app", None)
@@ -1628,10 +1636,13 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 pass
 
         def _sync_img_tokens_after_change(self):
-            if getattr(self, "_syncing_img", False):
-                return
-            self._prune_img_tokens()
-            self._renumber_img_placeholders()
+            if not getattr(self, "_syncing_img", False):
+                self._prune_img_tokens()
+                self._renumber_img_placeholders()
+            try:
+                self._sync_file_tokens_after_change()
+            except Exception:
+                pass
 
         def _image_paths_from_text(self, text=None):
             """按文本顺序返回图片真实路径(新短占位 + 兼容旧 📋 [图片] path 行)。"""
@@ -1756,6 +1767,183 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
             self._img_tokens.clear()
             self._img_seq = 0
 
+        def _file_line_info(self, line):
+            """识别短文件占位行: 📋 [文件N] / 📋 [跳过N] + 隐藏零宽标记 -> {mark, info}。"""
+            try:
+                s = str(line or "")
+                m = re.match(r"^([^\u200b]*)(\u200b+)$", s)
+                if not m:
+                    return None
+                vis, mark = m.group(1), m.group(2)
+                if not re.match(r"^📋 \[(?:文件|跳过)\d+\](?: .*)?$", vis):
+                    return None
+                info = self._file_tokens.get(mark)
+                if info is None:
+                    return None
+                return {"mark": mark, "visible": vis, "info": info}
+            except Exception:
+                return None
+
+        def _file_kind_label(self, info):
+            return "文件" if (info or {}).get("kind") != "skip" else "跳过"
+
+        def _file_display(self, index, info):
+            name = (info or {}).get("name") or os.path.basename(str((info or {}).get("path") or ""))
+            return "📋 [%s%d] %s" % (
+                self._file_kind_label(info), index + 1,
+                self._short_display_name(name))
+
+        def _current_file_entries(self):
+            out = []
+            for i, ln in enumerate(self.text.split("\n")):
+                d = self._file_line_info(ln)
+                if d is not None:
+                    out.append((i, d))
+            return out
+
+        def _prune_file_tokens(self):
+            live = {d["mark"] for _, d in self._current_file_entries()}
+            for k in list(self._file_tokens):
+                if k not in live:
+                    self._file_tokens.pop(k, None)
+            if not self._file_tokens:
+                self._file_seq = 0
+
+        def _renumber_file_placeholders(self):
+            """按文本顺序重排 文件N / 跳过N 编号(增删/移动后与模型侧【文件N】一致)。"""
+            if getattr(self, "_syncing_file", False):
+                return
+            try:
+                lines = self.text.split("\n")
+                entries = []
+                for i, ln in enumerate(lines):
+                    d = self._file_line_info(ln)
+                    if d is not None:
+                        entries.append((i, d))
+                counters = {"file": 0, "skip": 0}
+                changed = False
+                for li, d in entries:
+                    kind = "skip" if (d["info"].get("kind") == "skip") else "file"
+                    idx = counters[kind]
+                    counters[kind] += 1
+                    new_line = self._file_display(idx, d["info"]) + d["mark"]
+                    if lines[li] != new_line:
+                        lines[li] = new_line
+                        changed = True
+                if changed:
+                    self._syncing_file = True
+                    try:
+                        row, col = self.cursor_location
+                        self.text = "\n".join(lines)
+                        try:
+                            self.cursor_location = (min(row, max(0, len(lines) - 1)), col)
+                        except Exception:
+                            pass
+                    finally:
+                        self._syncing_file = False
+            except Exception:
+                pass
+
+        def _sync_file_tokens_after_change(self):
+            if getattr(self, "_syncing_file", False):
+                return
+            self._prune_file_tokens()
+            self._renumber_file_placeholders()
+
+        def _file_paths_from_text(self, text=None):
+            """按文本顺序返回文件真实路径(新短占位 + 兼容旧文件/跳过占位行)。"""
+            txt = self.text if text is None else str(text)
+            try:
+                from wchat_py import repl as _repl
+            except Exception:
+                _repl = None
+            paths = []
+            for ln in txt.split("\n"):
+                d = self._file_line_info(ln)
+                if d is not None:
+                    p = d["info"].get("path")
+                    if p:
+                        paths.append(p)
+                    continue
+                for pre in (("📋 [文件] ", "📋 [跳过] ")):
+                    if ln.rstrip("\u200b").startswith(pre):
+                        try:
+                            p = (_repl._placeholder_path(ln, pre) if _repl is not None
+                                 else ln.rstrip("\u200b")[len(pre):].strip())
+                        except Exception:
+                            p = ln.rstrip("\u200b")[len(pre):].strip()
+                        if p:
+                            paths.append(p)
+                        break
+            return paths
+
+        def add_file_placeholder(self, path, kind=None):
+            """插入短文件占位(📋 [文件N] name / 📋 [跳过N] name),真实路径隐藏在映射表。"""
+            try:
+                from wchat_py import repl as _repl
+                path = os.path.abspath(os.path.expanduser(str(path)))
+            except Exception:
+                return False
+            if not path:
+                return False
+            self._prune_file_tokens()
+            for p in self._file_paths_from_text():
+                try:
+                    if os.path.abspath(os.path.expanduser(p)) == path:
+                        return False
+                except Exception:
+                    if p == path:
+                        return False
+            if kind not in ("file", "skip"):
+                try:
+                    kind = "file" if _repl._is_text_file(path) else "skip"
+                except Exception:
+                    kind = "skip"
+            self._file_seq += 1
+            mark = self._PH_MARK * self._file_seq
+            info = {"path": path, "name": os.path.basename(path) or path, "kind": kind}
+            self._file_tokens[mark] = info
+            _idx = len([d for _, d in self._current_file_entries()
+                        if ("skip" if d["info"].get("kind") == "skip" else "file") == kind])
+            display = self._file_display(_idx, info)
+            try:
+                self._insert_placeholder_line(display + mark)
+            except Exception:
+                self._file_tokens.pop(mark, None)
+                return False
+            self._renumber_file_placeholders()
+            return True
+
+        def _expand_file_tokens(self, text):
+            """提交前把短文件占位还原成旧 📋 [文件]/[跳过] <路径> 占位行(协议不变)。"""
+            try:
+                from wchat_py import repl as _repl
+                pre_f, pre_s = _repl._PLACE_FILE, _repl._PLACE_SKIP
+            except Exception:
+                pre_f, pre_s = "📋 [文件] ", "📋 [跳过] "
+            out = []
+            for ln in str(text or "").split("\n"):
+                d = self._file_line_info(ln)
+                if d is not None:
+                    pre = pre_s if d["info"].get("kind") == "skip" else pre_f
+                    out.append(pre + str(d["info"].get("path") or "") + self._PH_MARK)
+                else:
+                    out.append(ln)
+            return "\n".join(out)
+
+        def clear_file_placeholders(self):
+            keep = []
+            changed = False
+            for ln in self.text.split("\n"):
+                if self._file_line_info(ln) is not None:
+                    changed = True
+                    continue
+                keep.append(ln)
+            if changed:
+                self.text = "\n".join(keep)
+            self._file_tokens.clear()
+            self._file_seq = 0
+
         def _attach_paths(self, paths):
             """把选/拖进来的路径各插一行占位:图片用短占位(📋 [图N] 名字,路径隐藏),
             其他文件仍用文本占位行。去重覆盖新短占位、旧路径占位和已有附件。"""
@@ -1774,6 +1962,11 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                         except Exception:
                             pass
                         seen.add(_v)
+            for _fp in self._file_paths_from_text():
+                try:
+                    seen.add(os.path.abspath(os.path.expanduser(_fp)))
+                except Exception:
+                    pass
             for p in paths:
                 try:
                     p = os.path.abspath(os.path.expanduser(str(p)))
@@ -1786,7 +1979,7 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     if _repl._is_image(p):
                         self.add_image_placeholder(p, source="file")
                     else:
-                        self._insert_placeholder_line(_repl._file_placeholder(p))
+                        self.add_file_placeholder(p)
                 except Exception:
                     pass
 
@@ -4178,6 +4371,27 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                 _repl = None
                 pre = "📋 [图片] "
             lines = raw.split("\n")
+            _pre_file = getattr(_repl, "_PLACE_FILE", "📋 [文件] ")
+            _pre_skip = getattr(_repl, "_PLACE_SKIP", "📋 [跳过] ")
+            _file_n = [0, 0]
+
+            def _file_echo_line(ln):
+                clean = ln.rstrip("\u200b")
+                for _pre, _kind in ((_pre_file, 0), (_pre_skip, 1)):
+                    if clean.startswith(_pre):
+                        try:
+                            p = (_repl._placeholder_path(ln, _pre) if _repl is not None
+                                 else clean[len(_pre):].strip())
+                        except Exception:
+                            p = clean[len(_pre):].strip()
+                        if not p:
+                            return ""
+                        _file_n[_kind] += 1
+                        _nm = os.path.basename(p) or p
+                        return ("【文件%d】 %s" if _kind == 0 else "【跳过%d】 %s") % (
+                            _file_n[_kind], _nm)
+                return None
+
             if any(ln.rstrip("\u200b").startswith(pre) for ln in lines):
                 paths, out_lines = [], []
                 for ln in lines:
@@ -4193,7 +4407,8 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                         else:
                             out_lines.append("")
                     else:
-                        out_lines.append(ln)
+                        _fe = _file_echo_line(ln)
+                        out_lines.append(ln if _fe is None else _fe)
                 return "\n".join(out_lines).strip("\n"), paths
             import re as _reo
             paths, out_lines = [], []
@@ -4207,6 +4422,10 @@ def make_app(handle_line, *, banner="", on_meta=None, first_turn="", on_workdir_
                     p = rest[:cut].strip() if cut >= 0 else rest
                     if p:
                         paths.append(p)
+                    continue
+                _fe = _file_echo_line(ln)
+                if _fe is not None:
+                    out_lines.append(_fe)
                     continue
                 _has_ref = "[[IMGREF:" in ln
                 _ln2 = _reo.sub(r"\[\[IMGREF:[A-Za-z0-9_]+\]\]", "", ln).rstrip()

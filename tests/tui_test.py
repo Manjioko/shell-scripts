@@ -3559,17 +3559,22 @@ async def _attachment_strip_check():
             inp.action_pick_file()
             await _settle()
             atts = list(app._attachments)
-            _ph_txt = _repl._file_placeholder(txt)
             _vis32 = inp.text.replace("\u200b", "")
-            ck("32 选图/文本:图片显示短占位📋 [图N] 文件名(按序、去重、路径隐藏),txt 仍旧占位",
+            ck("32 选图/文本:图片/文件都显示短占位(按序、去重、路径隐藏),文本编号不占图编号",
                len(atts) == 2
                and [a.get("path") for a in atts] == [os.path.abspath(p1), os.path.abspath(p2)]
-               and _ph_txt in inp.text
+               and "📋 [文件1] " + os.path.basename(txt) in _vis32
+               and _repl._PLACE_FILE not in _vis32
                and "📋 [图1] pic1.png" in _vis32 and "📋 [图2] pic2.jpg" in _vis32
                and _vis32.count("pic1.png") == 1
                and _vis32.find("pic1.png") < _vis32.find("pic2.jpg")
-               and os.path.abspath(p1) not in inp.text and os.path.abspath(p2) not in inp.text,
+               and os.path.abspath(p1) not in inp.text and os.path.abspath(p2) not in inp.text
+               and os.path.abspath(txt) not in inp.text,
                repr((atts, inp.text)))
+            ck("32 文件短占位提交前原位还原旧 📋 [文件] path 协议",
+               ("📋 [文件] " + os.path.abspath(txt) + "\u200b") in inp._expand_file_tokens(inp.text)
+               and "📋 [文件1]" not in inp._expand_file_tokens(inp.text),
+               repr(inp._expand_file_tokens(inp.text)))
             ck("32 图片尺寸解码正确(120×80 / 60×90)",
                [(a.get("w"), a.get("h")) for a in atts] == [(120, 80), (60, 90)],
                repr([(a.get("w"), a.get("h")) for a in atts]))
@@ -3754,6 +3759,40 @@ async def _attachment_strip_check():
                and app.query_one("#inputrow").region.height == 4,
                repr((app._attachments, inp.text, bar.styles.display,
                      app.query_one("#inputrow").region)))
+
+            # 32b) 文件短占位:多文件编号、删除后重排、隐藏路径不泄漏
+            txt2 = os.path.join(td, "more.md")
+            with open(txt2, "w", encoding="utf-8") as _f:
+                _f.write("more")
+            inp.text = ""
+            inp.add_file_placeholder(txt)
+            inp.add_file_placeholder(txt2)
+            await _settle()
+            _vf = inp.text.replace("\u200b", "")
+            ck("32b 多文件短占位按序编号(文件1/文件2)且路径隐藏",
+               "📋 [文件1] note.txt" in _vf and "📋 [文件2] more.md" in _vf
+               and os.path.abspath(txt) not in inp.text
+               and os.path.abspath(txt2) not in inp.text
+               and inp._file_paths_from_text() == [os.path.abspath(txt), os.path.abspath(txt2)],
+               repr((_vf, inp._file_paths_from_text())))
+            _rows_f = [i for i, ln in enumerate(inp.text.split("\n"))
+                       if "📋 [文件" in ln]
+            inp._delete_row(_rows_f[0])
+            inp._sync_img_tokens_after_change()
+            await _settle()
+            _vf2 = inp.text.replace("\u200b", "")
+            ck("32b 删除第一个文件后短占位重排为文件1,路径映射同步",
+               "📋 [文件1] more.md" in _vf2 and "📋 [文件2]" not in _vf2
+               and "note.txt" not in _vf2
+               and inp._file_paths_from_text() == [os.path.abspath(txt2)],
+               repr((_vf2, inp._file_paths_from_text())))
+            _ec, _ep = app._parse_user_echo_images(
+                "看看\n" + _repl._PLACE_FILE + txt + "\u200b\n还有\n"
+                + _repl._PLACE_FILE + txt2 + "\u200b")
+            ck("32b 用户回显把旧文件占位整理成【文件N】文件名(不露路径)",
+               "【文件1】 note.txt" in _ec and "【文件2】 more.md" in _ec
+               and os.path.abspath(txt) not in _ec and os.path.abspath(txt2) not in _ec,
+               repr(_ec))
     finally:
         _repl._pick_files = _orig_pick
         try:
@@ -4088,9 +4127,10 @@ async def _short_image_placeholders_check():
                _long_line.startswith("📋 [图3] ") and "…" in _long_name
                and _long_name.endswith(".png") and _dw(_long_name) <= 24,
                repr((_long_line, _dw(_long_name))))
-            ck("34 非图片文件仍保持旧文本占位且不占图编号",
-               _repl._file_placeholder(txt) in inp.text
-               and "📋 [图4]" not in _v2,
+            ck("34 非图片文件用短文件占位且不占图编号",
+               ("📋 [文件1] " + os.path.basename(txt)) in inp.text.replace("\u200b", "")
+               and "📋 [图4]" not in _v2
+               and os.path.abspath(txt) not in inp.text,
                repr(inp.text))
             ck("34 隐藏映射按顺序记录 3 张真实路径 + 3 个缩略图",
                inp._image_paths_from_text() == [os.path.abspath(p1), os.path.abspath(p2),

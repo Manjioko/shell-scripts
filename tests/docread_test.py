@@ -135,12 +135,20 @@ _o, _i = _repl.parse_placeholders("📋 [文件] " + _small + "\u200b\n问题")
 ck("Ctrl-F 小文本直接注入内容", "第一行内容" in _o and "第二行内容" in _o, repr(_o[:60]))
 ck("Ctrl-F 小文本不再要求模型 read_file(省一轮往返)",
    "请先调用 read_file" not in _o and "无需再调用" in _o, repr(_o[-40:]))
+ck("Ctrl-F 小文本原位带【文件1】编号(与输入框 📋 [文件1] 对齐)",
+   _o.startswith("【文件1】") and "问题" in _o, repr(_o[:60]))
 
 _big = os.path.join(_tmp, "b.txt")
 open(_big, "w", encoding="utf-8").write("x" * 40000)
 _o, _i = _repl.parse_placeholders("📋 [文件] " + _big + "\u200b\n问题")
 ck("超过 FILE_AUTOREAD_MAX 退回分页提示", "read_file" in _o and "超过自动读取上限" in _o, repr(_o[:60]))
 ck("大文件不把整段内容塞进上下文", "x" * 100 not in _o)
+_o2, _i2 = _repl.parse_placeholders(
+    "📋 [文件] " + _small + "\u200b\n中间\n📋 [文件] " + _big + "\u200b")
+ck("多个文件按出现顺序编号【文件1】【文件2】且位置不乱",
+   "【文件1】" in _o2 and "【文件2】" in _o2
+   and _o2.index("【文件1】") < _o2.index("中间") < _o2.index("【文件2】"),
+   repr(_o2[:180]))
 
 _o, _i = _repl.parse_placeholders("📋 [文件] " + PDF + "\u200b\n这文件说什么")
 if docread.available():

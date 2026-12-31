@@ -691,6 +691,7 @@ def parse_placeholders_full(text):
       · 只剥占位行尾的零宽标记,不破坏正文/路径里的其它字符。
     """
     imgs, out, warnings = [], [], []
+    file_n = 0
     for line in (text or "").split("\n"):
         raw = line
         clean = line.rstrip("\u200b")
@@ -711,7 +712,9 @@ def parse_placeholders_full(text):
             if p and os.path.isfile(p) and _is_text_file(p):
                 _grant_read(p)
                 # 直接给内容(小文件),大文件/转换失败退回"给路径 + 分页读"。见 _autoread_block。
-                out.append(_autoread_block(p))
+                # 与图片【图N】同套:原位保留【文件N】编号,和输入框 📋 [文件N] 对得上。
+                file_n += 1
+                out.append("【文件%d】\n%s" % (file_n, _autoread_block(p)))
             else:
                 why = "文件不存在" if not p or not os.path.isfile(p) else "不是支持的文本格式"
                 warnings.append("文件未能附加: %s(%s)" % (p or "(空路径)", why))

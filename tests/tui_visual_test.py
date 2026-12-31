@@ -912,7 +912,9 @@ async def run_plus_button_checks():
                len(_atts1) == 1 and "📋 [图1] a.png" in _v1
                and _img not in _t1 and _img not in _v1
                and len(app.query(".att-tile")) == 1, repr((_atts1, _t1)))
-            ck("点击 + 插入文本占位行(非图片文件保持原逻辑)", _ph_txt in _t1, repr(_t1))
+            ck("点击 + 插入文本短占位行(📋 [文件1] b.txt,路径隐藏)",
+               ("📋 [文件1] " + _os.path.basename(_txt)) in _v1 and _txt not in _t1,
+               repr(_t1))
             ck("同批重复图片去重(短占位/附件列表各 1 条)",
                len(_atts1) == 1 and _v1.count("a.png") == 1, repr((_atts1, _t1)))
             ck("插完回焦输入框", inp.has_focus, "focused=%r" % (getattr(app.focused, "id", None),))
@@ -942,7 +944,9 @@ async def run_plus_button_checks():
                len(app._attachments) == 1 and "📋 [图1] a.png" in _v2
                and _img not in _v2 and _img not in _t2
                and len(app.query(".att-tile")) == 1, repr((app._attachments, _t2)))
-            ck("Ctrl-F 多选:文本占位插入", _ph_txt in _t2, repr(_t2))
+            ck("Ctrl-F 多选:文本短占位插入",
+               ("📋 [文件1] " + _os.path.basename(_txt)) in _v2 and _txt not in _t2,
+               repr(_t2))
     finally:
         _repl._pick_files = _orig
         if _saved_wr is None:
