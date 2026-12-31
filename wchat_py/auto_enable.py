@@ -46,8 +46,8 @@ def marker_text():
         n = 0
     ct = os.environ.get("CT_HOME") or os.path.join(os.environ.get("HOME", ""), ".ct")
     alog = os.environ.get("AUTO_AUDIT_LOG") or os.path.join(ct, "auto", "audit.log")
-    return ("\033[2m⚡ auto=%s · 本次会话已自动放行 %d 次 · 审计 %s · /noauto 关闭 · "
-            "退出 /q\033[0m" % (tier, n, alog.replace(os.path.expanduser("~"), "~")))
+    return ("\033[2m⚡ auto=%s · 已自动放行 %d 次 · /noauto 关闭 · 退出 /q\033[0m"
+            % (tier, n))
 
 
 def enable(tier):
@@ -70,71 +70,73 @@ def enable(tier):
     # 自相矛盾且指向错误的自检结论。状态由 mcp_boot.install() 实测后写入。
     _mcp_st = os.environ.get("MCP_STATE") or ""
     if _mcp_st == "ok":
-        mcp = "已启用(%s 可用)" % (os.environ.get("MCP_USABLE") or "?")
+        mcp = "已启用（%s 可用）" % (os.environ.get("MCP_USABLE") or "?")
     elif _mcp_st == "degraded":
-        mcp = "已启用 · 降级(%s 可用,其余原因见启动提示)" % (os.environ.get("MCP_USABLE") or "?")
+        mcp = "已启用 · 降级（%s 可用）" % (os.environ.get("MCP_USABLE") or "?")
     elif _mcp_st == "lazy":
-        # 惰性:工具已登记,但**没探测**。不能写"已启用"(没连上任何东西),
-        # 也不能写"未启用"(工具确实在,模型看得见)。
-        mcp = ("按需(首次调用 mcp_* 时才连接,不占启动时间;"
-               "本会话未探测,可用性未知)")
+        mcp = "按需（首次调用 mcp_* 时连接）"
     elif os.environ.get("MCP_REQUESTED") == "1":
-        mcp = "请求了 -mcp 但**本次不可用**(见上方告警;未注册 mcp_* 工具)"
+        mcp = "启用失败（见上方告警）"
     elif os.environ.get("MCP_DISABLE") == "1":
-        mcp = "已按 -no-mcp 关闭(不注册 mcp_* 通道)"
+        mcp = "已关闭（-no-mcp）"
     else:
-        mcp = ("未启用(不带 -mcp 时不注册 mcp_* 通道;模型仍可经 shell 自行调用,见 -h)")
+        mcp = "未启用（-mcp 开启）"
 
-    w = sys.stdout.write
-    w("\n\033[1;31m═══ auto 模式:%s ═══\033[0m\n" % tier)
-    w("  工作目录: %s\n" % root)
-    w("  审批器:   %s(与执行模型 %s 分离)\n" % (auth, flash))
-    w("  越界读:   自动放行(记入审计)\n")
-    w("  越界写:   仅 %d 个 --allow-write 路径,且覆盖前备份\n" % _count_paths(allow_w))
-    w("  shell N:  由终审器带 reason 复审后自动决定\n")
-    w("  硬墙(任何档位都不放行): H1 提权 H2 下载即执行 H3 家目录/系统删 H4 磁盘\n")
-    w("    H5 家目录配置 H6 凭据 H7 改写发布历史 H8 电源 H9 批量杀进程 H10 外发密钥 H11 系统路径\n")
-    w("    H12 越界写目标 H13 目标不可解析(defaults/plutil/osascript/launchctl/钥匙串) H14 安装(默认拒,除非启动时点名)\n")
-    w("    越界写(工作目录之外)按路径判据报 P1/P2/P3,与文件工具同一口径\n")
-    w("  刹车: 单轮工具≤%s 次 · 单命令默认≤%ss(AI 可按需传 timeout 放宽,上限 %ss) · 自动放行配额 %s 次 · 连续拒 %s 次降级人工\n"
-      % (max_rounds, cmd_to, cmd_to_max, quota, streak))
-    # 安装面**如实写**。以前这两行是写死的"一律拒绝",与实际授权无关 ——
-    # 档位/能力与横幅不符是本项目反复出事的形状(见 skills/wchat-auto-precheck)。
+    from wchat_py import render as _render
+
+    def _show_path(x):
+        home = os.path.expanduser("~").rstrip("/")
+        if home and home != "/" and (x == home or x.startswith(home + "/")):
+            return "~" + x[len(home):]
+        return x
+
+    if auth and flash and auth != flash:
+        _auth_txt = "%s（执行 %s）" % (auth, flash)
+    else:
+        _auth_txt = "同执行模型 · %s" % (auth or flash or "?")
+
+    _nw = _count_paths(allow_w)
+    if _nw:
+        _write_txt = "白名单 %d 条（--allow-write）· 覆盖前备份" % _nw
+    else:
+        _write_txt = "未授权（--allow-write 点名）"
+
     _inst = [x for x in install.split() if x]
-    if "*" in _inst:
-        w("  安装面:   **全开**(⚠ 任意包名 + postinstall 以你的 uid 跑任意代码;"
-          "建议改 --allow-install 点名)\n")
-    elif _inst:
-        w("  安装白名单: %s(只这些包名,配额 %s 次/会话;换源一律拒)\n"
-          % (", ".join(_inst), os.environ.get("AUTO_MAX_INSTALLS") or "5"))
-    else:
-        w("  安装面:   一律拒绝(H14)。要放行请退出重启加 --allow-install 包名1,包名2\n")
-    # 技能安装是**另一个面**:它走 skill 工具(install/update/remove),不经过 shell 的 H14。
-    # 不写这一行,用户会以为"--allow-install 也管技能",而实际管不着。
     _ski = [x for x in (os.environ.get("WCHAT_ALLOW_SKILL_INSTALL") or "").split() if x]
-    if "*" in _ski:
-        w("  技能安装: **全开**(模型可装/更新任意来源;每次落盘仍逐字确认)⚠\n")
-    elif _ski:
-        w("  技能安装: 已授权来源 %s(点过名的免逐字确认;其余仍确认)\n" % ", ".join(_ski))
-    else:
-        w("  技能安装: 逐次人工确认(非交互 / auto 未点名 一律拒绝)\n")
     _skr = [x for x in (os.environ.get("WCHAT_ALLOW_SKILL_REMOVE") or "").split() if x]
-    if "*" in _skr:
-        w("  技能删除: **全开**(模型可删已装技能,移进 .trash 可恢复)⚠\n")
-    elif _skr:
-        w("  技能删除: 已授权 %s\n" % ", ".join(_skr))
-    else:
-        w("  技能删除: 关闭(模型不能用 skill 工具删技能;随包/手写技能一律不许模型动)\n")
-    w("  MCP:      %s\n" % mcp)
+    _inst_txt = ("全开 ⚠ 任意包可执行" if "*" in _inst
+                 else ("白名单 %s · 配额 %s 次" % (", ".join(_inst),
+                                              os.environ.get("AUTO_MAX_INSTALLS") or "5"))
+                 if _inst else "默认拒绝（--allow-install 点名）")
+
+    _sk_txt = ("全开 ⚠" if "*" in _ski
+               else ("已授权 %s" % ", ".join(_ski)) if _ski else "逐次确认")
+    _skr_txt = ("全开 ⚠" if "*" in _skr
+                else ("已授权 %s" % ", ".join(_skr)) if _skr else "关闭")
+
+    _rows = [
+        ("工作目录", _show_path(root)),
+        ("审批模型", _auth_txt),
+        ("越界读取", "自动放行 · 记入审计"),
+        ("越界写入", _write_txt),
+        ("硬墙", "H1–H14 始终生效（提权/凭据/系统/越界/外发/安装）"),
+        ("刹车", "工具 ≤%s 轮 · 命令 ≤%ss（上限 %ss） · 放行 %s 次 · 连拒 %s 次降级"
+                 % (max_rounds, cmd_to, cmd_to_max, quota, streak)),
+        ("安装", _inst_txt),
+        ("技能", "安装 %s · 删除 %s" % (_sk_txt, _skr_txt)),
+        ("MCP", mcp),
+    ]
     _bg_off = str(os.environ.get("WCHAT_BG_NOTIFY", "1")).strip().lower() in (
         "0", "false", "no", "off")
     if _bg_off:
-        w("  后台通知: 已关闭(WCHAT_BG_NOTIFY=0;后台结束只在下次请求附注)\n")
+        _rows.append(("后台通知", "已关闭（WCHAT_BG_NOTIFY=0）"))
     else:
-        w("  后台通知: 空闲时自动续一轮告知后台任务结束"
-          "(每个用户轮最多连续 %s 次;WCHAT_BG_NOTIFY=0 关闭)\n"
-          % (os.environ.get("WCHAT_BG_NOTIFY_MAX") or "3"))
-    w("  回滚点:   git %s @ %s\n\n" % (_branch(), _git_rev()))
+        _rows.append(("后台通知", "空闲时自动续一轮（最多连续 %s 次；WCHAT_BG_NOTIFY=0 关闭）"
+                                   % (os.environ.get("WCHAT_BG_NOTIFY_MAX") or "3")))
+    _rows.append(("回滚点", "git %s @ %s" % (_branch(), _git_rev())))
+    w = sys.stdout.write
+    w("\n" + _render.info_panel("⚡ auto 模式 · %s" % tier, _rows,
+                                 color=_render.RED))
     sys.stdout.flush()
 
     if os.environ.get("WCHAT_AUTO_ASSUME_YES") != "1":
@@ -142,10 +144,9 @@ def enable(tier):
         # 这一问的答案不是 yes 而是大写 AUTO —— 那是**故意**的:开启 auto 之后
         # 敏感权限不再逐次询问,用它确保人是清醒地、主动地打下去的。
         from wchat_py.render import GREY, RED, STATUS_PREFIX, ZERO
-        w("\n%s%s%s开启 auto:敏感权限不再逐次询问你%s\n"
+        w("\n%s%s%s开启 auto · 敏感权限将自动放行%s\n"
           % (GREY, STATUS_PREFIX, RED, ZERO))
-        w("%s%s请输入大写 AUTO 确认(其他任意输入 = 关闭 auto): %s"
-          % (GREY, STATUS_PREFIX, ZERO))
+        w("%s     请输入大写 AUTO 确认（其他任意输入关闭）: %s" % (GREY, ZERO))
         sys.stdout.flush()
         try:
             from wchat_py.render import read_line as _read_line
@@ -160,7 +161,7 @@ def enable(tier):
         if ans != "AUTO":
             os.environ["AUTO_MODE"] = ""
             os.environ["WCHAT_AUTO_MODE"] = ""
-            w("auto 已关闭(未输入 AUTO)\n")
+            w("✗ auto 未开启（未输入 AUTO）\n")
             sys.stdout.flush()
             return False
 
@@ -176,10 +177,11 @@ def enable(tier):
     os.environ["WCHAT_AUTO_BACKUPS"] = "0"
     audit.record(alog, "session", verdict="started", tier=tier, work_root=root,
                  backup=bdir, rollback=_git_rev())
-    w("\033[1;31m  ⚡ auto 已开启\033[0m \033[2m审计: %s · 备份: %s · 关闭: /noauto\033[0m\n\n"
-      % (alog, bdir))
+    from wchat_py import render as _render2
+    w("\n  %s✓ auto 已开启%s  %s审计 %s · 备份 %s · 关闭 /noauto%s\n\n"
+      % (_render2.OK, _render2.ZERO, _render2.GREY, _show_path(alog),
+         _show_path(bdir), _render2.ZERO))
     os.environ["WCHAT_AUTO_APPROVALS"] = "0"
-    w(marker_text() + "\n")
     os.environ["WCHAT_AUTO_MARKER_ALREADY"] = "1"
     sys.stdout.flush()
     return True

@@ -207,10 +207,10 @@ os.environ["WORK_ROOT"] = ROOT_A
 import wchat_py.session as SS  # noqa: E402
 from wchat_py.session import Session  # noqa: E402
 _j = "\n".join(SS.model_status_lines(Session.from_env({})))
-ck("没有记忆时 -md 不显示『记忆:』", "记忆:" not in _j, _j[-120:])
+ck("没有记忆时 -md 不显示『记忆』", "记忆" not in _j, _j[-120:])
 M.tool_run({"action": "append", "kind": "fact", "title": "有一条"})
 _j = "\n".join(SS.model_status_lines(Session.from_env({})))
-ck("有记忆时 -md 显示条数与目录", "记忆: 1 条" in _j and "memory" in _j, _j[-160:])
+ck("有记忆时 -md 显示条数与目录", "记忆" in _j and "1 条" in _j and "memory" in _j, _j[-160:])
 
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 shutil.rmtree(W, ignore_errors=True)

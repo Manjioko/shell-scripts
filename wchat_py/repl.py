@@ -480,13 +480,14 @@ def _default_meta(action, arg, session=None):
         _desc = " ".join(_desc.split())
         from wchat_py import skill as _sk
         _label = _sk._SCOPE_LABEL.get(scope, scope)
-        inp_msg('──────── 技能草稿 ────────')
-        inp_msg("name: %s" % _name)
-        inp_msg("description: %s" % _desc)
-        inp_msg("作用域: %s → %s" % (_label, _sk.skills_dir_for(scope)))
-        inp_msg('──────── 正文 ────────')
+        from wchat_py import render as _render
+        inp_msg(_render.info_panel("技能草稿", [
+            ("名称", _name),
+            ("描述", _desc),
+            ("作用域", "%s → %s" % (_label, _sk.skills_dir_for(scope))),
+        ]).rstrip("\n"))
+        inp_msg(_render.info_panel("正文", []).rstrip("\n"))
         inp_msg(_body)
-        inp_msg('────────────────────────')
         if sys.stdin.isatty():
             from wchat_py.render import confirm_block
             if not confirm_block("保存该技能", mark="技能 %s · %s" % (_name, _label),

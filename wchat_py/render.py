@@ -438,6 +438,29 @@ def tool_banner(name, preview):
 #        └─ 是否执行?(必须逐字 yes,n/回车 = 拒绝):
 # 红色**只染标题词**;`└─`、命中、提问一律 GREY(与"思考"同色)。
 RED = "\033[1;31m"
+ACCENT = "\033[1;35m"
+OK = "\033[1;32m"
+
+
+def info_panel(title, rows, color=None, indent="  ", gap=2):
+    """统一的信息面板:标题 `▍ 标题` + 两列对齐的 key/value,标签弱灰、值正常亮度。
+
+    只给**人看的屏幕信息**用(auto 横幅/小结、-md/-u 等);不要放进 tool result
+    (那是进模型上下文的纯文本,带 ANSI 没意义)。所有面板共用这一份排版:
+    标题一个样式、标签按显示宽度(CJK=2)对齐、值列起点一致,不再各写一套横线。
+    """
+    rows = [(str(k or ""), str(v or "")) for k, v in (rows or [])]
+    rows = [(k, v) for k, v in rows if k or v]
+    width = max([display_width(k) for k, _ in rows] or [0])
+    out = ["%s▍ %s%s" % (color or ACCENT, str(title or ""), ZERO)]
+    for k, v in rows:
+        if not k:
+            out.append(indent + v)
+            continue
+        pad = " " * max(1, width - display_width(k) + max(1, int(gap)))
+        out.append(indent + GREY + k + pad + ZERO + v)
+    return "\n".join(out) + "\n"
+
 
 # 硬墙话术末尾自带 `(命中: cp)` / `(命中目标: /path)`。这里只取那个片段给人看,
 # 话术正文不上屏。`_MARK_RE` 仍然需要 —— 它是"命中"的唯一来源,不是"原因"。

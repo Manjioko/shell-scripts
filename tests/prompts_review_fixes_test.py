@@ -133,6 +133,14 @@ finally:
             os.environ[k] = v
 ck("auto 横幅不再宣传 Ctrl+C 两次急停(TUI Ctrl+C 不退出)",
    "Ctrl+C 两次" not in _mk and "/noauto" in _mk and "退出 /q" in _mk, _mk)
+ck("auto 状态标记精简(不再夹审计路径)", "审计" not in _mk, _mk)
+import re as _re_u
+_pnl = render.info_panel("信息", [("工作目录", "/tmp/x"), ("MCP", "按需")])
+_pl = [_re_u.sub(r"\x1b\[[0-9;]*m", "", ln) for ln in _pnl.rstrip("\n").split("\n")]
+ck("统一信息面板: ▍ 标题 + 两列对齐",
+   _pl[0] == "▍ 信息" and len(_pl) == 3
+   and render.display_width(_pl[1].split("/tmp/x")[0])
+       == render.display_width(_pl[2].split("按需")[0]), repr(_pl))
 
 print("=== 4. read_file.purpose 入审计 + grep.max_matches 生效 ===")
 W = tempfile.mkdtemp(prefix="prompts_review_")

@@ -366,7 +366,7 @@ try:
         REPL._default_meta("skill_save", "", session=_sess)
     _saved = os.path.join(PROJ_A, "extracted-x", "SKILL.md")
     ck("/skill 在仓库内缺省保存到项目技能",
-       os.path.isfile(_saved) and "作用域: 项目" in _buf.getvalue()
+       os.path.isfile(_saved) and "作用域" in _buf.getvalue() and "项目 →" in _buf.getvalue()
        and not os.path.exists(os.path.join(GLOBAL, "extracted-x")),
        _buf.getvalue()[-300:])
     _buf2 = io.StringIO()
@@ -374,7 +374,7 @@ try:
         REPL._default_meta("skill_save", "global", session=_sess)
     _savedg = os.path.join(GLOBAL, "extracted-x", "SKILL.md")
     ck("/skill global 显式保存到全局",
-       os.path.isfile(_savedg) and "作用域: 全局" in _buf2.getvalue(),
+       os.path.isfile(_savedg) and "作用域" in _buf2.getvalue() and "全局 →" in _buf2.getvalue(),
        _buf2.getvalue()[-260:])
 finally:
     sys.stdin = _orig_stdin

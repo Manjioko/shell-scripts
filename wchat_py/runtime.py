@@ -353,14 +353,16 @@ def _auto_summary():
     except Exception:
         rev = "(非 git 仓库)"
     w = sys.stdout.write
-    d, r = "\033[2m", "\033[0m"
-    w("\n%s── auto 会话小结 ──%s\n" % (d, r))
-    w("%s  自动放行 %d 次 · 备份 %d 份 · 档位 %s%s\n" % (d, n, bn, tier, r))
-    w("%s  审计日志: %s%s\n" % (d, alog, r))
-    w("%s  回滚: git diff %s 查看改动;git checkout %s -- . 复原%s\n" % (d, rev, rev, r))
+    from wchat_py import render as _render
+    _rows = [
+        ("放行", "%d 次 · 备份 %d 份" % (n, bn)),
+        ("审计", alog),
+        ("回滚", "git diff %s -- · git checkout %s -- ." % (rev, rev)),
+    ]
     bdir = os.environ.get("WCHAT_AUTO_BACKUP_DIR", "")
     if bn > 0 and bdir:
-        w("%s  备份目录: %s%s\n" % (d, bdir, r))
+        _rows.append(("备份目录", bdir))
+    w("\n" + _render.info_panel("auto 会话小结 · %s" % tier, _rows))
     try:
         from wchat_py import audit as _audit
         _audit.record(alog, "exit", tier=tier, verdict="finished",

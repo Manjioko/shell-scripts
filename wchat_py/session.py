@@ -394,30 +394,33 @@ def compact_status(s):
 def model_status_lines(s):
     """复刻 bash `-md` 的模型状态行（不含 `│ ` 前缀）。"""
     from wchat_py.render import tf_mode as _tf_mode
+    from wchat_py import render as _render
     _m = _tf_mode()
-    _disp = {0: "极简(-tf=0:隐藏思考/工具,只留正文+状态行)",
-             1: "两行+折叠(-tf=1:▸+首行 / shell 收尾行)",
-             2: "整段+展开(-tf=2:-tf=on)"}.get(_m, "极简(-tf=0)")
-    out = [
-        "模型: %s" % s.model,
-        "思考: %s" % s.thinking,
-        "展示档位: %s" % _disp,
-        "联网搜索: %s(超时 %ss)" % (s.web_provider or "none", s.web_timeout),
-        "压缩阈值: %d tokens" % s.token_threshold,
-        "标题: %s" % (s.chat_title or "（空）"),
-        # 记忆条数要可见:-md 是"我发现它记歪了"的唯一入口。没有索引就不显示这一行
-        # (新项目每次开都提示"0 条"是噪音)。
-        *([_mem_line] if (_mem_line := _memory_status()) else []),
+    _disp = {0: "极简（隐藏思考/工具，只留正文+状态行）",
+             1: "两行+折叠（▸+首行 / shell 收尾行）",
+             2: "整段+展开（-tf=on）"}.get(_m, "极简（隐藏思考/工具）")
+    rows = [
+        ("模型", s.model or "?"),
+        ("思考", s.thinking),
+        ("展示档位", _disp),
+        ("联网搜索", "%s（超时 %ss）" % (s.web_provider or "none", s.web_timeout)),
+        ("压缩阈值", "%d tokens" % s.token_threshold),
+        ("标题", s.chat_title or "（空）"),
     ]
+    _mem_line = _memory_status()
+    if _mem_line:
+        rows.append(("记忆", _mem_line.split(": ", 1)[-1]))
     if s.auto_mode:
-        out.append("auto: %s 档 · 已自动放行 %d/%d 次 · 本轮工具 %d/%d 轮"
-                   % (s.auto_mode, s.auto_approvals, s.auto_max, s.tool_round, s.max_tool_rounds))
-        out.append("  回滚点: %s · 备份 %d 份 · 审计 %s"
-                   % (s.auto_ck_note or "无", s.backup_count, s.audit_log))
-        out.append("  越界名单: 只读 %d 项 / 可写 %d 项 · 输入 -noauto 关闭" % (s.ro_count, s.rw_count))
+        rows.append(("auto", "%s 档 · 已自动放行 %d/%d 次 · 本轮工具 %d/%d 轮"
+                           % (s.auto_mode, s.auto_approvals, s.auto_max,
+                              s.tool_round, s.max_tool_rounds)))
+        rows.append(("回滚点", "%s · 备份 %d 份 · 审计 %s"
+                            % (s.auto_ck_note or "无", s.backup_count, s.audit_log)))
+        rows.append(("越界名单", "只读 %d 项 / 可写 %d 项 · -noauto 关闭"
+                              % (s.ro_count, s.rw_count)))
     else:
-        out.append("auto: 关闭(权限逐次人工确认)")
-    return out
+        rows.append(("auto", "关闭（权限逐次人工确认）"))
+    return _render.info_panel("会话状态", rows).rstrip("\n").split("\n")
 
 
 def _memory_status():
@@ -1006,33 +1009,35 @@ def refresh_usage(s):
 
 
 def usage_lines(s):
+    from wchat_py import render as _render
     est = len((s.messages_json or "").encode("utf-8")) * 2 // 5
-    out = ["消息条数: %d" % s.msg_count]
     cur = s.last_prompt_tokens if s.last_prompt_tokens > 0 else est
     pct = ("%d%%" % (cur * 100 // s.token_threshold)) if s.token_threshold > 0 else "?"
     if s.last_prompt_tokens > 0:
-        out.append("上下文用量: %d tokens / 压缩点 %d(已用 %s)" % (cur, s.token_threshold, pct))
+        _ctx = "%d tokens / 压缩点 %d（已用 %s）" % (cur, s.token_threshold, pct)
     else:
-        out.append("上下文用量: 约 %d tokens(字节粗算,漏算 tools schema;精确值在下次请求后刷新)/ 压缩点 %d(已用 %s)"
-                   % (cur, s.token_threshold, pct))
+        _ctx = ("约 %d tokens（字节粗算，下次请求后刷新）/ 压缩点 %d（已用 %s）"
+                % (cur, s.token_threshold, pct))
+    rows = [
+        ("消息条数", "%d 条" % s.msg_count),
+        ("上下文", _ctx),
+    ]
     if s.ctx_window > 0:
         wpct = "%d%%" % (cur * 100 // s.ctx_window)
-        out.append("  窗口 %d tokens(已用 %s)· 越界判据 %s(仅失败时用作粗算兜底)"
-                   % (s.ctx_window, wpct, s.ctx_overflow_gate))
-    out.append("  图片可见性: 合法改写 %d 次 · 意外改写 %d 次(累计约 %d token 从打折变全价)"
-               % (s.img_prune_events, s.img_obs_unexpected, s.img_obs_tokens))
-    out.append("  活图: %d 张在上下文(回收发生时屏幕必打 ♻,没打过 ♻ 就没回收过)" % s.img_ref_count)
+        rows.append(("窗口", "%d tokens（已用 %s） · 越界基准 %d"
+                           % (s.ctx_window, wpct, s.ctx_overflow_gate)))
     if s.last_prompt_tokens > 0:
-        out.append("  上次请求: 命中缓存 %d / %d tokens · 图片计费 %d tokens"
-                   % (s.last_cached_tokens, s.last_prompt_tokens, s.last_image_tokens))
+        rows.append(("上次请求", "缓存 %d/%d tokens · 图片计费 %d tokens"
+                              % (s.last_cached_tokens, s.last_prompt_tokens,
+                                 s.last_image_tokens)))
     else:
-        out.append("  上次请求: 本次会话还没有拿到带 usage 的请求(所以上面是粗算)· 图片计费 %d tokens"
-                   % s.last_image_tokens)
-    out.append("  单价自标定: %d 条样本(model=%s，AUTOCAL=%d)"
-               % (s.calib_count, s.model if s.model else "?", s.autocal))
-    # ── 技能:让"装了白装"可见 ────────────────────────────────────────────
-    # 为什么要有这一段:装了 20 个技能、哪几个从没被读过,以前完全无从得知。
-    # 没有观测就无法判断"这个方案有没有用",也无法决定该删谁(业界建议"两周没用就停用")。
+        rows.append(("上次请求", "尚无 usage · 图片计费 %d tokens" % s.last_image_tokens))
+    rows.append(("活图", "%d 张在上下文" % s.img_ref_count))
+    rows.append(("图片观测", "合法改写 %d · 意外改写 %d · 约 %d tokens"
+                          % (s.img_prune_events, s.img_obs_unexpected, s.img_obs_tokens)))
+    rows.append(("自标定", "%d 条样本（model=%s · AUTOCAL=%d）"
+                        % (s.calib_count, s.model if s.model else "?", s.autocal)))
+    out = _render.info_panel("上下文与用量", rows).rstrip("\n").split("\n")
     try:
         from wchat_py import skill as _sk
         _rep = _sk.injection_report()
@@ -1040,34 +1045,31 @@ def usage_lines(s):
         if _rep.get("installed_total", _rep["total"]) > 0:
             _sc = _rep.get("installed_scopes") or _rep.get("scopes") or {}
             _inst = _rep.get("installed_total", _rep["total"])
-            _head = "技能: 装了 %d 个(项目 %d / 全局 %d) · 清单占 %d/%d tokens" % (
-                _inst, _sc.get("project", 0), _sc.get("global", 0),
-                _rep["used"], _rep["budget"])
-            if _rep["degraded"] or _rep["dropped"]:
-                _head += " · ⚠ 降级 %d / 省略 %d" % (len(_rep["degraded"]), len(_rep["dropped"]))
-            if _rep.get("limit_omitted"):
-                _head += " · ⚠ 超上限未列入 %d" % len(_rep["limit_omitted"])
-            out.append(_head)
+            _srows = [
+                ("技能", "装了 %d 个（项目 %d / 全局 %d） · 清单 %d/%d tokens"
+                        % (_inst, _sc.get("project", 0), _sc.get("global", 0),
+                           _rep["used"], _rep["budget"])),
+            ]
             _gcnt, _pcnt = _sk.read_counts_scoped()
             _names = sorted(set(_gcnt) | set(_pcnt))
-            _read_n = len(_names)
-            _read_desc = ("(%s)" % ", ".join(_names[:6])) if _names else ""
-            out.append("  本机读过: %d 个%s · 全局 %d / 本项目 %d"
-                       % (_read_n, _read_desc, sum(_gcnt.values()), sum(_pcnt.values())))
+            _read_desc = ("（%s）" % ", ".join(_names[:6])) if _names else ""
+            _srows.append(("本机读过", "%d 个%s · 全局 %d / 本项目 %d"
+                                  % (len(_names), _read_desc,
+                                     sum(_gcnt.values()), sum(_pcnt.values()))))
             if not _meta["trusted"]:
                 _since = _meta.get("since") or 0
-                out.append(
-                    "  ⚠ 使用统计自 %s 起才有记录,历史使用无从回溯"
-                    " —— 所以「从没读过」暂不用于降级(按最近修改排序)"
-                    % (time.strftime("%Y-%m-%d", time.localtime(_since))
-                       if _since > 0 else "本次启动"))
+                _srows.append(("注意", "使用统计自 %s 起才有记录，历史使用无法回溯（暂按最近修改排序）"
+                                       % (time.strftime("%Y-%m-%d", time.localtime(_since))
+                                          if _since > 0 else "本次启动")))
             if _rep["degraded"]:
-                out.append("  被降级(只给名字): %s" % ", ".join(_rep["degraded"]))
+                _srows.append(("降级", "仅名字：%s" % ", ".join(_rep["degraded"])))
             if _rep["dropped"]:
-                out.append("  被省略(完全没列出): %s" % ", ".join(_rep["dropped"]))
+                _srows.append(("省略", ", ".join(_rep["dropped"])))
             if _rep.get("limit_omitted"):
-                out.append("  未列入(超过 SKILL_MAX_INJECT=%d): %s"
-                           % (_rep.get("max_inject", 0), ", ".join(_rep["limit_omitted"])))
+                _srows.append(("未列入", "超过 SKILL_MAX_INJECT=%d：%s"
+                                       % (_rep.get("max_inject", 0),
+                                          ", ".join(_rep["limit_omitted"]))))
+            out += _render.info_panel("技能", _srows).rstrip("\n").split("\n")
     except Exception:
         pass
     return out

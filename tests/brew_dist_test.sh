@@ -97,7 +97,7 @@ ck "首次运行生成 ~/.ct/mcporter.json" "$([ -f "$_MF" ] && echo y)" y
 ck "清单权限 600" "$("$PY" -c 'import os,sys;print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$_MF" 2>/dev/null)" 600
 out=$(HOME="$BASE/home" CT_HOME="$BASE/home/.ct" WCHAT_NO_BOOTSTRAP=1 PYTHONPATH="$USERSITE" \
       "$PFX/bin/wchat" mcp 2>&1 </dev/null)
-ck "清单里默认只有 chrome" "$(grep -c '状态: 有,1 个 server: chrome' <<<"$out")" 1
+ck "清单里默认只有 chrome" "$(grep -c '1 个 server · chrome' <<<"$out")" 1
 out=$(cd / && HOME="$BASE/home" CT_HOME="$BASE/home/.ct" WCHAT_NO_BOOTSTRAP=1 \
       PYTHONPATH="$USERSITE" "$PFX/bin/wchat" -h 2>&1 </dev/null)
 ck "脱离源码树(cwd=/)也能跑" "$(grep -c '使用方法' <<<"$out")" 1

@@ -408,16 +408,15 @@ def cmd_skills(argv):
                          "  remove <名字>:移出技能(进 .trash/,不删除);--project 删项目技能\n")
         return 0
     from wchat_py import skill as _sk
+    from wchat_py import render as _render
     sections = [("项目", _sk.project_skills_dir()), ("全局", skills_dest())]
     rows_any = False
     for label, d in sections:
         rows = skills_status(d)
         if not rows:
             continue
-        if not rows_any:
-            sys.stdout.write("技能(项目优先于同名全局):\n")
-            rows_any = True
-        sys.stdout.write("%s技能(%s):\n" % (label, d))
+        rows_any = True
+        _rows = []
         for name, src, dirty in rows:
             tag = "包里带的" if src == "packaged" else "自己写的"
             _mp = os.path.join(d, name, ".source.json")
@@ -426,21 +425,23 @@ def cmd_skills(argv):
                     with open(_mp, encoding="utf-8") as _mf:
                         _m = json.load(_mf)
                     if isinstance(_m, dict) and _m:
-                        tag = "装的(第三方)"
+                        tag = "装的（第三方）"
                     else:
-                        tag = "来源记账损坏(无法确认,按手写保护)"
+                        tag = "来源记账损坏（按手写保护）"
                 except (OSError, ValueError):
-                    tag = "来源记账损坏(无法确认,按手写保护)"
+                    tag = "来源记账损坏（按手写保护）"
             if dirty:
-                tag += ",已本地修改"
-            sys.stdout.write("  %-28s %s\n" % (name, tag))
+                tag += " · 已本地修改"
+            _rows.append((name, tag))
+        sys.stdout.write(_render.info_panel("%s技能 · %s" % (label, d), _rows))
     if not rows_any:
-        sys.stdout.write("技能目录里还没有技能(全局: %s;项目: %s)。\n"
-                         % (skills_dest(), _sk.project_skills_dir()))
-        sys.stdout.write("跑 `wchat skills --seed` 可把随包的 %d 个技能补进全局。\n"
-                         % len(_existing_skills(skills_src())))
-        sys.stdout.write("或 `wchat skills add <owner/repo>` 装一个第三方的；"
-                         "项目专属加 `--project`。\n")
+        _rows = [
+            ("全局", skills_dest()),
+            ("项目", _sk.project_skills_dir()),
+            ("提示", "跑 `wchat skills --seed` 可把随包的 %d 个技能补进全局；"
+                     "`wchat skills add <owner/repo>` 装第三方" % len(_existing_skills(skills_src()))),
+        ]
+        sys.stdout.write(_render.info_panel("技能目录还是空的", _rows))
         return 0
     return 0
 
@@ -461,31 +462,35 @@ def cmd_mcp(argv):
     sub = argv[0] if argv else "status"
     if sub in ("-h", "--help", "help"):
         return _help()
+    from wchat_py import render as _render
     dest = mcp_dest()
-    sys.stdout.write("清单路径: %s\n" % dest)
     if not os.path.isfile(dest):
-        # 正常不该走到这里(启动时会补),但手工删掉后要说清楚怎么回来。
-        # 也不能无条件说"下次启动会自动补":随包模板缺失(装包不完整)时**永远补不出来**,
-        # 那句承诺会把用户指向"再启一次"这种无效动作,而真因在安装包。
         if os.path.isfile(mcp_template()):
-            sys.stdout.write("状态: 不存在(下次启动 wchat 会自动补一份;模板: %s)\n"
-                             % mcp_template())
+            _rows = [
+                ("清单", dest),
+                ("状态", "不存在（下次启动 wchat 会自动补一份）"),
+                ("模板", mcp_template()),
+            ]
         else:
-            sys.stdout.write("状态: 不存在,而且**随包模板也缺失**(%s)\n" % mcp_template())
-            sys.stdout.write("  → 这是安装包不完整:清单无法自动生成,MCP 会一直不可用。\n"
-                             "  → 修复:重装本包(brew reinstall wchat / 重新 dpkg -i);"
-                             "装完再跑一次 wchat mcp 确认。\n")
+            _rows = [
+                ("清单", dest),
+                ("状态", "不存在 · 随包模板也缺失（安装包不完整）"),
+                ("修复", "reinstall 本包（brew reinstall wchat / 重新 dpkg -i）后再运行 wchat mcp"),
+            ]
+        sys.stdout.write(_render.info_panel("MCP 配置", _rows))
         return 0
+    _rows = [("清单", dest)]
     mk = _read_marker("mcp")
     if mk.get("why"):
-        sys.stdout.write("来源: %s\n" % mk["why"])
+        _rows.append(("来源", mk["why"]))
     try:
         with open(dest, encoding="utf-8", errors="replace") as f:
             d = json.load(f)
     except (OSError, ValueError) as e:
-        sys.stdout.write("状态: 读不了(%s)\n" % e)
+        _rows.append(("状态", "读不了（%s）" % e))
+        sys.stdout.write(_render.info_panel("MCP 配置", _rows))
         return 1
     servers = list((d.get("mcpServers") or {}).keys())
-    sys.stdout.write("状态: 有,%d 个 server: %s\n"
-                     % (len(servers), ", ".join(servers) or "(空)"))
+    _rows.append(("状态", "%d 个 server · %s" % (len(servers), ", ".join(servers) or "（空）")))
+    sys.stdout.write(_render.info_panel("MCP 配置", _rows))
     return 0

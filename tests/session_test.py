@@ -47,7 +47,7 @@ ck("autocal", s.autocal == 0)
 lines = usage_lines(s)
 joined = "\n".join(lines)
 ck("usage 反映真实 pct", "已用 2%" in joined, joined)          # 1234*100/50000 = 2
-ck("usage 有窗口行", "窗口 64000 tokens" in joined)
+ck("usage 有窗口行", "窗口" in joined and "64000 tokens" in joined and "已用 2%" in joined)
 ck("usage model=stub-pro", "model=stub-pro" in joined)
 
 # 缺字段容错（空 env → 默认）
@@ -81,7 +81,8 @@ try:
     ck("refresh_usage 活图数 = 真实部件数(=3,不是按 ref 去重的 2)",
        s3.img_ref_count == 3, str(s3.img_ref_count))
     # 消息里 3 个部件 → usage 的"活图"行应显示 3
-    ck("usage 活图行反映真实张数(3)", "活图: 3 张在上下文" in "\n".join(usage_lines(s3)))
+    ck("usage 活图行反映真实张数(3)", "3 张在上下文" in "\n".join(usage_lines(s3))
+       and "活图" in "\n".join(usage_lines(s3)))
     _ist.reset_image_refs()
     # 没有 USAGE_SEEN 时不动 token(避免把陈旧/粗算当真)
     _os.environ["WCHAT_LAST_USAGE_SEEN"] = "0"
@@ -256,18 +257,18 @@ ma = Session.from_env({"WCHAT_MODEL": "stub-pro", "WCHAT_THINKING": "enabled",
                        "WCHAT_AUDIT_LOG": "/a.log", "WCHAT_RO_COUNT": "2", "WCHAT_RW_COUNT": "1"})
 os.environ["WCHAT_TF"] = "1"      # 固定档位,不随宿主环境漂(off=两行+折叠)
 j = "\n".join(model_status_lines(ma))
-ck("md 模型/思考", "模型: stub-pro" in j and "思考: enabled" in j, j)
-ck("md 展示档位(tf=1 两行+折叠)", "展示档位:" in j and "两行+折叠" in j, j)
+ck("md 模型/思考", "stub-pro" in j and "enabled" in j and "模型" in j and "思考" in j, j)
+ck("md 展示档位(tf=1 两行+折叠)", "展示档位" in j and "两行+折叠" in j, j)
 ck("md 不再单列 shell 档位(跟 -tf 走,不做第二个开关)", "shell输出" not in j, j)
 os.environ.pop("WCHAT_TF", None)
-ck("md 联网/阈值", "联网搜索: openai(超时 9s)" in j and "压缩阈值: 50000 tokens" in j)
-ck("md auto 开", "auto: full 档 · 已自动放行 3/50 次 · 本轮工具 2/25 轮" in j, j)
-ck("md 回滚点/备份/审计", "回滚点: ck-1 · 备份 4 份 · 审计 /a.log" in j)
-ck("md 越界名单", "越界名单: 只读 2 项 / 可写 1 项" in j)
+ck("md 联网/阈值", "openai" in j and "超时 9s" in j and "压缩阈值" in j and "50000 tokens" in j)
+ck("md auto 开", "full 档 · 已自动放行 3/50 次 · 本轮工具 2/25 轮" in j, j)
+ck("md 回滚点/备份/审计", "回滚点" in j and "ck-1 · 备份 4 份 · 审计 /a.log" in j)
+ck("md 越界名单", "越界名单" in j and "只读 2 项 / 可写 1 项" in j)
 mc = Session.from_env({})
 jk = "\n".join(model_status_lines(mc))
-ck("md 标题空 => （空）", "标题: （空）" in jk, jk)
-ck("md auto 关", "auto: 关闭(权限逐次人工确认)" in jk)
+ck("md 标题空 => （空）", "标题" in jk and "（空）" in jk, jk)
+ck("md auto 关", "auto" in jk and "关闭（权限逐次人工确认）" in jk)
 
 # 切换函数
 sw = Session.from_env({"PRO_MODEL": "pro-x", "FLASH_MODEL": "flash-y", "AUTO_TIERS": "sandbox full"})
