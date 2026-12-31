@@ -90,13 +90,14 @@ def link_escapes_root(np, home, work_root):
     i = 0
     while os.path.islink(tgt) and i < 8:
         try:
-            tgt = os.readlink(tgt)
+            link = os.readlink(tgt)
         except OSError:
             return True
-        if not tgt:
+        if not link:
             return True
-        if not tgt.startswith("/"):
-            tgt = (posixpath.dirname(tgt) or ".") + "/" + tgt
+        if not link.startswith("/"):
+            link = (posixpath.dirname(tgt) or ".") + "/" + link
+        tgt = link
         i += 1
     npn = pathutil.norm_path(tgt, home, work_root)
     if not npn:

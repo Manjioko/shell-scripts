@@ -153,6 +153,9 @@ _ARCHIVE_EXT = (".zip", ".tar.gz", ".tgz", ".tar")
 # 压缩包直链的下载上限:技能是文本+少量脚本,50MB 已远超合理范围。
 # 不设上限 = 一条命令就能把本机磁盘写满,而且没人在预览前看过里面是什么。
 _ARCHIVE_MAX_BYTES = 50 * 1024 * 1024
+# 解压前的展开上限:压缩炸弹(小压缩包展开成几十 GB)必须在 extractall 之前拦住。
+_ARCHIVE_MAX_UNPACKED = 200 * 1024 * 1024
+_ARCHIVE_MAX_ENTRIES = 5000
 
 
 def _looks_like_archive(s):
@@ -312,22 +315,41 @@ def _safe_extract_zip(z, dest):
      `import tarfile` 的坑被掩盖成 UnboundLocalError,看不到真实原因。)
     """
     dest = os.path.realpath(dest)
-    for n in z.namelist():
+    infos = z.infolist()
+    if len(infos) > _ARCHIVE_MAX_ENTRIES:
+        raise SkillError("压缩包条目数 %d 超过上限 %d,已拒" % (len(infos), _ARCHIVE_MAX_ENTRIES))
+    total = 0
+    for info in infos:
+        n = info.filename
         tgt = os.path.realpath(os.path.join(dest, n))
         if not (tgt == dest or tgt.startswith(dest + os.sep)):
             raise SkillError("压缩包里有越界条目(%s),已拒" % n)
+        total += max(0, int(getattr(info, "file_size", 0) or 0))
+        if total > _ARCHIVE_MAX_UNPACKED:
+            raise SkillError("压缩包展开后超过 %d MB 上限(疑似压缩炸弹),已拒"
+                             % (_ARCHIVE_MAX_UNPACKED // 1048576))
     z.extractall(dest)
 
 
 def _safe_extract_tar(t, dest):
     """同 zip:先 realpath 再比前缀,否则 macOS 上恒判越界。"""
     dest = os.path.realpath(dest)
-    for m in t.getmembers():
+    members = t.getmembers()
+    if len(members) > _ARCHIVE_MAX_ENTRIES:
+        raise SkillError("压缩包条目数 %d 超过上限 %d,已拒" % (len(members), _ARCHIVE_MAX_ENTRIES))
+    total = 0
+    for m in members:
         tgt = os.path.realpath(os.path.join(dest, m.name))
         if not (tgt == dest or tgt.startswith(dest + os.sep)):
             raise SkillError("压缩包里有越界条目(%s),已拒" % m.name)
         if m.issym() or m.islnk():
             raise SkillError("压缩包里有符号链接/硬链接(%s),已拒(无法判断真实落点)" % m.name)
+        if not (m.isreg() or m.isdir()):
+            raise SkillError("压缩包里有非常规文件(FIFO/设备等:%s),已拒" % m.name)
+        total += max(0, int(getattr(m, "size", 0) or 0))
+        if total > _ARCHIVE_MAX_UNPACKED:
+            raise SkillError("压缩包展开后超过 %d MB 上限(疑似压缩炸弹),已拒"
+                             % (_ARCHIVE_MAX_UNPACKED // 1048576))
     t.extractall(dest)
 
 
@@ -1054,6 +1076,17 @@ def _format_installed(ok, bad):
     return "\n".join(out) + "\n"
 
 
+def _safe_subdir(root, subdir):
+    """子目录只能落在本次抓取下来的来源树内(防 #ref:/tmp 或 ../../.. 逃离)。"""
+    base = os.path.realpath(root)
+    real = os.path.realpath(os.path.join(base, str(subdir or "")))
+    if not (real == base or real.startswith(base + os.sep)):
+        raise SkillError("子目录越界(不在来源目录内): %r" % subdir)
+    if not os.path.isdir(real):
+        raise SkillError("仓库里没有子目录 %r" % subdir)
+    return real
+
+
 def preview_and_install(source, skills=None, name_override="", dry_run=True,
                         force=False, excludes=(), confirm=None, only_names=None,
                         scope="global", project_root=None):
@@ -1088,15 +1121,32 @@ def preview_and_install(source, skills=None, name_override="", dry_run=True,
             root, meta = fetch_source(spec, tmpdir)
             commit = meta.get("commit", "")
             if spec.get("subdir"):
-                root = os.path.realpath(os.path.join(root, spec["subdir"]))
-                if not os.path.isdir(root):
-                    raise SkillError("仓库里没有子目录 %r" % spec["subdir"])
+                root = _safe_subdir(root, spec["subdir"])
             cands = discover(root)
             if not cands:
                 raise SkillError(
                     "在这个来源里没找到技能。找过这些位置:"
                     ".claude-plugin/marketplace.json 指向的目录、skills/*/SKILL.md、"
                     ".claude/skills/*/SKILL.md、根 SKILL.md。")
+            if only_names and len(cands) > 1 and not skills:
+                _want = {str(x).strip().lower() for x in only_names if str(x).strip()}
+                _kept = []
+                for _c in cands:
+                    _bn = os.path.basename(os.path.normpath(_c[0]))
+                    _nm = ""
+                    try:
+                        _nm, _d = _frontmatter(os.path.join(_c[0], "SKILL.md"))
+                    except Exception:
+                        pass
+                    try:
+                        _rn = resolve_name(_nm or _bn)[0]
+                    except Exception:
+                        _rn = ""
+                    if (_bn.lower() in _want or (_nm or "").strip().lower() in _want
+                            or _rn in _want):
+                        _kept.append(_c)
+                if _kept:
+                    cands = _kept
             if skills:
                 chosen = _match_skills(list(skills), cands, root)
             elif len(cands) == 1:
@@ -1271,9 +1321,7 @@ def cmd_add(argv):
             root, meta = fetch_source(spec, tmpdir)
             commit = meta.get("commit", "")
             if spec.get("subdir"):
-                root = os.path.realpath(os.path.join(root, spec["subdir"]))
-                if not os.path.isdir(root):
-                    raise SkillError("仓库里没有子目录 %r" % spec["subdir"])
+                root = _safe_subdir(root, spec["subdir"])
             cands = discover(root)
             if not cands:
                 raise SkillError(

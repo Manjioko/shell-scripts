@@ -75,7 +75,10 @@ def _load(path):
     if not os.path.isfile(path):
         return {"imports": [], "mcpServers": {}}
     with open(path, encoding="utf-8", errors="replace") as f:
-        return json.load(f)
+        d = json.load(f)
+    if not isinstance(d, dict):
+        raise ValueError("顶层必须是 JSON 对象(收到 %s)" % type(d).__name__)
+    return d
 
 
 def _dump_preserving(path, data, indent_src, trailing_nl=1):

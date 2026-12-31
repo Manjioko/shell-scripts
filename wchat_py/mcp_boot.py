@@ -269,15 +269,16 @@ def _skip_mcp(argv):
     登记工具、打一行"按需模式"横幅、并(探测成功时)写下 `.enabled` 标记 ——
     用户在 `wchat mcp add` 里按 Ctrl+C 取消,居然被记成"这台机器要用 MCP"。
     那是噪音,外加一个不该产生的副作用。
+
+    只有**首个裸参数**是子命令才算子命令:`wchat -st mcp` / `wchat -mcp -st mcp`
+    是"单轮提示词恰好叫 mcp",不能因为词面相同就跳过显式 `-mcp` 初始化。
     """
     rest = list(argv[1:])
     if any(a in _HELP_ARGS for a in rest):
         return True
-    for a in rest:
-        if a.startswith("-"):
-            continue
-        return a in _SUBCMDS
-    return False
+    if not rest:
+        return False
+    return (not rest[0].startswith("-")) and rest[0] in _SUBCMDS
 
 
 # ------------------------------------------------------------------ 探测
@@ -436,13 +437,23 @@ def _mark_ready():
 
 
 def _adopt_daemon_after_probe(before_state):
-    """探测前 socket 不存在/异常、探测后 socket 可连 → 认定 daemon 是我们拉起的。"""
+    """探测前 socket 不存在/异常、探测后 socket 可连 → 认定 daemon 是我们拉起的。
+
+    若本会话**已经**拥有 daemon(之前的探测拉起过),重探/status probe=true 时
+    before_state 本来就是 0;不能因此把 _OWN 清成 False —— 那会让退出时忘记停掉
+    自己拉起的 daemon,留下孤儿。
+    """
     from wchat_py import mcp_bridge as mb
+    was_own = bool(_OWN[0])
     try:
-        _OWN[0] = (before_state != 0 and mb.sock_state() == 0)
+        if before_state != 0 and mb.sock_state() == 0:
+            _OWN[0] = True
+        elif not was_own:
+            _OWN[0] = False
     except Exception:
-        _OWN[0] = False
-    if _OWN[0]:
+        if not was_own:
+            _OWN[0] = False
+    if _OWN[0] and not was_own:
         try:
             _remember_daemon_owner(daemon_pid())
         except Exception:
@@ -455,6 +466,9 @@ def ensure_ready():
 
     返回 (ok, 给模型的错误文本)。
     """
+    if os.environ.get("MCP_DISABLE") == "1":
+        _ST[0] = "denied"
+        return False, DENIED_TEXT
     st = _ST[0]
     if st == "ready":
         return True, ""
@@ -512,6 +526,17 @@ def ensure_ready():
     if _recoverable(_ERR_RAW[0]) and _PROBES[0] < cap:
         try:
             ok2, err2 = _probe(explicit=False)
+        except KeyboardInterrupt:
+            _ERR[0] = "探测被用户中断(Ctrl+C)"
+            _ERR_RAW[0] = ""
+            _ST[0] = "failed"
+            _BOOT_SRV[0] = None
+            os.environ["MCP_STATE"] = "off"
+            os.environ["MCP_ENABLE"] = "0"
+            _release_daemon()
+            _OWN[0] = False
+            _unregister_mcp_known()
+            return False, FAILED_TEXT % (_ERR[0], _recover_cmd())
         except Exception as e:
             ok2, err2 = False, "探测异常(%s): %s" % (type(e).__name__, e)
         if ok2:

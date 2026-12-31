@@ -211,6 +211,9 @@ def compact(sess, auto=False):
               "这种有损合并每 %d 次压缩才发生一次" % (pin, pinmax, pinmax), flush=True)
         merge_pin = True
         start = 1
+        # 合并旧摘要时 cut 必须越过全部旧摘要;否则它们会留在 tail 里,
+        # 新摘要之外又保留 2..N 条旧摘要(实测 KEEP_MSGS 较大时发生)。
+        cut = max(cut, 1 + pin)
     else:
         start = 1 + pin
     if cut <= start:
@@ -250,6 +253,10 @@ def compact(sess, auto=False):
         apply_pin = old_pin
     new_json = compaction.apply(json.dumps(msgs, ensure_ascii=False), apply_pin, summary,
                                 cut, SUMMARY_PREFIX)
+    if new_json == (sess.messages_json or ""):
+        if not auto:
+            print("压缩失败且没有可截断的内容(历史未改变)", flush=True)
+        return False, total, apply_pin, keep
     sess.messages_json = new_json
     # 压缩会把带图消息换成摘要:账本必须同步对账,否则会对模型说
     # "见引用号 X 所在的那条消息"——而那条消息已经不存在了。

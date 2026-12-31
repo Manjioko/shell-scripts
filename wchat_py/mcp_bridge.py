@@ -111,7 +111,8 @@ def daemon_stop(timeout=20):
     # (socket 还在、连接半开),而它自身很快(十几秒内必回)。
     out, err = _run([LAUNCHER, "-y", PKG, "daemon", "stop"], timeout=timeout,
                     cancelable=False)
-    return out is not None
+    # 非零退出时 _run 返回 (stdout, err):只有 rc=0 才算停成功。
+    return out is not None and err is None
 
 ROUTE_HINT = (
     "本会话 MCP 外部能力**随时可用**。判断任务依赖某个外部程序自己的运行态(它界面渲染的结果、"
@@ -390,6 +391,7 @@ def _run(argv, timeout=60, cancelable=True):
         except Exception:
             return "", ""
 
+    out, errout = "", ""
     deadline = time.monotonic() + timeout
     while True:
         remain = deadline - time.monotonic()

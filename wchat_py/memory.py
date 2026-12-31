@@ -76,15 +76,34 @@ _LINE_RE = re.compile(r"^-\s*\[(?P<kind>[a-z]+)\]\s*(?P<title>[^(（]+?)\s*(?:[(
 _LINE_RE_LOOSE = re.compile(r"^-\s*\[(?P<kind>[a-z]+)\]\s*(?P<rest>.+?)\s*$")
 
 
+def _topic_ok(raw):
+    """行尾括号里的文本像不像 `_norm_topic` 产出的合法 topic 名。"""
+    t = str(raw or "").strip()
+    if not t:
+        return False
+    stem = t[:-3] if t.endswith(".md") else t
+    if not stem or len(stem) > 60:
+        return False
+    try:
+        nm = _norm_topic(stem)
+    except MemoryError_:
+        return False
+    return nm == stem + ".md"
+
+
 def _parse_one_line(s: str):
     """解析一行索引。返回 (kind, title, topic);解析不了返回 None。
 
-    顺序:严格版 → 宽松版。宽松版里 `(xxx)` 只有当它出现在**行尾**时才当 topic,
-    其余情况整段留在 title 里 —— 宁可少认出一个 topic,也不要把标题截断。
+    顺序:严格版 → 宽松版。宽松版里 `(xxx)` 只有当它出现在**行尾**且像合法 topic
+    名时才当 topic,其余情况整段留在 title 里 —— 宁可少认出一个 topic,
+    也不要把标题截断(如标题 `TUI bug (Ctrl+C)` 不能变成 title=TUI bug,
+    topic=Ctrl+C;`+` 不在 topic 合法字符集里,一看就不是 topic)。
     """
     m = _LINE_RE.match(s)
     if m:
-        return m.group("kind"), m.group("title").strip(), (m.group("more") or "").strip()
+        more = (m.group("more") or "").strip()
+        if not more or _topic_ok(more):
+            return m.group("kind"), m.group("title").strip(), more
     m = _LINE_RE_LOOSE.match(s)
     if not m:
         return None
@@ -92,7 +111,7 @@ def _parse_one_line(s: str):
     rest = m.group("rest").strip()
     # 行尾的 `(topic)` 才算 topic(与 render_line 的产出形状一致)
     mm = re.search(r"[(（]([^()（）]*)[)）]\s*$", rest)
-    if mm:
+    if mm and _topic_ok(mm.group(1)):
         return kind, rest[:mm.start()].strip(), mm.group(1).strip()
     return kind, rest, ""
 
@@ -1394,11 +1413,9 @@ def _tool_run(args):
         target = str(args.get("topic") or "").strip()
         if not target:
             return _fmt_list(root)
-        _entry = None
-        for _e in entries(root):
-            if _e.get("topic") == target or _e.get("title") == target:
-                _entry = _e
-                break
+        _ents = entries(root)
+        _hits = _locate_entries(_ents, target)
+        _entry = _ents[_hits[0]] if _hits else None
         try:
             p = _safe_join(topics_dir(root), _norm_topic(target))
         except MemoryError_:
@@ -1411,7 +1428,8 @@ def _tool_run(args):
                     target, ", ".join(topics_list(root)) or "(空)")
             p = hit
         # 记一次"被读过" —— P2 的淘汰建议靠它区分"常用"与"从没人看"。
-        # 没有统计时建议里不会出现 "never read" 这个理由(不假装知道)。
+        # 用规范化定位到的条目(而不是原始入参)记 key,否则 read 用 `.md`/标题别名时
+        # 记到另一个 key 上,淘汰建议会一直显示 never read。
         _record_read(_entry or {"title": target, "topic": target}, root)
         return "📖 %s\n\n%s" % (p, _read(p).strip())
     if action == "rewrite":

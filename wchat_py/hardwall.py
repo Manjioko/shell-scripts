@@ -365,7 +365,7 @@ def _mask_quoted(c):
             i += 2                      # 转义对:里面的引号不结束本段
             continue
         if ch == q:
-            if not re.search(r"(?:^|\s)(?:-c|--command)\s*$", c[:start]):
+            if not re.search(r"(?:^|\s)(?:-[A-Za-z]*c[A-Za-z]*|--command)\s*$", c[:start]):
                 for k in range(start + 1, i):
                     out[k] = " "
             q = ""
@@ -460,7 +460,7 @@ def _install_hit(c):
 # "shell 真正会执行"的词(去掉引号/转义、拆出操作符),只做**额外命中**,
 # 不替代原有正则与 hd_recheck 的既有口径(避免改动既有向量)。
 _WRAPPER_WORDS = frozenset(("env", "command", "exec", "nohup", "time", "nice",
-                            "ionice", "stdbuf", "setsid"))
+                            "ionice", "stdbuf", "setsid", "timeout"))
 _WRAPPER_OPTS_WITH_VAL = frozenset((
     "-u", "-C", "-S", "-n", "-c", "-p", "-g", "-h", "-r", "-t", "-T", "-k", "-s",
     "--user", "--unset", "--chdir", "--adjustment", "--signal", "--kill-after",
@@ -508,11 +508,19 @@ def _shell_commands_from(toks):
             flush()
             i += 1
             continue
+        if (not words) and t.isdigit() and i + 1 < n and (
+                toks[i + 1] in _REDIR_OPS
+                or re.match(r"^[0-9]*[<>]+$", toks[i + 1])):
+            i += 1                      # `2>/dev/null brew…` 的 fd 数字被 shlex 拆成独立 token
+            continue
         if t in _REDIR_OPS or re.match(r"^[0-9]*[<>]+$", t):
             op = re.sub(r"^[0-9]+", "", t)
             i += 1
             if op in (">&", "<&"):
                 if i < n:
+                    nxt = toks[i]
+                    if op == ">&" and not re.fullmatch(r"[0-9-]+", nxt):
+                        redirs.append(("&>", nxt))
                     i += 1
             else:
                 tgt = toks[i] if i < n else ""
@@ -771,6 +779,10 @@ def _token_rules(c, cmds=None, work_root=None, home=None):
             if op in _WRITE_REDIR_OPS and tgt and _is_dotfile_token(tgt):
                 hits.add("H5")
         if prog:
+            if prog == "dd":
+                for _a in words[idx + 1:]:
+                    if _a.startswith("of=") and _is_dotfile_token(_a[3:]):
+                        hits.add("H5")
             seg = " ".join([prog] + words[idx + 1:])
             try:
                 wt = hd.write_targets(seg, R.hd_re_write_verb)
@@ -779,24 +791,36 @@ def _token_rules(c, cmds=None, work_root=None, home=None):
             for t in (wt or "").splitlines():
                 if t and _is_dotfile_token(t):
                     hits.add("H5")
-    # H2 管道喂解释器(支持 /bin/bash、env bash、引号拆分)
-    chunks = [[]]
+    # H2 管道喂解释器(支持 /bin/bash、env bash、引号拆分、中间过滤/|&/多级管道)
+    groups, pipeline = [], [[]]
     for tok in toks_all:
-        if tok == "|":
-            chunks.append([])
+        if tok in ("|", "|&"):
+            pipeline.append([])
+        elif (tok in (";", "&&", "||", "&", "(", ")")
+              or (tok and all(ch in ";&|()" for ch in tok))):
+            groups.append(pipeline)
+            pipeline = [[]]
         else:
-            chunks[-1].append(tok)
-    for a, b in zip(chunks, chunks[1:]):
-        ca = _shell_commands_from(a)
-        cb = _shell_commands_from(b)
-        if not ca or not cb:
-            continue
-        la = ca[-1][0]
-        rb = cb[0][0]
-        pa, _ = _eff_prog(la)
-        pb, _ = _eff_prog(rb)
-        if pa in _H2_LEFT and pb in _H2_RIGHT:
-            hits.add("H2")
+            pipeline[-1].append(tok)
+    groups.append(pipeline)
+    for group in groups:
+        _left = False
+        for chunk in group:
+            if not chunk:
+                continue
+            cc = _shell_commands_from(chunk)
+            if not cc:
+                continue
+            progs = []
+            for _w, _r in cc:
+                _p, _ = _eff_prog(_w)
+                if _p:
+                    progs.append(_p)
+            if _left and any(p in _H2_RIGHT for p in progs):
+                hits.add("H2")
+                break
+            if any(p in _H2_LEFT for p in progs):
+                _left = True
     # H6 凭据(支持 ${HOME}/~ 重复斜杠/引号拆分/root 与 .local/share/mcporter)
     extra_cred = re.compile(
         r"(^|/)(?:root|var/root)/\.(?:aws|gnupg|subversion|docker|kube|"
@@ -917,6 +941,18 @@ def _token_install(cmds):
             if h:
                 found = True
                 names.extend(n)
+            continue
+        if prog in ("sh", "bash", "zsh", "dash", "ksh"):
+            _args = words[idx + 1:]
+            for _k, _a in enumerate(_args):
+                if _a == "--command" or re.match(r"^-[A-Za-z]*c[A-Za-z]*$", _a):
+                    if _k + 1 < len(_args):
+                        _inner = " ".join(_args[_k + 1:])
+                        h, n = _token_install(_shell_commands(_inner))
+                        if h:
+                            found = True
+                            names.extend(n)
+                    break
             continue
         if not prog or not _MGR_RE.match(prog):
             continue
@@ -1045,11 +1081,11 @@ def rule(cmd, auto=False, work_root=None, home=None):
             _al = set(x.strip().lower() for x in _allow.split() if x.strip())
             # `*` = 全开(`--allow-install` 不带名单)。bash 侧用独立的 AUTO_INSTALL_ALL
             # 布尔,Python 侧没有那个变量,统一用 `*` 表达 —— 避免同一件事两种表示。
-            if "*" in _al:
-                return "", ""
-            if _pkgs and all(_pk in _al for _pk in _pkgs):
-                return "", ""
-        return "H14", ""
+            _allowed_install = ("*" in _al) or bool(_pkgs and all(_pk in _al for _pk in _pkgs))
+            if not _allowed_install:
+                return "H14", ""
+        else:
+            return "H14", ""
     # H10 外发敏感内容
     if (_m("hd_re_upload", c) and _m("hd_re_upload_arg", c) and _m("hd_re_secret_ref", c)) \
             or "H10" in _th:
@@ -1316,8 +1352,6 @@ def _h12_targets(c, home, work_root):
             return
         if p in ("/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/zero"):
             return
-        if p.startswith("/dev/"):
-            return
         out.append(p)
 
     for words, reds, cwd, cwd_ok in _commands_with_cwd(c, home, work_root):
@@ -1331,7 +1365,12 @@ def _h12_targets(c, home, work_root):
         if cw in ("cd", "pushd", "popd", "builtin"):
             continue
         if words:
-            seg = " ".join(words)
+            _prog_dd, _idx_dd = _eff_prog(words)
+            if _prog_dd == "dd":
+                for _a in words[_idx_dd + 1:]:
+                    if _a.startswith("of="):
+                        _add(_a[3:], cwd, cwd_ok)
+            seg = " ".join(shlex.quote(w) for w in words)
             try:
                 wt = hd.write_targets(seg, R.hd_re_write_verb)
             except Exception:

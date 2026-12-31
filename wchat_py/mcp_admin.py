@@ -38,6 +38,17 @@ def _mb():
     return mb
 
 
+def _active_blocked():
+    """这次“探测/重试/重启”是否被策略挡住(只读 status/doctor 不受影响)。"""
+    from wchat_py import mcp_boot as boot
+    if os.environ.get("MCP_DISABLE") == "1" or boot._ST[0] == "denied":
+        return "MCP 已由用户关闭(-no-mcp / -mcp=off),本会话不探测、不重试、不重启 daemon。"
+    if (os.environ.get("AUTO_MODE") or os.environ.get("WCHAT_AUTO_MODE") or "").strip():
+        if os.environ.get("MCP_ENABLE") != "1":
+            return "auto 模式下不启用 MCP(无人值守),不做探测/重试/重启。"
+    return ""
+
+
 def _status_text(probe=False):
     """当前状态。**默认不探测**（毫秒级返回）；`probe=True` 才去真连一遍（数秒）。
 
@@ -210,6 +221,9 @@ def _retry_text():
     """本会话重新探测一次(成功后恢复 schema / known / 执行层)。"""
     from wchat_py import mcp_boot as boot
 
+    _blk = _active_blocked()
+    if _blk:
+        return "⚠ 不能重试: %s" % _blk
     try:
         boot._ensure_manifest_and_migrate()
     except Exception:
@@ -245,6 +259,11 @@ def _restart_text():
                 "(归属标记 pid=%s)。daemon 全机共享,不能冒险停掉别家的进程。\n"
                 "请先 `mcp_admin action=status probe=true` 或让用户执行 "
                 "`wchat mcp status` 确认现状。" % opid)
+    if not pid:
+        return ("拒绝重启:**拿不到当前 daemon pid**,也无归属标记,无法确认有没有"
+                " daemon 在跑,更不能贸然停掉全机共享的 daemon。\n"
+                "请先 `mcp_admin action=status probe=true` 或让用户执行 "
+                "`wchat mcp status` 确认现状。")
     if not opid and pid:
         return ("拒绝重启:**这个 daemon 没有归属标记**(活着 pid=%s),不是本会话拉起的。\n"
                 "daemon 是全机共享的(socket 只有一个),重启会打断 Claude Desktop 等"
@@ -282,12 +301,19 @@ def run(action="", args=None):
     if a in ("status", "st"):
         # `probe=true` 才真去连一遍拿健康(几秒);默认只读文件,毫秒返回。
         _pr = bool((args or {}).get("probe"))
+        if _pr:
+            _blk = _active_blocked()
+            if _blk:
+                return _status_text(probe=False) + "\n⚠ %s(本次未探测)" % _blk
         return _status_text(probe=_pr)
     if a in ("doctor", "diag", "check"):
         return _doctor_text()
     if a in ("retry", "reconnect", "reload"):
         return _retry_text()
     if a in ("restart_daemon", "restart", "daemon_restart"):
+        _blk = _active_blocked()
+        if _blk:
+            return "⚠ 不能重启 daemon: %s" % _blk
         return _restart_text()
     return ("错误:action 只能是 status / doctor / retry / restart_daemon(收到 %r)。\n"
             "看现状用 status;server 不见了/连不上先跑 doctor;真连不上再 retry。"

@@ -413,6 +413,107 @@ ck("同秒两次 remove 都成功且第二个带序号",
    rc1 == 0 and rc2 == 0 and len(_hits) == 2
    and any(x.endswith("-1") for x in _hits), repr(_hits))
 
+# ─────────────────────────── 8. 第二轮 review: subdir/update多技能/压缩炸弹/memory括号标题 ───────────────────────────
+print("=== 8. 第二轮 review: skill subdir / update 多技能 / 解压上限 / memory 括号标题 ===")
+_src_sub = os.path.join(W, "subsrc")
+os.makedirs(_src_sub, exist_ok=True)
+mk_skill(os.path.join(_src_sub, "skills", "one"), "one", "one desc")
+_res_trav = SI.preview_and_install(_src_sub + "#:/tmp", dry_run=True)
+ck("subdir 指到来源树外(/tmp)被拒",
+   not _res_trav.get("ok") and "越界" in (_res_trav.get("text") or ""),
+   repr(_res_trav.get("text"))[:200])
+_res_trav2 = SI.preview_and_install(_src_sub + "#:../../..", dry_run=True)
+ck("subdir 用 .. 逃出来源树被拒",
+   not _res_trav2.get("ok") and "越界" in (_res_trav2.get("text") or ""),
+   repr(_res_trav2.get("text"))[:200])
+
+# 多技能来源:用 only_names(update 走这条)必须能选中单个技能
+_src_multi = os.path.join(W, "multisrc")
+for _dn, _nm, _desc, _body in (
+        ("m1", "m-one", "multi one", "body one"),
+        ("m2", "m-two", "multi two", "body two")):
+    _dd = os.path.join(_src_multi, "skills", _dn)
+    os.makedirs(_dd, exist_ok=True)
+    with open(os.path.join(_dd, "SKILL.md"), "w", encoding="utf-8") as _fh:
+        _fh.write("---\nname: %s\ndescription: %s\n---\n\n%s\n" % (_nm, _desc, _body))
+_old_sd_ = os.environ.get("SKILLS_DIR_DEFAULT")
+os.environ["SKILLS_DIR_DEFAULT"] = os.path.join(W, "skills_multi")
+try:
+    _ins_m = SI.preview_and_install(_src_multi, skills=["m1"], dry_run=False, scope="global")
+    _upd_m = SI.preview_and_install(_src_multi, dry_run=False, force=True,
+                                    only_names=["m-one"], scope="global")
+    ck("多技能来源安装单个技能成功", _ins_m.get("ok") is True,
+       repr(_ins_m.get("text"))[:200])
+    ck("only_names 能在多技能来源里只更新目标技能(不再报要指定 skills)",
+       _upd_m.get("ok") is True and "没有名为" not in (_upd_m.get("text") or "")
+       and "m-two" not in (_upd_m.get("text") or ""),
+       repr(_upd_m.get("text"))[:220])
+finally:
+    if _old_sd_ is None:
+        os.environ.pop("SKILLS_DIR_DEFAULT", None)
+    else:
+        os.environ["SKILLS_DIR_DEFAULT"] = _old_sd_
+
+# 压缩炸弹:解压前按声明大小/条目数拒掉
+class _ZI(object):
+    def __init__(self, name, size):
+        self.filename = name
+        self.file_size = size
+class _BombZip(object):
+    def __init__(self, infos):
+        self._infos = infos
+    def infolist(self):
+        return self._infos
+    def extractall(self, dest):
+        raise AssertionError("should not extract")
+try:
+    SI._safe_extract_zip(_BombZip([_ZI("ok.txt", 10),
+                                   _ZI("big.bin", SI._ARCHIVE_MAX_UNPACKED + 1)]), W)
+    _bomb_zip = False
+except SI.SkillError as _e:
+    _bomb_zip = "压缩炸弹" in str(_e)
+ck("zip 声明展开大小超上限:解压前拒绝", _bomb_zip)
+_bomb_tar = False
+try:
+    SI._safe_extract_tar(_BombZip([_ZI("a", 1)]), W)
+except Exception:
+    pass
+# tar 用真实小 tar 验证非常规文件拒绝
+import tarfile as _tf
+_tp = os.path.join(W, "fifo.tar")
+with _tf.open(_tp, "w") as _t:
+    _ti = _tf.TarInfo("f")
+    _ti.type = _tf.FIFOTYPE
+    _t.addfile(_ti)
+try:
+    with _tf.open(_tp) as _t:
+        SI._safe_extract_tar(_t, W)
+except SI.SkillError as _e:
+    _bomb_tar = "非常规文件" in str(_e)
+ck("tar 里的 FIFO 非常规文件被拒", _bomb_tar)
+
+# memory 标题以 (Ctrl+C) 结尾时不能被误当 topic
+fresh_mem("paren")
+M.add("fact", "TUI bug (Ctrl+C)", "括号标题正文")
+_pe = M.entries()
+ck("memory 标题尾括号含非法 topic 字符时解析为完整标题(不切 topic)",
+   len(_pe) == 1 and _pe[0]["title"] == "TUI bug (Ctrl+C)" and _pe[0]["topic"] == "",
+   repr(_pe))
+_ru = M.tool_run({"action": "update", "topic": "TUI bug (Ctrl+C)",
+                  "title": "TUI bug 新 (Ctrl+C)"})
+_pe2 = M.entries()
+ck("括号标题条目可被 update/forget 按原标题定位",
+   _ru.startswith("✅") and len(_pe2) == 1
+   and _pe2[0]["title"] == "TUI bug 新 (Ctrl+C)", repr((_ru[:80], _pe2)))
+
+# memory read 用 topic.md 别名时统计仍记到规范 key
+fresh_mem("readalias")
+M.add("fact", "别名条目", "正文", topic="pm")
+M.tool_run({"action": "read", "topic": "pm.md"})
+_rc = M._read_counts()
+ck("memory read 用 .md 别名时统计记到规范 topic key",
+   _rc.get("pm") == 1 and "pm.md" not in _rc, repr(_rc))
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 shutil.rmtree(W, ignore_errors=True)
 sys.exit(0 if F == 0 else 1)

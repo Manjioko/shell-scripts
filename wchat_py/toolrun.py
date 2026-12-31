@@ -612,10 +612,10 @@ def _run_tool(name, args_json):
                 % (_what, _raw, "/".join(_miss), name, _got, _hint))
     if name == "list_dir":
         path = a.get("path") or "."
-        # 授权(resolve_path/path_access)在 bash 侧;Python 版这里只处理工作根内的相对/绝对路径
+        work_root = os.environ.get("WORK_ROOT") or os.getcwd()
         resolved = os.path.expanduser(path)
         if not os.path.isabs(resolved):
-            resolved = os.path.join(os.getcwd(), resolved)
+            resolved = os.path.join(work_root, resolved)
         _deny = _path_guard(resolved, "r")
         if _deny:
             return _deny
@@ -625,13 +625,13 @@ def _run_tool(name, args_json):
         return content
     if name == "read_file":
         path = a.get("path") or ""
+        work_root = os.environ.get("WORK_ROOT") or os.getcwd()
         resolved = os.path.expanduser(path)
         if not os.path.isabs(resolved):
-            resolved = os.path.join(os.getcwd(), resolved)
+            resolved = os.path.join(work_root, resolved)
         _deny = _path_guard(resolved, "r", purpose=a.get("purpose") or "")
         if _deny:
             return _deny
-        work_root = os.environ.get("WORK_ROOT") or os.getcwd()
         content, status = read_file(resolved, path, a.get("offset"), a.get("limit"),
                                     os.environ.get("READ_MAX_CHARS", "30000"), work_root)
         if status:
@@ -641,7 +641,8 @@ def _run_tool(name, args_json):
         work_root = os.environ.get("WORK_ROOT") or os.getcwd()
         _gp = os.path.expanduser(a.get("path") or "")
         if _gp:
-            _deny = _path_guard(_gp, "r")
+            _gp_guard = _gp if os.path.isabs(_gp) else os.path.join(work_root, _gp)
+            _deny = _path_guard(_gp_guard, "r")
             if _deny:
                 return _deny
         try:

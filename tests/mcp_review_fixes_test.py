@@ -420,6 +420,81 @@ for _label, _needle in (
 ):
     ck(_label, _needle in out, out[-1200:])
 
+print("=== 7. 第二轮 review 修复:门控 / daemon 归属 / 配置形状 / skip_mcp ===")
+# 7.1 -no-mcp / -mcp=off / auto 下 mcp_admin 不得重新开启或探测
+try:
+    boot.turn_off()
+    _r_off = ma.run("retry")
+    ck("turn_off 后 mcp_admin.retry 被拒且状态未恢复",
+       "不能重试" in _r_off and os.environ.get("MCP_ENABLE") == "0"
+       and os.environ.get("MCP_DISABLE") == "1", _r_off[:160])
+    _s_off = ma.run("status", {"probe": "true"})
+    ck("turn_off 后 status probe=true 不探测并明说",
+       "本次未探测" in _s_off, _s_off[-200:])
+    os.environ.pop("MCP_DISABLE", None)
+    os.environ["AUTO_MODE"] = "sandbox"
+    os.environ["MCP_ENABLE"] = "0"
+    _r_auto = boot._dispatch("mcp_admin", '{"action":"retry"}')
+    ck("auto 档未启用 MCP 时 mcp_admin.retry 被拒",
+       "不能重试" in _r_auto and os.environ.get("MCP_ENABLE") == "0", _r_auto[:160])
+finally:
+    os.environ.pop("AUTO_MODE", None)
+    os.environ.pop("MCP_DISABLE", None)
+    boot._ST[0] = "idle"
+    boot._OWN[0] = False
+
+# 7.2 已有归属不应被重探清零;pid 与归属都未知时拒绝 restart
+_sock_orig, _pid_orig, _own_orig, _ownr_orig, _stop_orig = (
+    mb.sock_state, boot.daemon_pid, boot._read_daemon_owner, boot._owners_read, mb.daemon_stop)
+try:
+    boot._OWN[0] = True
+    mb.sock_state = lambda: 0
+    boot.daemon_pid = lambda: 12345
+    ck("status probe/retry 重探时不会把已拥有的 daemon 归属清掉",
+       boot._adopt_daemon_after_probe(0) is True and boot._OWN[0] is True)
+    boot._OWN[0] = False
+    boot.daemon_pid = lambda: 0
+    boot._read_daemon_owner = lambda: (0, 0)
+    boot._owners_read = lambda: []
+    _called = []
+    mb.daemon_stop = lambda *a, **k: (_called.append(1) or True)
+    _rr = ma._restart_text()
+    ck("daemon pid 与归属标记都未知时 restart 拒绝(不误杀共享 daemon)",
+       "拒绝重启" in _rr and not _called, _rr[:160])
+finally:
+    mb.sock_state, boot.daemon_pid, boot._read_daemon_owner, boot._owners_read, mb.daemon_stop = (
+        _sock_orig, _pid_orig, _ownr_orig, _own_orig, _stop_orig)
+    boot._OWN[0] = False
+
+# 7.3 daemon stop 非零退出不能算成功
+_ro_orig = mb._run
+try:
+    mb._run = lambda *a, **k: ("", "daemon stop failed")
+    ck("daemon_stop 非零退出返回 False", mb.daemon_stop() is False)
+    mb._run = lambda *a, **k: ("", None)
+    ck("daemon_stop rc=0 返回 True", mb.daemon_stop() is True)
+finally:
+    mb._run = _ro_orig
+
+# 7.4 配置不是 JSON 对象时抛可读 ValueError 而不是 AttributeError
+_badcfg = os.path.join(W, "bad_shape.json")
+with open(_badcfg, "w", encoding="utf-8") as _f:
+    _f.write("[]")
+try:
+    mc._load(_badcfg)
+    _shape_ok = False
+except ValueError as _e:
+    _shape_ok = "JSON 对象" in str(_e)
+except Exception:
+    _shape_ok = False
+ck("MCP 清单顶层不是对象时给 ValueError(不再 AttributeError)", _shape_ok)
+
+# 7.5 -st 内容恰好叫 mcp 不应被当成子命令
+ck("_skip_mcp 不把 -st mcp / -mcp -st mcp 当子命令",
+   boot._skip_mcp(["wchat", "-st", "mcp"]) is False
+   and boot._skip_mcp(["wchat", "-mcp", "-st", "mcp"]) is False
+   and boot._skip_mcp(["wchat", "mcp"]) is True)
+
 print("RESULT total=%d pass=%d fail=%d" % (P + F, P, F))
 shutil.rmtree(W, ignore_errors=True)
 sys.exit(0 if F == 0 else 1)

@@ -389,9 +389,28 @@ def write_targets(cmd: str, write_verb_re: str) -> str:
             continue
         prog = ""
         reds, ops, topts = [], [], []
+        target_dir = False
         i = 0
         while i < n:
             w = words[i]
+            if prog == "dd" and w.startswith("of="):       # dd of=目标(写方向)
+                rhs = w[3:].strip("'\"")
+                if rhs:
+                    out.append(rhs)
+                i += 1
+                continue
+            if w == ">&" and i + 1 < n:                    # >& file 是写文件(>&2 才是 fd 复制)
+                nxt = words[i + 1]
+                if not re.fullmatch(r"[0-9-]+", nxt):
+                    reds.append(nxt)
+                i += 2
+                continue
+            if w.startswith(">&") and len(w) > 2:
+                rhs = w[2:]
+                if not re.fullmatch(r"[0-9-]+", rhs):
+                    reds.append(rhs)
+                i += 1
+                continue
             if ">" in w:                                  # 2a:重定向目标
                 rhs = w.rsplit(">", 1)[1]
                 if rhs == "" and i + 1 < n:
@@ -408,7 +427,16 @@ def write_targets(cmd: str, write_verb_re: str) -> str:
                 i += 1
                 continue
             if w.startswith("-") or "=" in w:             # 2c:选项
-                if w in _WT_OPTS_TAKE_NEXT:
+                if w in ("-t", "--target-directory") and i + 1 < n:
+                    topts.append(words[i + 1])
+                    target_dir = True
+                    i += 1
+                elif w.startswith("--target-directory="):
+                    rhs = w.split("=", 1)[1]
+                    if rhs:
+                        topts.append(rhs)
+                    target_dir = True
+                elif w in _WT_OPTS_TAKE_NEXT:
                     if i + 1 < n:
                         topts.append(words[i + 1])
                         i += 1
@@ -457,7 +485,9 @@ def write_targets(cmd: str, write_verb_re: str) -> str:
             mode = "all"
         out.extend(reds)
         out.extend(topts)
-        if mode == "all":
+        if target_dir:
+            pass                       # cp/mv -t DIR SRC: 只有 DIR 是写目标,SRC 不是
+        elif mode == "all":
             out.extend(ops)
         elif mode == "last":
             if ops:

@@ -101,6 +101,37 @@ try:
        r2[0] is True and len(sum2) == 1 and "NEW-MERGED" in sum2[0]["content"]
        and "OLD1" not in json.dumps(out2, ensure_ascii=False), repr(out2[:5])[:260])
 
+    # 旧摘要条数 > 保留条数时合并旧摘要也必须清掉 tail 里的旧摘要
+    _many_pin = [{"role": "system", "content": "S"}] + [
+        {"role": "user", "content": CR.SUMMARY_PREFIX + "\nOLD%d" % i}
+        for i in range(1, 6)] + [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": "n%d" % i}
+        for i in range(10)]
+    os.environ["KEEP_MSGS"] = "14"
+    os.environ["SUMMARY_PIN_MAX"] = "4"
+    CR.summarize = lambda text: "NEW-MERGE-ALL"
+    _sp = sess_from(_many_pin, token_threshold=100000)
+    with contextlib.redirect_stdout(io.StringIO()):
+        _rp = CR.compact(_sp, auto=True)
+    _op = json.loads(_sp.messages_json)
+    _sums = [m for m in _op if (m.get("content") or "").startswith(CR.SUMMARY_PREFIX)]
+    ck("合并旧摘要且旧摘要数>KEEP_MSGS: 只剩 1 条新摘要、无 OLD 残留",
+       _rp[0] is True and len(_sums) == 1 and "NEW-MERGE-ALL" in _sums[0]["content"]
+       and "OLD" not in json.dumps(_op, ensure_ascii=False), repr(_sums)[:300])
+    CR.summarize = lambda text: ""
+    _sp2 = sess_from(_many_pin, token_threshold=100000)
+    _sp2.last_prompt_tokens = 777
+    with contextlib.redirect_stdout(io.StringIO()):
+        _rp2 = CR.compact(_sp2, auto=True)
+    _op2 = json.loads(_sp2.messages_json)
+    _sums2 = [m for m in _op2 if (m.get("content") or "").startswith(CR.SUMMARY_PREFIX)]
+    ck("合并旧摘要失败且旧摘要数>KEEP_MSGS: 5 条旧摘要全部保留",
+       len(_sums2) == 5 and all(("OLD%d" % i) in json.dumps(_op2, ensure_ascii=False)
+                                for i in range(1, 6)), repr([m["content"][:20] for m in _sums2]))
+    ck("历史未改变时 compact 返回 changed=False 且不清 token 计数",
+       _rp2[0] is False and _sp2.last_prompt_tokens == 777, repr((_rp2, _sp2.last_prompt_tokens)))
+    CR.summarize = lambda text: "SUM"
+
     # ─────────────────────────── 2. KEEP_MSGS 边界 ───────────────────────────
     print("=== 2. KEEP_MSGS 夹紧与边界文案 ===")
     CR.summarize = lambda text: "SUM"
