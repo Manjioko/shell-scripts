@@ -666,9 +666,11 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
         except Exception:
             pass
 
+    _turn_img_base = 0          # 本轮已发布的图片编号基数(主消息 + 各轮 pending 连续递增)
     if session.input_images:
         _imgs_in = list(session.input_images)
         session.input_images = []
+        _turn_img_base = len(_imgs_in)
         if getattr(session, "vision_disabled", False):
             for _p in _imgs_in:
                 _emit_dim("⚠ 当前模型不支持图片输入,已跳过: %s" % _p)
@@ -740,7 +742,7 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
             except Exception:
                 _raw_pend = []
             _pend = []
-            _pend_img_base = 0
+            _pend_img_base = _turn_img_base
             for _x in _raw_pend:
                 if isinstance(_x, dict):
                     _pt = str(_x.get("text") or "")
@@ -769,6 +771,7 @@ def orchestrate(session, content, call_llm, run_tool, max_rounds=None, poll_queu
                     _sx = str(_x).strip()
                     if _sx:
                         _pend.append(_sx)
+            _turn_img_base = _pend_img_base
             if _pend:
                 msgs.append({"role": "user", "content": PENDING_PREFIX + "\n" + "\n".join(_pend)})
                 _persist()

@@ -428,7 +428,7 @@ def _parse_verdict(raw):
             return "N", reason
     # 兜底:首字符 Y/N(与 _auth_think 同口径,兼容 "Y安全" 这类无分隔写法)
     head = lines[0]
-    if head[:1] in ("Y", "y"):
+    if head[:1] in ("Y", "y") and (len(head) == 1 or not head[1].isascii() or not head[1].isalnum()):
         return "Y", head[1:].strip(_VERDICT_SEP)
     if head[:1] in ("N", "n"):
         return "N", head[1:].strip(_VERDICT_SEP)
@@ -741,6 +741,7 @@ def run_turn(content, model="", max_rounds=None):
     from wchat_py.render import StreamBox, render_markdown, render_reason
     msgs = msgmod.append_user(msgmod.init(_system_prompt_text()), content)
     _retry_state = {"done": False}      # 本轮最多自愈(压缩重发)一次
+    _vision_off = False                 # 端点拒绝图片后本轮不再带图
     _compact_n, _compact_cap = 0, _lu.compact_max_per_turn()
     box = StreamBox(int(os.environ.get("STREAM_WIN", "10")))
     last_text = ""
@@ -793,6 +794,15 @@ def run_turn(content, model="", max_rounds=None):
         if text:
             last_text = text
         if err:
+            _nd = 0 if _vision_off else (
+                _lu.drop_images_for_vision() if _lu.vision_unsupported(err) else 0)
+            if _nd:
+                _vision_off = True
+                sys.stdout.write(box.close()); sys.stdout.flush()
+                sys.stdout.write("\n\033[2m⚠ 当前模型不支持图片输入,已移除 %d 张图片并自动重试不带图的请求\033[0m\n" % _nd)
+                sys.stdout.flush()
+                reason.clear(); last_text = ""
+                continue
             # 请求失败自愈(对齐 master retry_after_compact):
             # 若判定是**上下文越界**,先压缩再重发一次。没有这一步的话,越界 =
             # 直接报错,用户手动重发 → 又付一次全量输入,而且拿不到 usage →
@@ -807,12 +817,9 @@ def run_turn(content, model="", max_rounds=None):
                 if _retry_after_compact(_ss, msgs, err):
                     _retry_state["done"] = True
                     msgs = _json.loads(_ss.messages_json)
-                    try:
-                        sys.stdout.write(box.close()); sys.stdout.flush()
-                    except Exception:
-                        pass
-                    reason.clear()
-                    last_text = ""
+                    try: sys.stdout.write(box.close()); sys.stdout.flush()
+                    except Exception: pass
+                    reason.clear(); last_text = ""
                     continue
             sys.stdout.write(box.close()); sys.stdout.flush()
             sys.stderr.write("API 请求失败: %s\n" % err); return 1
@@ -889,18 +896,11 @@ TITLE_TOOL = {"type": "function", "function": {
 
 
 def _gen_title(msgs_json):
-    """根据对话生成短标题(与 master overview 一致:调用 set_title 工具)。
-
-    **失败必须给兜底名**(master: `[[ -z "$title" ]] && title="未命名对话"`)。
-    不给兜底的后果实测过:chat_title 一直是空 → 每轮结束都重新发一次
-    "全量历史 + set_title" 的请求去要标题 → 4 轮对话白烧 4 次全量输入。
-    """
+    """根据对话生成短标题(调用 set_title 工具);**失败必须给兜底名**,否则每轮都会重发。"""
     import json as _json
     try:
-        msgs = _json.loads(msgs_json)
-        msgs = list(msgs) + [{"role": "user", "content":
-                              "根据我们的聊天对话,总结一个恰当的标题。要求:标题简短精炼,"
-                              "不超过 30 字,不含特殊字符与换行;请通过调用 set_title 工具提交标题。"}]
+        from wchat_py import looputil as _lu
+        msgs = _lu.title_messages(_json.loads(msgs_json))
         msg = _nonstream_msg(msgs, os.environ.get("FLASH_MODEL", ""),
                              tools=[TITLE_TOOL], source="title")
         t = ""

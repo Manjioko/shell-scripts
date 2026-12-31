@@ -6,6 +6,7 @@
 """
 import json
 import os
+import re
 
 
 def wire_tool_calls(tcs):
@@ -82,3 +83,83 @@ def estimate_request_tokens(msgs):
     except Exception:
         pass
     return total * 2 // 5
+
+
+_IMGREF_MARK_RE = re.compile(r"\[\[IMGREF:[A-Za-z0-9_]+\]\]")
+
+
+def _title_text(msg):
+    """取一条消息里适合给标题模型看的正文：跳过工具消息/图片说明/引用标记。"""
+    if not isinstance(msg, dict):
+        return ""
+    c = msg.get("content")
+    if isinstance(c, list):
+        c = "\n".join(p.get("text", "") for p in c
+                       if isinstance(p, dict) and p.get("type") == "text")
+    if not isinstance(c, str):
+        return ""
+    c = _IMGREF_MARK_RE.sub("", c)
+    lines = []
+    for ln in c.splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        if s.startswith("用户粘贴的图片:"):
+            continue
+        if s == "[图片已回收]":
+            continue
+        lines.append(ln)
+    return "\n".join(lines).strip()
+
+
+def title_messages(msgs):
+    """把完整 messages 压成一次标题调用：只留 user/assistant 正文并截断。
+
+    不能把完整历史（含 system 技能/记忆/MCP 清单、tool 结果、IMGREF 标记和图片
+    caption）直接发给标题模型：既烧 token（apilog 审计 A1 会报“非主对话带大上下文”），
+    也容易让标题被内部注入文本带偏。失败兜底由调用方负责。
+    """
+    parts = []
+    for m in msgs or []:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        t = _title_text(m)
+        if t:
+            parts.append("%s: %s" % ("用户" if role == "user" else "助手", t))
+    raw = "\n".join(parts)
+    try:
+        maxc = int(os.environ.get("TITLE_INPUT_MAX_CHARS") or 4000)
+    except (TypeError, ValueError):
+        maxc = 4000
+    if maxc > 0 and len(raw) > maxc:
+        head = min(600, maxc // 3)
+        tail = max(0, maxc - head - 1)
+        raw = raw[:head] + "…" + (raw[-tail:] if tail > 0 else "")
+    instr = ("根据我们的聊天对话,总结一个恰当的标题。要求:标题简短精炼,"
+             "不超过 30 字,不含特殊字符与换行;请通过调用 set_title 工具提交标题。")
+    content = ("聊天对话记录:\n" + raw + "\n\n" + instr) if raw else instr
+    return [{"role": "user", "content": content}]
+
+def vision_unsupported(err):
+    """错误文本是否属于“端点不支持图片输入”。"""
+    try:
+        from wchat_py import img as _img
+        return bool(_img.reject_wording(err))
+    except Exception:
+        return False
+
+
+def drop_images_for_vision():
+    """端点拒绝图片时回收全部活图,返回回收张数(0 表示无需重试)。"""
+    try:
+        from wchat_py import imgstate as _ist
+        items = list(_ist.live_items())
+        for _fp, st in items:
+            _ist.drop_ref(st.get("ref"), "vision-unsupported")
+        return len(items)
+    except Exception:
+        return 0
+

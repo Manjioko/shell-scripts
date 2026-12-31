@@ -136,6 +136,51 @@ finally:
     cli._nonstream_msg = _orig_ns
 ck("接口回空也给兜底名", t2 == "未命名对话", repr(t2))
 
+# 标题调用只带裁剪后的对话正文:不能把 system/tool/图片说明/IMGREF 全发过去
+from types import SimpleNamespace  # noqa: E402
+_cap = {}
+
+
+class _TitleMsg(object):
+    content = ""
+    tool_calls = [SimpleNamespace(function=SimpleNamespace(arguments='{"title":"部署脚本优化"}'))]
+
+
+def _cap_title_ns(msgs, model, **kw):
+    _cap["msgs"] = msgs
+    return _TitleMsg()
+
+
+_huge_msgs = [
+    {"role": "system", "content": "SYSTEM_SECRET " + "s" * 5000},
+    {"role": "user", "content": "请帮我优化部署脚本"},
+    {"role": "assistant", "content": "【图1】\n用户粘贴的图片: /tmp/a.png（这张图已随本条消息附上）\n[[IMGREF:r1]]"},
+    {"role": "tool", "content": "TOOL_SECRET " + "t" * 5000, "tool_call_id": "c1"},
+    {"role": "assistant", "content": "已看到部署脚本的问题"},
+]
+cli._nonstream_msg = _cap_title_ns
+try:
+    t3 = cli._gen_title(json.dumps(_huge_msgs, ensure_ascii=False))
+finally:
+    cli._nonstream_msg = _orig_ns
+_tc = _cap["msgs"][0]["content"]
+ck("标题调用被压成单条裁剪输入且保留用户/助手正文",
+   t3 == "部署脚本优化" and len(_cap["msgs"]) == 1
+   and "请帮我优化部署脚本" in _tc and "已看到部署脚本的问题" in _tc, repr(_tc)[:200])
+ck("标题输入剔除 system/tool/图片说明/IMGREF 字面标记",
+   "SYSTEM_SECRET" not in _tc and "TOOL_SECRET" not in _tc
+   and "IMGREF" not in _tc and "用户粘贴的图片" not in _tc
+   and len(_tc) < 3000, repr(_tc)[:200])
+os.environ["TITLE_INPUT_MAX_CHARS"] = "120"
+cli._nonstream_msg = _cap_title_ns
+try:
+    cli._gen_title(json.dumps([{"role": "user", "content": "甲" * 1000}]))
+finally:
+    cli._nonstream_msg = _orig_ns
+    os.environ.pop("TITLE_INPUT_MAX_CHARS", None)
+ck("标题输入超长被截断到 TITLE_INPUT_MAX_CHARS",
+   len(_cap["msgs"][0]["content"]) < 400, str(len(_cap["msgs"][0]["content"])))
+
 # ---------- 4) 轮内压缩读最新 usage ----------
 print("=== 4. 轮内压缩读最新 usage ===")
 import wchat_py.compact_run as CR   # noqa: E402

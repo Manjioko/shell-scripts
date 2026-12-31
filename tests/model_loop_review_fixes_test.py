@@ -507,6 +507,25 @@ try:
        _rc5 == 0 and len(_rt_calls5) == 2
        and "PARTIAL-STALE" not in _buf5.getvalue(), repr((_rc5, _buf5.getvalue())))
 
+    # 端点拒绝图片:回收活图并自动重试不带图(run_turn 与 orchestrate 同口径)
+    from wchat_py import imgstate as _IST
+    _IST.reset_image_refs()
+    _IST.register_image_url("/tmp/fake-vision.png", "data:image/png;base64,AA", 768, src="user")
+    _rt_vcalls = []
+    def _llm_rt_v(msgs, model="", on_text=None, on_reason=None):
+        _rt_vcalls.append(1)
+        if len(_rt_vcalls) == 1:
+            return ("", [], "错误:当前模型不支持图片输入")
+        return ("V-OK", [], None)
+    cli._call_llm = _llm_rt_v
+    _buf_v = io.StringIO()
+    with contextlib.redirect_stdout(_buf_v):
+        _rc_v = cli.run_turn("Q", "m", max_rounds=3)
+    ck("run_turn 端点拒图: 回收活图并自动重试一次、不再报错",
+       _rc_v == 0 and len(_rt_vcalls) == 2 and _IST.live_stats()[0] == 0
+       and "不支持图片输入" in _buf_v.getvalue(), repr((_rc_v, len(_rt_vcalls), _buf_v.getvalue())))
+    _IST.reset_image_refs()
+
     # _retry_after_compact compact changed=False 不谎报重试
     class _RS(object):
         messages_json = json.dumps(old_msgs(6), ensure_ascii=False)

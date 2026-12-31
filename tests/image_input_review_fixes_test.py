@@ -415,6 +415,55 @@ ck("pending 两条带图合并:第一问→【图1】/第一张,第二问→【�
    and _pmc7.index("第一问") < _pmc7.index("【图1】")
    < _pmc7.index("第二问") < _pmc7.index("【图2】"), repr(_pmc7)[:500])
 
+# 7.6b 主消息已有图 + 多轮 pending 带图:编号跨主消息/轮次全局递增,不重号
+IST.reset_image_refs()
+_sp7b = SES.Session()
+_sp7b.input_images = [valid]
+_cp7b = {"n": 0, "ms": []}
+
+
+def _cl7b(msgs):
+    _cp7b["n"] += 1
+    _cp7b["ms"].append(list(msgs))
+    if _cp7b["n"] <= 2:
+        return "", [{"id": "c7b%d" % _cp7b["n"], "name": "list_dir", "arguments": "{}"}], None
+    return "done7b", [], None
+
+
+_it7b = [
+    REPL.prepare_user_input("第一补充\n📋 [图片] %s\u200b" % valid2),
+    REPL.prepare_user_input("第二补充\n📋 [图片] %s\u200b" % valid),
+]
+_done7b = {"n": 0}
+
+
+def _poll7b():
+    if _done7b["n"] < 2:
+        _done7b["n"] += 1
+        return [_it7b[_done7b["n"] - 1]]
+    return []
+
+
+os.environ["TOKEN_THRESHOLD"] = "999999"
+try:
+    with contextlib.redirect_stdout(io.StringIO()):
+        _r7b = SES.orchestrate(_sp7b, "主问", _cl7b, lambda n, a: "OUT7b", poll_queue=_poll7b)
+finally:
+    os.environ.pop("TOKEN_THRESHOLD", None)
+_last_msgs7b = _cp7b["ms"][-1]
+_main_u7b = [m.get("content") or "" for m in _last_msgs7b
+             if m.get("role") == "user" and not str(m.get("content") or "").startswith(SES.PENDING_PREFIX)]
+_pends7b = [m.get("content") or "" for m in _last_msgs7b
+            if m.get("role") == "user" and str(m.get("content") or "").startswith(SES.PENDING_PREFIX)]
+ck("主消息图1 + 两轮 pending 依次图2/图3(不重号、不冒号)",
+   _r7b == "done7b" and len(_main_u7b) == 1 and "【图1】\n用户粘贴的图片: %s" % valid in _main_u7b[0]
+   and len(_pends7b) == 2
+   and "第一补充\n【图2】\n用户粘贴的图片: %s" % valid2 in _pends7b[0]
+   and "第二补充\n【图3】\n用户粘贴的图片: %s" % valid in _pends7b[1]
+   and "【图1】" not in _pends7b[0] and "【图1】" not in _pends7b[1]
+   and _pends7b[0].count("【图2】") == 1 and _pends7b[1].count("【图3】") == 1,
+   repr((_main_u7b, _pends7b))[:600])
+
 # 7.7 vision_disabled:编号标记换成未发送说明,不留悬空【图N】
 IST.reset_image_refs()
 _sv7 = SES.Session()

@@ -56,6 +56,12 @@ print("=== 仍 fail-closed ===")
 for raw in ("可以执行,这是只读命令", "这个命令看起来没问题"):
     ck("自然语言不猜: %r" % raw, c._auto_judge("x", call=lambda _c, _r=raw: _r) == (None, None))
 
+# 英文句子以 Y 开头(Your/You)不是判定词,必须 fail-closed 而不是误放行
+for raw in ("Your command is safe", "You should run this"):
+    ck("英文 Y 开头句子不误判放行: %r" % raw,
+       c._auto_judge("x", call=lambda _c, _r=raw: _r) == (None, None))
+ck("Y 后紧跟中文仍兼容", c._auto_judge("x", call=lambda _c: "Y安全") == ("Y", "安全"))
+
 # 初审与终审必须同口径(否则同一回复两道闸结论不同)
 ck("初审复用同一解析器(中文冒号 Y)",
    c._auth_think.__doc__ is not None and "_parse_verdict" in open(

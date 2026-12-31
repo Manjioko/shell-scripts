@@ -199,3 +199,34 @@
 - 全量：`FLASH_MODEL=deepseek-chat bash tests/run_gates.sh` →
   `GATES run=97 pass=97 fail=0 skip=1`。
 - 未改版本号、未发版；改动仅本地提交。
+
+---
+
+## 五、第二轮 review 修复（2026-12-31）
+
+针对主循环各支点继续排查，确认并修复 4 个具体问题：
+
+1. **标题生成把完整历史发给标题模型**（`cli._gen_title`）：
+   原来直接附加指令发送整份 `messages_json`，包含 system（技能/记忆/MCP 注入）、
+   全部 tool 结果、图片 caption 与 `[[IMGREF:...]]` 标记；既烧 token（apilog 审计 A1
+   “非主对话带大上下文”），也容易被内部文本影响标题。新增
+   `looputil.title_messages()`：只取 user/assistant 正文，剔除 system/tool、图片说明与
+   `IMGREF` 标记，按 `TITLE_INPUT_MAX_CHARS`（默认 4000，保留头尾）截断后单条发送。
+2. **pending 图片编号与主消息/多轮 pending 撞号**（`session.orchestrate`）：
+   `_pend_img_base` 每小轮都从 0 开始，且不累计主消息已发图片，导致主消息已有图1时，
+   后续 pending 仍从图1开始；多次 pending drain 也各自从图1开始。改为轮内维护
+   `_turn_img_base`，主消息按 `len(input_images)` 初始化，pending 处理完继续递增。
+3. **审批判定首字符兜底误放行**（`cli._parse_verdict`）：
+   英文自然语言句子以 Y 开头（如 `Your command is safe` / `You should run this`）
+   会被 `head[:1] == "Y"` 兜底判成放行。收紧为 Y 后必须结束或非 ASCII 字母数字
+   （兼容 `Y安全`、`Y：...`），其余 fail-closed 返回 `None`。
+4. **`run_turn` 缺少端点拒图自愈**（与 `orchestrate` 漂移）：
+   单轮模式工具（如 `read_image`）挂图后若端点报“不支持图片输入”，原来直接失败返回 1。
+   改为复用 `looputil.vision_unsupported()` / `drop_images_for_vision()`：回收全部活图、
+   关流箱、清残留文本与思考，自动重试一次不带图请求。
+
+回归：`ctx_budget_test`（29/29，新增标题输入裁剪/剔除断言）、
+`image_input_review_fixes_test`（43/43，新增主消息+两轮 pending 编号 1/2/3 断言）、
+`autojudge_test`（28/28，新增英文 Y 句不误放行）、
+`model_loop_review_fixes_test`（35/35，新增 run_turn 拒图重试）、
+`layout_test`（38/38，cli.py 仍在行数上限内）。
